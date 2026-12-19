@@ -1,0 +1,47 @@
+:root {
+  font-family: Inter, "Segoe UI", sans-serif;
+  color: #f2f0ec;
+  background: #000000;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { width: 100%; height: 100%; margin: 0; }
+body { overflow: hidden; background: #000000; }
+button { font: inherit; }
+
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #000000;
+}
+
+.titlebar {
+  height: 48px;
+  flex: 0 0 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 20px;
+  border-bottom: 1px solid #171717;
+  user-select: none;
+}
+
+.brand { display: flex; align-items: center; gap: 10px; font-size: 10px; letter-spacing: 0.22em; color: #aaa59c; }
+.brand-mark { color: #d6b080; font-family: Georgia, serif; font-size: 18px; letter-spacing: 0; }
+.window-actions { display: flex; height: 100%; }
+.window-actions button { width: 46px; border: 0; background: transparent; color: #aaa; font-size: 18px; cursor: pointer; }
+.window-actions button:hover { background: #202020; color: #fff; }
+.window-actions .close:hover { background: #a93232; }
+
+.welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 20px; }
+.eyebrow { color: #8d8579; font-size: 10px; letter-spacing: 0.32em; }
+h1 { margin: 17px 0 26px; font-family: Georgia, "Times New Roman", serif; font-size: clamp(32px, 5vw, 48px); font-weight: 400; letter-spacing: -0.04em; }
+.engine-status { display: flex; align-items: center; gap: 9px; padding: 9px 13px; border: 1px solid #242424; border-radius: 20px; color: #a9a9a9; font-size: 12px; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: #8b8b8b; }
+footer { height: 36px; padding: 0 20px 14px; color: #555; font-size: 10px; letter-spacing: 0.08em; }

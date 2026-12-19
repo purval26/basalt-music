@@ -1,0 +1,20 @@
+[package]
+name = "obsidian-desktop"
+version = "0.1.0"
+description = "Obsidian Music desktop shell"
+authors = ["Obsidian Music"]
+edition = "2021"
+
+[lib]
+name = "obsidian_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+obsidian-audio = { path = "../crates/obsidian-audio" }
+obsidian-providers = { path = "../crates/obsidian-providers" }
+obsidian-db = { path = "../crates/obsidian-db" }
+
