@@ -154,6 +154,9 @@ impl FloatAudioProcessor for TransitionFilterProcessor {
         self.reset();
     }
     fn process(&mut self, samples: &mut [f32]) {
+        if self.mode == DjFilterMode::Off {
+            return;
+        }
         for frame in samples.chunks_mut(self.channels) {
             self.glide_counter += 1;
             if self.glide_counter >= GLIDE_FRAMES {

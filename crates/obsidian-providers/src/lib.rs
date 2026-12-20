@@ -1,1 +1,474 @@
-//! Provider resolution crate placeholder for a later milestone.
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+use url::Url;
+
+#[cfg(debug_assertions)]
+#[macro_export]
+macro_rules! dev_log {
+    ($($arg:tt)*) => {{ eprintln!("[obsidian-dev][providers] {}", format_args!($($arg)*)); }};
+}
+#[cfg(not(debug_assertions))]
+#[macro_export]
+macro_rules! dev_log {
+    ($($arg:tt)*) => {{
+        ()
+    }};
+}
+
+pub mod providers;
+
+pub const LOSSLESS_SIBLING_GRACE_MS: u64 = 2_000;
+pub const PARTIAL_BEST_SIBLING_GRACE_MS: u64 = 3_500;
+pub const UPGRADE_SOURCE_BUDGET_MS: u64 = 28_000;
+pub const HOST_TRANSIENT_COOLDOWN_MS: u64 = 90_000;
+pub const URL_FAILURE_COOLDOWN_MS: u64 = 300_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Addon,
+    Monochrome,
+    JioSaavn,
+    YouTube,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[repr(u8)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioQualityTier {
+    Standard = 1,
+    High = 2,
+    Lossless = 3,
+    HiResLossless = 4,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrackCandidate {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    pub source_kind: SourceKind,
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub video_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResolvedStream {
+    pub candidate: TrackCandidate,
+    pub source_kind: SourceKind,
+    pub quality: AudioQualityTier,
+    pub url: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub codec: String,
+    #[serde(default)]
+    pub bitrate: u32,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub enable_jiosaavn: bool,
+    pub enable_monochrome: bool,
+    pub enable_youtube: bool,
+    pub addon_url: Option<String>,
+    pub monochrome_session: Option<String>,
+}
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            enable_jiosaavn: false,
+            enable_monochrome: true,
+            enable_youtube: true,
+            addon_url: None,
+            monochrome_session: None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("provider response error: {0}")]
+    Response(String),
+    #[error("provider unavailable: {0}")]
+    Unavailable(String),
+}
+impl From<reqwest::Error> for ProviderError {
+    fn from(e: reqwest::Error) -> Self {
+        Self::Network(e.to_string())
+    }
+}
+
+#[async_trait]
+pub trait MusicProvider: Send + Sync {
+    fn kind(&self) -> SourceKind;
+    async fn search(&self, query: &str) -> Result<Vec<TrackCandidate>, ProviderError>;
+    async fn resolve(
+        &self,
+        candidate: &TrackCandidate,
+    ) -> Result<Option<ResolvedStream>, ProviderError>;
+}
+
+#[derive(Default)]
+pub struct GlobalBotBreaker {
+    failures: Mutex<VecDeque<(Instant, String)>>,
+    until: Mutex<Option<Instant>>,
+    epoch: Mutex<u32>,
+}
+impl GlobalBotBreaker {
+    pub async fn allow(&self) -> bool {
+        self.until
+            .lock()
+            .await
+            .map_or(true, |until| Instant::now() >= until)
+    }
+    pub async fn record_failure(&self, video_id: &str) {
+        let now = Instant::now();
+        let mut failures = self.failures.lock().await;
+        while failures
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) > Duration::from_secs(300))
+        {
+            failures.pop_front();
+        }
+        if failures.iter().any(|(_, id)| id == video_id) {
+            return;
+        }
+        failures.push_back((now, video_id.to_owned()));
+        if failures.len() >= 2 {
+            let mut epoch = self.epoch.lock().await;
+            let backoff = [30, 120, 600][(*epoch as usize).min(2)];
+            *epoch += 1;
+            *self.until.lock().await = Some(now + Duration::from_secs(backoff));
+            crate::dev_log!(
+                "YouTube breaker opened: backoff_seconds={backoff} epoch={}",
+                *epoch
+            );
+            failures.clear();
+        }
+    }
+    pub async fn remaining_ms(&self) -> u64 {
+        self.until
+            .lock()
+            .await
+            .map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64)
+            .unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct Cooldowns {
+    hosts: Mutex<HashMap<String, Instant>>,
+    urls: Mutex<HashMap<String, Instant>>,
+}
+impl Cooldowns {
+    pub async fn record_http(&self, url: &str, status: u16) {
+        if let Ok(parsed) = Url::parse(url) {
+            if matches!(status, 429 | 502 | 503 | 504) {
+                self.hosts.lock().await.insert(
+                    parsed.host_str().unwrap_or_default().to_owned(),
+                    Instant::now() + Duration::from_millis(HOST_TRANSIENT_COOLDOWN_MS),
+                );
+            }
+        }
+    }
+    pub async fn host_blocked(&self, url: &str) -> bool {
+        let Some(host) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+        else {
+            return false;
+        };
+        self.hosts
+            .lock()
+            .await
+            .get(&host)
+            .is_some_and(|until| *until > Instant::now())
+    }
+    pub async fn record_url_failure(&self, url: &str) {
+        self.urls.lock().await.insert(
+            url.to_owned(),
+            Instant::now() + Duration::from_millis(URL_FAILURE_COOLDOWN_MS),
+        );
+    }
+    pub async fn url_blocked(&self, url: &str) -> bool {
+        self.urls
+            .lock()
+            .await
+            .get(url)
+            .is_some_and(|until| *until > Instant::now())
+    }
+}
+
+#[derive(Clone)]
+pub struct StreamHealthProber {
+    client: reqwest::Client,
+}
+impl Default for StreamHealthProber {
+    fn default() -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_millis(2_500))
+                .build()
+                .expect("valid HTTP client"),
+        }
+    }
+}
+impl StreamHealthProber {
+    pub async fn probe(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<(), ProviderError> {
+        let mut request = self
+            .client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-63");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let mut response = request.send().await?;
+        if !response.status().is_success()
+            && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            crate::dev_log!("stream probe failed: status={}", response.status());
+            return Err(ProviderError::Response(format!(
+                "stream probe returned {}",
+                response.status()
+            )));
+        }
+        let _ = response.chunk().await?;
+        Ok(())
+    }
+}
+
+pub struct SourceResolver {
+    providers: Vec<Arc<dyn MusicProvider>>,
+    pub breaker: Arc<GlobalBotBreaker>,
+    pub prober: StreamHealthProber,
+    pub cooldowns: Arc<Cooldowns>,
+}
+impl SourceResolver {
+    pub fn new(providers: Vec<Arc<dyn MusicProvider>>) -> Self {
+        Self::with_breaker(providers, Arc::new(GlobalBotBreaker::default()))
+    }
+    pub fn with_breaker(
+        providers: Vec<Arc<dyn MusicProvider>>,
+        breaker: Arc<GlobalBotBreaker>,
+    ) -> Self {
+        Self {
+            providers,
+            breaker,
+            prober: StreamHealthProber::default(),
+            cooldowns: Arc::new(Cooldowns::default()),
+        }
+    }
+    pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
+        crate::dev_log!(
+            "search started: providers={} query_chars={}",
+            self.providers.len(),
+            query.chars().count()
+        );
+        let jobs = self.providers.iter().map(|p| {
+            crate::dev_log!("search request: source={:?}", p.kind());
+            p.search(query)
+        });
+        let mut result = Vec::new();
+        for (provider, job) in self
+            .providers
+            .iter()
+            .zip(futures_util::future::join_all(jobs).await)
+        {
+            match job {
+                Ok(items) => {
+                    crate::dev_log!(
+                        "search completed: source={:?} results={}",
+                        provider.kind(),
+                        items.len()
+                    );
+                    result.extend(items);
+                }
+                Err(error) => {
+                    crate::dev_log!("search failed: source={:?} error={error}", provider.kind())
+                }
+            }
+        }
+        crate::dev_log!("search finished: total_results={}", result.len());
+        result
+    }
+    pub async fn resolve(
+        &self,
+        candidate: &TrackCandidate,
+    ) -> Result<ResolvedStream, ProviderError> {
+        crate::dev_log!(
+            "resolution started: source={:?} title={:?}",
+            candidate.source_kind,
+            candidate.title
+        );
+        // Look up same-title siblings across providers so a low-tier search hit can
+        // be upgraded to a lossless match while retaining this candidate as fallback.
+        let query = format!("{} {}", candidate.title, candidate.artist);
+        let expected = candidate.title.trim().to_lowercase();
+        let artist_hint = candidate.artist.trim().to_lowercase();
+        let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
+        let mut siblings = vec![candidate.clone()];
+        for provider in &self.providers {
+            match provider.search(&query).await {
+                Ok(matches) => {
+                    crate::dev_log!(
+                        "sibling search: source={:?} results={}",
+                        provider.kind(),
+                        matches.len()
+                    );
+                    siblings.extend(matches.into_iter().filter(|item| {
+                        let same_title = item.title.trim().eq_ignore_ascii_case(&expected);
+                        let item_artist = item.artist.trim().to_lowercase();
+                        let same_artist = !has_artist_hint
+                            || item_artist.is_empty()
+                            || item_artist.contains(&artist_hint)
+                            || artist_hint.contains(&item_artist);
+                        same_title && same_artist
+                    }));
+                }
+                Err(error) => crate::dev_log!(
+                    "sibling search failed: source={:?} error={error}",
+                    provider.kind()
+                ),
+            }
+        }
+        siblings.dedup_by(|a, b| a.source_kind == b.source_kind && a.provider_id == b.provider_id);
+        let mut best: Option<ResolvedStream> = None;
+        for sibling in siblings {
+            // Avoid resolving duplicate YouTube uploads once we already have a
+            // verified YouTube stream; higher-ranked providers are still tried.
+            if sibling.source_kind == SourceKind::YouTube
+                && best
+                    .as_ref()
+                    .is_some_and(|s| s.source_kind == SourceKind::YouTube)
+            {
+                continue;
+            }
+            for provider in &self.providers {
+                if provider.kind() != sibling.source_kind {
+                    continue;
+                }
+                if provider.kind() == SourceKind::YouTube && !self.breaker.allow().await {
+                    continue;
+                }
+                match provider.resolve(&sibling).await {
+                    Ok(Some(stream)) => {
+                        if self.cooldowns.host_blocked(&stream.url).await
+                            || self.cooldowns.url_blocked(&stream.url).await
+                        {
+                            crate::dev_log!(
+                                "resolved URL skipped due to cooldown: source={:?}",
+                                provider.kind()
+                            );
+                            continue;
+                        }
+                        if let Err(error) = self.prober.probe(&stream.url, &stream.headers).await {
+                            self.cooldowns.record_url_failure(&stream.url).await;
+                            crate::dev_log!("stream rejected before selection: source={:?} quality={:?} error={error}", stream.source_kind, stream.quality);
+                            continue;
+                        }
+                        crate::dev_log!(
+                            "candidate stream probe passed: source={:?} quality={:?}",
+                            stream.source_kind,
+                            stream.quality
+                        );
+                        crate::dev_log!(
+                            "provider stream resolved: source={:?} quality={:?}",
+                            stream.source_kind,
+                            stream.quality
+                        );
+                        if best
+                            .as_ref()
+                            .is_none_or(|current| stream.quality > current.quality)
+                        {
+                            best = Some(stream);
+                        }
+                        if best
+                            .as_ref()
+                            .is_some_and(|s| s.quality == AudioQualityTier::HiResLossless)
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => crate::dev_log!(
+                        "provider had no playable match: source={:?}",
+                        provider.kind()
+                    ),
+                    Err(error) => crate::dev_log!(
+                        "provider resolution failed: source={:?} error={error}",
+                        provider.kind()
+                    ),
+                }
+            }
+            if best
+                .as_ref()
+                .is_some_and(|s| s.quality == AudioQualityTier::HiResLossless)
+            {
+                break;
+            }
+        }
+        let stream = best.ok_or_else(|| {
+            ProviderError::Unavailable("no provider resolved a playable stream".into())
+        })?;
+        crate::dev_log!(
+            "selected stream: source={:?} quality={:?} codec={} bitrate={}",
+            stream.source_kind,
+            stream.quality,
+            stream.codec,
+            stream.bitrate
+        );
+        Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quality_is_monotonic() {
+        let tiers = [
+            AudioQualityTier::Standard,
+            AudioQualityTier::High,
+            AudioQualityTier::Lossless,
+            AudioQualityTier::HiResLossless,
+        ];
+        assert!(tiers.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+    #[tokio::test]
+    async fn breaker_backoff_progresses() {
+        let breaker = GlobalBotBreaker::default();
+        breaker.record_failure("a").await;
+        breaker.record_failure("b").await;
+        assert!((29_000..=30_000).contains(&breaker.remaining_ms().await));
+        *breaker.until.lock().await = Some(Instant::now() - Duration::from_millis(1));
+        breaker.record_failure("c").await;
+        breaker.record_failure("d").await;
+        assert!((119_000..=120_000).contains(&breaker.remaining_ms().await));
+        *breaker.until.lock().await = Some(Instant::now() - Duration::from_millis(1));
+        breaker.record_failure("e").await;
+        breaker.record_failure("f").await;
+        assert!((599_000..=600_000).contains(&breaker.remaining_ms().await));
+    }
+}

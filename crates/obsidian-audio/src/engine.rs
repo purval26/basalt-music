@@ -1,4 +1,6 @@
 use std::{
+    fs::File,
+    io::{Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
@@ -40,9 +42,80 @@ macro_rules! dev_log {
 }
 
 const DECODER_CHUNK_FRAMES: usize = 1_024;
-// Queue capacity is measured in individual channel samples. Keeping it short
-// limits stale audio after seek while still leaving a useful decode cushion.
-const OUTPUT_QUEUE_SAMPLES: usize = 16_384;
+// Queue capacity is measured in individual channel samples. 49,152 samples is
+// ~512 ms at 48 kHz stereo; seeks remain immediate because generation tags
+// cause stale queued samples to be skipped in the output callback.
+const OUTPUT_QUEUE_SAMPLES: usize = 49_152;
+
+fn build_resampler(
+    input_rate: u32,
+    output_rate: u32,
+    output_channels: usize,
+) -> Result<Option<SincFixedIn<f32>>, String> {
+    if input_rate == output_rate {
+        return Ok(None);
+    }
+    let params = SincInterpolationParameters {
+        sinc_len: 256,
+        f_cutoff: 0.95,
+        interpolation: SincInterpolationType::Cubic,
+        oversampling_factor: 128,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    SincFixedIn::<f32>::new(
+        f64::from(output_rate) / f64::from(input_rate),
+        2.0,
+        params,
+        DECODER_CHUNK_FRAMES,
+        output_channels,
+    )
+    .map(Some)
+    .map_err(|e| format!("Unable to prepare sample-rate converter: {e}"))
+}
+
+/// Resample interleaved samples into `output` without dropping frames from
+/// rubato's fractional phase accumulator. Full chunks go through `process`;
+/// trailing partial chunks at EOF go through `process_partial`.
+fn resample_chunk(
+    resampler: &mut SincFixedIn<f32>,
+    remixed: &[f32],
+    output_channels: usize,
+    output: &mut Vec<f32>,
+) -> Result<usize, String> {
+    let channels = output_channels.max(1);
+    let in_frames = resampler.input_frames_next();
+    let remixed_frames = remixed.len() / channels;
+    let planar_out = if remixed_frames >= in_frames {
+        let mut planar = vec![vec![0.0f32; in_frames]; channels];
+        for frame in 0..in_frames {
+            for ch in 0..channels {
+                planar[ch][frame] = remixed[frame * channels + ch];
+            }
+        }
+        resampler
+            .process(&planar, None)
+            .map_err(|e| format!("Resampling failed: {e}"))?
+    } else {
+        let mut planar = vec![vec![0.0f32; remixed_frames]; channels];
+        for frame in 0..remixed_frames {
+            for ch in 0..channels {
+                planar[ch][frame] = remixed[frame * channels + ch];
+            }
+        }
+        let slices: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
+        resampler
+            .process_partial(Some(&slices), None)
+            .map_err(|e| format!("Resampling failed: {e}"))?
+    };
+    let generated_frames = planar_out.first().map_or(0, Vec::len);
+    output.reserve(generated_frames.saturating_mul(channels));
+    for frame in 0..generated_frames {
+        for ch in 0..channels {
+            output.push(planar_out[ch][frame]);
+        }
+    }
+    Ok(generated_frames)
+}
 
 #[derive(Clone, Copy, Debug)]
 struct QueuedSample {
@@ -65,31 +138,21 @@ struct StandbyDeck {
     output_channels: usize,
 }
 
+impl std::fmt::Debug for StandbyDeck {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StandbyDeck")
+            .field("track", self.decoder.info())
+            .field("cue_ms", &self.cue_ms)
+            .finish()
+    }
+}
+
 impl StandbyDeck {
-    fn open(path: PathBuf, output_rate: u32, output_channels: usize) -> Result<Self, String> {
-        let decoder = AudioDecoder::open(path)?;
+    fn open(input: MediaInput, output_rate: u32, output_channels: usize) -> Result<Self, String> {
+        let decoder = input.open()?;
         let info = decoder.info().clone();
-        let resampler = if info.sample_rate == output_rate {
-            None
-        } else {
-            let params = SincInterpolationParameters {
-                sinc_len: 256,
-                f_cutoff: 0.95,
-                interpolation: SincInterpolationType::Cubic,
-                oversampling_factor: 128,
-                window: WindowFunction::BlackmanHarris2,
-            };
-            Some(
-                SincFixedIn::<f32>::new(
-                    f64::from(output_rate) / f64::from(info.sample_rate),
-                    2.0,
-                    params,
-                    DECODER_CHUNK_FRAMES,
-                    output_channels,
-                )
-                .map_err(|e| format!("Unable to prepare sample-rate converter: {e}"))?,
-            )
-        };
+        let resampler = build_resampler(info.sample_rate, output_rate, output_channels)?;
         let mut deck = Self {
             decoder,
             resampler,
@@ -141,26 +204,12 @@ impl StandbyDeck {
         }
         let remixed = remix_channels(&samples, input_channels, self.output_channels);
         if let Some(resampler) = self.resampler.as_mut() {
-            let frames = resampler.input_frames_next();
-            let mut planar = vec![vec![0.0; frames]; self.output_channels];
-            for frame in 0..(remixed.len() / self.output_channels).min(frames) {
-                for ch in 0..self.output_channels {
-                    planar[ch][frame] = remixed[frame * self.output_channels + ch];
-                }
-            }
-            let rendered = resampler
-                .process(&planar, None)
-                .map_err(|e| format!("Resampling failed: {e}"))?;
-            let target = (self.input_frames as u128 * self.output_rate as u128
-                / self.decoder.info().sample_rate as u128) as u64;
-            let allowed = target.saturating_sub(self.output_frames) as usize;
-            let count = rendered.first().map_or(0, Vec::len).min(allowed);
-            self.pending.reserve(count * self.output_channels);
-            for frame in 0..count {
-                for ch in 0..self.output_channels {
-                    self.pending.push(rendered[ch][frame]);
-                }
-            }
+            let count = resample_chunk(
+                resampler,
+                &remixed,
+                self.output_channels,
+                &mut self.pending,
+            )?;
             self.output_frames += count as u64;
         } else {
             self.output_frames += source_frames as u64;
@@ -180,6 +229,11 @@ struct FadeState {
     style: TransitionStyle,
     total_frames: u64,
     elapsed_frames: u64,
+    pre_limiter_peak: f32,
+    min_limiter_gain: f32,
+    start_underruns: u64,
+    start_ring_full: u64,
+    started_at: std::time::Instant,
 }
 
 struct SharedState {
@@ -195,16 +249,280 @@ struct SharedState {
     fade_style: AtomicU8,
     fade_duration_ms: AtomicU64,
     fade_requested: AtomicBool,
+    underrun_frames: AtomicU64,
+    ring_full_retries: AtomicU64,
 }
 
 #[derive(Debug)]
 enum Command {
-    Play(PathBuf),
-    QueueNext(PathBuf),
+    Play(MediaInput),
+    PlayReady(Result<MediaInput, String>),
+    QueueNext(MediaInput),
+    QueueNextReady(Result<StandbyDeck, String>),
     Pause,
     Resume,
     Stop,
     Seek(u64),
+}
+
+enum MediaInput {
+    Local(PathBuf),
+    Buffered(PathBuf),
+    Remote {
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+    },
+}
+impl std::fmt::Debug for MediaInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(path) => formatter.debug_tuple("Local").field(path).finish(),
+            Self::Buffered(path) => formatter.debug_tuple("Buffered").field(path).finish(),
+            Self::Remote { url, headers } => {
+                let safe_url = url.split('?').next().unwrap_or("remote stream");
+                formatter
+                    .debug_struct("Remote")
+                    .field("endpoint", &safe_url)
+                    .field("header_names", &headers.keys().collect::<Vec<_>>())
+                    .finish()
+            }
+        }
+    }
+}
+impl MediaInput {
+    fn open(self) -> Result<AudioDecoder, String> {
+        match self {
+            Self::Local(path) => AudioDecoder::open(path),
+            Self::Buffered(path) => AudioDecoder::open_temp(path),
+            Self::Remote { url, headers } => AudioDecoder::open_url(&url, &headers),
+        }
+    }
+
+    fn buffer_remote(self) -> Result<Self, String> {
+        let Self::Remote { url, headers } = self else {
+            return Ok(self);
+        };
+        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("obsidian-remote-{}-{id}.media", std::process::id()));
+        let result = download_remote_bounded(&url, &headers, &path).map(|bytes| {
+            dev_log!("remote standby buffered: bytes={bytes}");
+            Self::Buffered(path.clone())
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        result
+    }
+}
+
+const PREFETCH_CHUNK_WINDOWS: &[u64] = &[
+    512 * 1024,
+    256 * 1024,
+    128 * 1024,
+    64 * 1024,
+    16 * 1024,
+    4 * 1024,
+    1024,
+];
+
+fn parse_query_clen(url: &str) -> Option<u64> {
+    url::Url::parse(url)
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == "clen")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+}
+
+fn parse_query_client(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .query_pairs()
+                .find(|(key, _)| key.eq_ignore_ascii_case("c"))
+                .map(|(_, value)| value.to_ascii_uppercase())
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_str, end_str) = range_part.split_once('-')?;
+    let start = start_str.parse::<u64>().ok()?;
+    let end = end_str.parse::<u64>().ok()?;
+    let total = if total_part == "*" {
+        None
+    } else {
+        Some(total_part.parse::<u64>().ok()?)
+    };
+    Some((start, end, total))
+}
+
+fn map_prefetch_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "Remote prefetch timed out".to_owned()
+    } else if error.is_connect() {
+        "Could not connect to the remote media server".to_owned()
+    } else {
+        "Remote prefetch request failed".to_owned()
+    }
+}
+
+fn download_remote_bounded(
+    url: &str,
+    headers: &std::collections::HashMap<String, String>,
+    path: &std::path::Path,
+) -> Result<u64, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| format!("Unable to start remote prefetch: {error}"))?;
+    let mut file = File::create(path)
+        .map_err(|error| format!("Unable to create remote cache file: {error}"))?;
+
+    let client_tag = parse_query_client(url);
+    let mut total_len = parse_query_clen(url);
+    let mut offset = 0u64;
+    let mut window_idx = 0usize;
+
+    loop {
+        if total_len.is_some_and(|total| offset >= total) {
+            break;
+        }
+        let mut last_forbidden = None;
+        let mut fetched_chunk = false;
+
+        while window_idx < PREFETCH_CHUNK_WINDOWS.len() {
+            let window = PREFETCH_CHUNK_WINDOWS[window_idx];
+            let mut end = offset.saturating_add(window - 1);
+            if let Some(total) = total_len {
+                end = end.min(total.saturating_sub(1));
+            }
+            let mut request = client
+                .get(url)
+                .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
+            for (key, value) in headers {
+                request = request.header(key, value);
+            }
+            let mut response = request.send().map_err(map_prefetch_error)?;
+            let status = response.status();
+
+            if status == reqwest::StatusCode::FORBIDDEN {
+                dev_log!(
+                    "remote prefetch range refused: client={client_tag} bytes={offset}-{end} total={total_len:?} status={status}"
+                );
+                last_forbidden = Some(status);
+                window_idx += 1;
+                thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+                && offset > 0
+                && total_len.is_none()
+            {
+                fetched_chunk = true;
+                total_len = Some(offset);
+                break;
+            }
+            if status == reqwest::StatusCode::OK {
+                if offset > 0 {
+                    return Err(format!(
+                        "Remote server ignored range at offset {offset} (HTTP 200)"
+                    ));
+                }
+                let bytes = response
+                    .copy_to(&mut file)
+                    .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
+                file.flush()
+                    .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
+                if bytes == 0 {
+                    return Err("Remote track download returned no audio data".into());
+                }
+                return Ok(bytes);
+            }
+            if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err(format!("Remote prefetch returned HTTP {status}"));
+            }
+            if let Some(range_header) = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+            {
+                if let Some((start, _end, total)) = parse_content_range(range_header) {
+                    if start != offset {
+                        return Err(format!(
+                            "Remote prefetch returned unexpected range start {start} (expected {offset})"
+                        ));
+                    }
+                    if total_len.is_none() {
+                        total_len = total;
+                    }
+                }
+            }
+            let bytes = response
+                .copy_to(&mut file)
+                .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
+            if bytes == 0 {
+                if total_len.is_none() {
+                    total_len = Some(offset);
+                    fetched_chunk = true;
+                    break;
+                }
+                return Err(format!(
+                    "Remote prefetch returned empty chunk at bytes={offset}-{end}"
+                ));
+            }
+            offset = offset.saturating_add(bytes);
+            fetched_chunk = true;
+            break;
+        }
+
+        if !fetched_chunk {
+            if last_forbidden.is_some() {
+                // Retry once as a single plain GET without Range (some edges
+                // reject repeated Range requests after ~1 MiB while still
+                // serving a direct full response).
+                dev_log!(
+                    "remote prefetch retrying plain GET after range 403: client={client_tag} offset={offset} total={total_len:?}"
+                );
+                file.set_len(0)
+                    .and_then(|_| file.seek(SeekFrom::Start(0)))
+                    .map_err(|error| format!("Unable to reset remote cache file: {error}"))?;
+                let mut request = client.get(url);
+                for (key, value) in headers {
+                    request = request.header(key, value);
+                }
+                let mut response = request.send().map_err(map_prefetch_error)?;
+                let status = response.status();
+                if status.is_success() {
+                    let bytes = response
+                        .copy_to(&mut file)
+                        .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
+                    file.flush()
+                        .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
+                    if bytes == 0 {
+                        return Err("Remote track download returned no audio data".into());
+                    }
+                    return Ok(bytes);
+                }
+                return Err(format!("Remote prefetch returned HTTP {status}"));
+            }
+            return Err(format!(
+                "Remote prefetch returned HTTP {}",
+                last_forbidden.unwrap_or(reqwest::StatusCode::FORBIDDEN)
+            ));
+        }
+    }
+
+    file.flush()
+        .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
+    if offset == 0 {
+        return Err("Remote track download returned no audio data".into());
+    }
+    Ok(offset)
 }
 
 /// Local-file playback engine with a dedicated decode/resample producer and a CPAL sink.
@@ -236,6 +554,8 @@ impl AudioEngine {
             fade_style: AtomicU8::new(TransitionStyle::EqualPower as u8),
             fade_duration_ms: AtomicU64::new(6_000),
             fade_requested: AtomicBool::new(false),
+            underrun_frames: AtomicU64::new(0),
+            ring_full_retries: AtomicU64::new(0),
         });
 
         let output_shared = Arc::clone(&shared);
@@ -318,6 +638,7 @@ impl AudioEngine {
             .map_err(|_| "Audio output thread exited during startup".to_owned())??;
 
         let (commands, receiver) = mpsc::channel();
+        let worker_commands = commands.clone();
         let worker_shared = Arc::clone(&shared);
         let dsp_parameters = Arc::clone(&shared.dsp_parameters);
         thread::Builder::new()
@@ -326,6 +647,7 @@ impl AudioEngine {
                 run_decode_worker(
                     &mut producer,
                     receiver,
+                    worker_commands,
                     worker_shared,
                     dsp_parameters,
                     processors,
@@ -337,11 +659,26 @@ impl AudioEngine {
     }
 
     pub fn play_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
-        self.send(Command::Play(path.into()))
+        self.send(Command::Play(MediaInput::Local(path.into())))
+    }
+
+    pub fn play_url(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+    ) -> Result<(), String> {
+        self.send(Command::Play(MediaInput::Remote { url, headers }))
     }
 
     pub fn queue_next_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
-        self.send(Command::QueueNext(path.into()))
+        self.send(Command::QueueNext(MediaInput::Local(path.into())))
+    }
+    pub fn queue_next_url(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+    ) -> Result<(), String> {
+        self.send(Command::QueueNext(MediaInput::Remote { url, headers }))
     }
     pub fn trigger_crossfade(
         &self,
@@ -377,6 +714,7 @@ impl AudioEngine {
     }
 
     pub fn set_volume(&self, volume: f32) {
+        dev_log!("volume requested: {:.1}%", volume.clamp(0.0, 1.0) * 100.0);
         self.shared
             .volume_bits
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
@@ -469,6 +807,7 @@ fn fill_output<T>(
 
     for frame in output.chunks_mut(channels) {
         let mut frame_has_audio = false;
+        let mut frame_underrun = false;
         for sample in frame {
             let value = if playing {
                 match pop_current_sample(consumer, generation) {
@@ -476,7 +815,10 @@ fn fill_output<T>(
                         frame_has_audio = true;
                         value * volume
                     }
-                    None => 0.0,
+                    None => {
+                        frame_underrun = true;
+                        0.0
+                    }
                 }
             } else {
                 0.0
@@ -485,6 +827,8 @@ fn fill_output<T>(
         }
         if frame_has_audio {
             rendered_frames += 1;
+        } else if frame_underrun && !shared.producer_done.load(Ordering::Acquire) {
+            shared.underrun_frames.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -512,6 +856,7 @@ fn pop_current_sample(
 fn run_decode_worker(
     producer: &mut impl Producer<Item = QueuedSample>,
     receiver: Receiver<Command>,
+    worker_commands: Sender<Command>,
     shared: Arc<SharedState>,
     dsp_parameters: Arc<DspParameters>,
     mut processors: Vec<Box<dyn FloatAudioProcessor>>,
@@ -532,6 +877,15 @@ fn run_decode_worker(
     let mut standby: Option<StandbyDeck> = None;
     let mut standby_dsp: Option<DspChain> = None;
     let mut fade: Option<FadeState> = None;
+    let channels = output_channels.max(1);
+    let mut frame_buf = vec![0.0f32; channels];
+    let mut queued_buf = vec![
+        QueuedSample {
+            generation: 0,
+            value: 0.0,
+        };
+        channels
+    ];
 
     loop {
         if fade.is_none()
@@ -550,6 +904,11 @@ fn run_decode_worker(
                 style,
                 total_frames: frames,
                 elapsed_frames: 0,
+                pre_limiter_peak: 0.0,
+                min_limiter_gain: 1.0,
+                start_underruns: shared.underrun_frames.load(Ordering::Relaxed),
+                start_ring_full: shared.ring_full_retries.load(Ordering::Relaxed),
+                started_at: std::time::Instant::now(),
             });
         }
         match receiver.try_recv() {
@@ -558,6 +917,7 @@ fn run_decode_worker(
                 let result = apply_command(
                     command,
                     &shared,
+                    &worker_commands,
                     output_sample_rate,
                     output_channels,
                     &mut dsp,
@@ -592,6 +952,7 @@ fn run_decode_worker(
                     let result = apply_command(
                         command,
                         &shared,
+                        &worker_commands,
                         output_sample_rate,
                         output_channels,
                         &mut dsp,
@@ -621,12 +982,21 @@ fn run_decode_worker(
             continue;
         }
 
-        if pending_cursor < pending.len() {
-            let mut value = pending[pending_cursor];
+        if pending_cursor + channels <= pending.len() {
+            // Do not mix/limit or advance state until the output ring has room
+            // for a complete interleaved frame. Pushing whole frames avoids
+            // splitting stereo pairs across ring boundaries or reprocessing
+            // samples during backpressure.
+            if producer.vacant_len() < channels {
+                shared.ring_full_retries.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            frame_buf.copy_from_slice(&pending[pending_cursor..pending_cursor + channels]);
             let mut fading = false;
             if let (Some(current_fade), Some(next)) = (fade.as_mut(), standby.as_mut()) {
                 match next.ensure_samples() {
-                    Ok(true) => {
+                    Ok(true) if next.cursor + channels <= next.pending.len() => {
                         fading = true;
                         let progress = ((current_fade.elapsed_frames + 1)
                             .min(current_fade.total_frames)
@@ -645,19 +1015,27 @@ fn run_decode_worker(
                             TransitionStyle::DjEchoRide => DjFilterMode::EchoRide,
                             _ => DjFilterMode::Off,
                         };
-                        dsp.set_transition(mode, progress, false);
-                        if let Some(next_dsp) = standby_dsp.as_mut() {
-                            next_dsp.set_transition(mode, progress, true);
-                            if !next.processed {
+                        if current_fade.elapsed_frames % 64 == 0 {
+                            dsp.set_transition(mode, progress, false);
+                        }
+                        if !next.processed {
+                            if let Some(next_dsp) = standby_dsp.as_mut() {
+                                next_dsp.set_transition(mode, progress, true);
                                 next_dsp.sync_parameters(&dsp_parameters);
                                 next_dsp.process(&mut next.pending);
-                                next.processed = true;
+                            }
+                            next.processed = true;
+                        }
+                        for ch in 0..channels {
+                            let incoming = next.pending[next.cursor + ch];
+                            frame_buf[ch] = frame_buf[ch] * g_out + incoming * g_in;
+                            let peak = frame_buf[ch].abs();
+                            if peak > current_fade.pre_limiter_peak {
+                                current_fade.pre_limiter_peak = peak;
                             }
                         }
-                        let incoming = next.pending[next.cursor];
-                        value = pending[pending_cursor] * g_out + incoming * g_in;
                     }
-                    Ok(false) => {
+                    Ok(_) => {
                         current_fade.elapsed_frames = current_fade.total_frames;
                     }
                     Err(error) => {
@@ -668,68 +1046,84 @@ fn run_decode_worker(
                     }
                 }
             }
-            let mut final_sample = [value];
-            mix_loudness.process(&mut final_sample);
-            value = final_sample[0];
-            let sample = QueuedSample { generation, value };
-            match producer.try_push(sample) {
-                Ok(()) => {
-                    pending_cursor += 1;
-                    if fading {
-                        if let Some(next) = standby.as_mut() {
-                            next.cursor += 1;
-                        }
-                        if pending_cursor % output_channels.max(1) == 0 {
-                            if let Some(current_fade) = fade.as_mut() {
-                                current_fade.elapsed_frames =
-                                    current_fade.elapsed_frames.saturating_add(1);
-                            }
-                            if let Some(next) = standby.as_mut() {
-                                next.played_output_frames =
-                                    next.played_output_frames.saturating_add(1);
-                            }
-                        }
-                    }
-                    if fade
-                        .as_ref()
-                        .is_some_and(|f| f.elapsed_frames >= f.total_frames)
-                    {
-                        if let Some(next) = standby.take() {
-                            let track = next.decoder.info().clone();
-                            let position = next.position_ms();
-                            decoder = Some(next.decoder);
-                            resampler = next.resampler;
-                            pending = next.pending;
-                            pending_cursor = next.cursor;
-                            input_frames_total = next.input_frames;
-                            output_frames_total = next.output_frames;
-                            eof = next.eof;
-                            for processor in processors.iter_mut() {
-                                processor.reset();
-                                processor.prepare(output_sample_rate, output_channels);
-                            }
-                            if let Some(incoming_dsp) = standby_dsp.take() {
-                                dsp = incoming_dsp;
-                            } else {
-                                dsp.reset();
-                                dsp.prepare(output_sample_rate, output_channels);
-                                dsp.sync_parameters(&dsp_parameters);
-                            }
-                            dsp.set_transition(DjFilterMode::Off, 1.0, true);
-                            if let Ok(mut slot) = shared.track.write() {
-                                *slot = Some(track.clone());
-                            }
-                            shared.clock.begin(track.duration_ms);
-                            shared.clock.seek(position);
-                            dev_log!("crossfade completed: new track position_ms={position}");
-                        };
-                        fade = None;
-                        shared.fade_requested.store(false, Ordering::Release);
-                    }
+            mix_loudness.process(&mut frame_buf);
+            if let Some(current_fade) = fade.as_mut() {
+                let gain = mix_loudness.peak_gain();
+                if gain < current_fade.min_limiter_gain {
+                    current_fade.min_limiter_gain = gain;
                 }
-                Err(_) => thread::sleep(Duration::from_millis(2)),
             }
-            if pending_cursor == pending.len() {
+            for ch in 0..channels {
+                queued_buf[ch] = QueuedSample {
+                    generation,
+                    value: frame_buf[ch],
+                };
+            }
+            let pushed = producer.push_slice(&queued_buf);
+            debug_assert_eq!(pushed, channels);
+            pending_cursor += channels;
+            if fading {
+                if let Some(next) = standby.as_mut() {
+                    next.cursor += channels;
+                    next.played_output_frames = next.played_output_frames.saturating_add(1);
+                }
+                if let Some(current_fade) = fade.as_mut() {
+                    current_fade.elapsed_frames = current_fade.elapsed_frames.saturating_add(1);
+                }
+            }
+            if let Some(done_fade) = fade
+                .as_ref()
+                .is_some_and(|f| f.elapsed_frames >= f.total_frames)
+                .then(|| fade.take())
+                .flatten()
+            {
+                let underruns = shared
+                    .underrun_frames
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(done_fade.start_underruns);
+                let ring_full = shared
+                    .ring_full_retries
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(done_fade.start_ring_full);
+                if let Some(next) = standby.take() {
+                    let track = next.decoder.info().clone();
+                    let position = next.position_ms();
+                    decoder = Some(next.decoder);
+                    resampler = next.resampler;
+                    pending = next.pending;
+                    pending_cursor = next.cursor;
+                    input_frames_total = next.input_frames;
+                    output_frames_total = next.output_frames;
+                    eof = next.eof;
+                    for processor in processors.iter_mut() {
+                        processor.reset();
+                        processor.prepare(output_sample_rate, output_channels);
+                    }
+                    if let Some(incoming_dsp) = standby_dsp.take() {
+                        dsp = incoming_dsp;
+                    } else {
+                        dsp.reset();
+                        dsp.prepare(output_sample_rate, output_channels);
+                        dsp.sync_parameters(&dsp_parameters);
+                    }
+                    dsp.set_transition(DjFilterMode::Off, 1.0, true);
+                    if let Ok(mut slot) = shared.track.write() {
+                        *slot = Some(track.clone());
+                    }
+                    shared.clock.begin(track.duration_ms);
+                    shared.clock.seek(position);
+                    dev_log!(
+                        "crossfade completed: style={:?} position_ms={position} elapsed_ms={} underrun_frames={underruns} ring_full_retries={ring_full} pre_limiter_peak={:.4} min_limiter_gain={:.4}",
+                        done_fade.style,
+                        done_fade.started_at.elapsed().as_millis(),
+                        done_fade.pre_limiter_peak,
+                        done_fade.min_limiter_gain
+                    );
+                }
+                mix_loudness.set_headroom_trim(1.0);
+                shared.fade_requested.store(false, Ordering::Release);
+            }
+            if pending_cursor + channels > pending.len() {
                 pending.clear();
                 pending_cursor = 0;
             }
@@ -787,35 +1181,18 @@ fn run_decode_worker(
                 }
                 let remixed = remix_channels(&samples, input_channels, output_channels);
                 if let Some(active_resampler) = resampler.as_mut() {
-                    let in_frames = active_resampler.input_frames_next();
-                    let mut planar = vec![vec![0.0f32; in_frames]; output_channels];
-                    let remixed_frames = remixed.len() / output_channels.max(1);
-                    for frame in 0..remixed_frames.min(in_frames) {
-                        for channel in 0..output_channels {
-                            planar[channel][frame] = remixed[frame * output_channels + channel];
-                        }
-                    }
-                    match active_resampler.process(&planar, None) {
-                        Ok(planar_out) => {
-                            let target_frames = ((input_frames_total as u128
-                                * output_sample_rate as u128)
-                                / u128::from(active_decoder.info().sample_rate))
-                                as u64;
-                            let allowed_frames =
-                                target_frames.saturating_sub(output_frames_total) as usize;
-                            let generated_frames =
-                                planar_out.first().map_or(0, Vec::len).min(allowed_frames);
-                            pending.reserve(generated_frames.saturating_mul(output_channels));
-                            for frame in 0..generated_frames {
-                                for channel in 0..output_channels {
-                                    pending.push(planar_out[channel][frame]);
-                                }
-                            }
+                    match resample_chunk(
+                        active_resampler,
+                        &remixed,
+                        output_channels,
+                        &mut pending,
+                    ) {
+                        Ok(generated_frames) => {
                             output_frames_total += generated_frames as u64;
                         }
                         Err(error) => {
                             if let Ok(mut slot) = shared.error.write() {
-                                *slot = Some(format!("Resampling failed: {error}"));
+                                *slot = Some(error);
                             }
                             eof = true;
                             shared.producer_done.store(true, Ordering::Release);
@@ -847,6 +1224,7 @@ fn run_decode_worker(
 fn apply_command(
     command: Command,
     shared: &SharedState,
+    worker_commands: &Sender<Command>,
     output_sample_rate: u32,
     output_channels: usize,
     dsp: &mut DspChain,
@@ -876,8 +1254,22 @@ fn apply_command(
     };
 
     match command {
-        Command::Play(path) => {
-            dev_log!("opening active deck: {}", path.display());
+        Command::Play(input @ MediaInput::Remote { .. }) => {
+            let commands = worker_commands.clone();
+            thread::Builder::new()
+                .name("obsidian-remote-play-prefetch".into())
+                .spawn(move || {
+                    let result = input.buffer_remote();
+                    if let Err(error) = commands.send(Command::PlayReady(result)) {
+                        dev_log!("remote play result was discarded: {error}");
+                    }
+                })
+                .map_err(|error| format!("Unable to start remote play fetch: {error}"))?;
+            dev_log!("remote play prefetch started in background");
+        }
+        Command::PlayReady(Err(error)) => return Err(error),
+        Command::Play(input) | Command::PlayReady(Ok(input)) => {
+            dev_log!("opening active deck");
             shared.fade_requested.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
@@ -898,7 +1290,7 @@ fn apply_command(
             if let Ok(mut slot) = shared.error.write() {
                 *slot = None;
             }
-            let opened = AudioDecoder::open(path)?;
+            let opened = input.open()?;
             let track = opened.info().clone();
             dev_log!(
                 "active deck loaded: rate={} Hz channels={} duration_ms={}",
@@ -906,25 +1298,7 @@ fn apply_command(
                 track.channels,
                 track.duration_ms
             );
-            if track.sample_rate != output_sample_rate {
-                let params = SincInterpolationParameters {
-                    sinc_len: 256,
-                    f_cutoff: 0.95,
-                    interpolation: SincInterpolationType::Cubic,
-                    oversampling_factor: 128,
-                    window: WindowFunction::BlackmanHarris2,
-                };
-                *resampler = Some(
-                    SincFixedIn::<f32>::new(
-                        f64::from(output_sample_rate) / f64::from(track.sample_rate),
-                        2.0,
-                        params,
-                        DECODER_CHUNK_FRAMES,
-                        output_channels,
-                    )
-                    .map_err(|e| format!("Unable to prepare sample-rate converter: {e}"))?,
-                );
-            }
+            *resampler = build_resampler(track.sample_rate, output_sample_rate, output_channels)?;
             for processor in processors.iter_mut() {
                 processor.reset();
                 processor.prepare(output_sample_rate, output_channels);
@@ -938,8 +1312,28 @@ fn apply_command(
             shared.clock.begin(track.duration_ms);
             *decoder = Some(opened);
         }
-        Command::QueueNext(path) => {
-            let deck = StandbyDeck::open(path, output_sample_rate, output_channels)?;
+        Command::QueueNext(input) => {
+            let commands = worker_commands.clone();
+            let is_remote = matches!(input, MediaInput::Remote { .. });
+            thread::Builder::new()
+                .name("obsidian-standby-prepare".into())
+                .spawn(move || {
+                    let result = input
+                        .buffer_remote()
+                        .and_then(|ready| StandbyDeck::open(ready, output_sample_rate, output_channels));
+                    if let Err(error) = commands.send(Command::QueueNextReady(result)) {
+                        dev_log!("standby deck result was discarded: {error}");
+                    }
+                })
+                .map_err(|error| format!("Unable to prepare standby deck: {error}"))?;
+            if is_remote {
+                dev_log!("remote standby prefetch started in background");
+            } else {
+                dev_log!("local standby open started in background");
+            }
+        }
+        Command::QueueNextReady(Err(error)) => return Err(error),
+        Command::QueueNextReady(Ok(deck)) => {
             let track = deck.decoder.info();
             dev_log!(
                 "standby deck loaded: rate={} Hz channels={} duration_ms={} cue_ms={}",
@@ -1036,11 +1430,16 @@ fn remix_channels(input: &[f32], input_channels: usize, output_channels: usize) 
 
 #[cfg(test)]
 mod tests {
-    use super::{pop_current_sample, remix_channels, QueuedSample};
+    use super::{
+        build_resampler, download_remote_bounded, pop_current_sample, remix_channels,
+        resample_chunk, QueuedSample, DECODER_CHUNK_FRAMES,
+    };
     use ringbuf::{
         traits::{Consumer, Observer, Producer, Split},
         HeapRb,
     };
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn ring_buffer_hands_off_interleaved_samples() {
@@ -1097,5 +1496,136 @@ mod tests {
             remix_channels(&[0.5, -0.25], 1, 2),
             vec![0.5, 0.5, -0.25, -0.25]
         );
+    }
+
+    #[test]
+    fn whole_frame_ring_push_avoids_partial_stereo_frame() {
+        let ring = HeapRb::<QueuedSample>::new(3);
+        let (mut producer, consumer) = ring.split();
+        let frame = [
+            QueuedSample {
+                generation: 1,
+                value: 0.25,
+            },
+            QueuedSample {
+                generation: 1,
+                value: -0.25,
+            },
+        ];
+        assert_eq!(producer.push_slice(&frame), 2);
+        // Only 1 slot remains; whole-frame guard must wait instead of splitting.
+        assert!(producer.vacant_len() < frame.len());
+        assert_eq!(consumer.occupied_len(), 2);
+    }
+
+    #[test]
+    fn resample_chunk_44100_to_48000_has_no_chunk_boundary_discontinuities() {
+        let input_rate = 44_100u32;
+        let output_rate = 48_000u32;
+        let freq = 440.0f32;
+        let mut resampler = build_resampler(input_rate, output_rate, 2)
+            .expect("resampler should build")
+            .expect("rates differ");
+        let mut out = Vec::new();
+        let total_chunks = 20usize;
+        for chunk in 0..total_chunks {
+            let mut input = Vec::with_capacity(DECODER_CHUNK_FRAMES * 2);
+            for frame in 0..DECODER_CHUNK_FRAMES {
+                let n = (chunk * DECODER_CHUNK_FRAMES + frame) as f32;
+                let s = (2.0 * std::f32::consts::PI * freq * n / input_rate as f32).sin() * 0.5;
+                input.push(s);
+                input.push(s);
+            }
+            resample_chunk(&mut resampler, &input, 2, &mut out).expect("resample chunk");
+        }
+        // Theoretical max sample-to-sample step for a 0.5-amp 440 Hz sine at 48 kHz.
+        let max_expected_step = 0.5 * 2.0 * std::f32::consts::PI * freq / output_rate as f32;
+        let skip_frames = 512usize;
+        let total_frames = out.len() / 2;
+        let mut max_step = 0.0f32;
+        for frame in skip_frames..(total_frames - 512) {
+            let prev = out[(frame - 1) * 2];
+            let curr = out[frame * 2];
+            max_step = max_step.max((curr - prev).abs());
+        }
+        assert!(
+            max_step < max_expected_step * 1.15,
+            "unexpected discontinuity in resampled output: max_step={max_step} expected<={}",
+            max_expected_step * 1.15
+        );
+    }
+
+    #[test]
+    fn bounded_prefetch_shrinks_range_on_403_and_completes() {
+        let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+        let server_payload = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(16) {
+                let mut stream = stream.expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut range = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("range") {
+                            range = Some(v.trim().to_owned());
+                        }
+                    }
+                }
+                let Some(range_val) = range.and_then(|r| r.strip_prefix("bytes=").map(str::to_owned))
+                else {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                };
+                let Some((s, e)) = range_val.split_once('-') else {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                };
+                if e.is_empty() {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                }
+                let start: usize = s.parse().unwrap();
+                let end: usize = e.parse::<usize>().unwrap().min(server_payload.len() - 1);
+                let len = end - start + 1;
+                // Simulate CDN rejecting ranges larger than 64 KiB with HTTP 403.
+                if len > 64 * 1024 {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                }
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                    server_payload.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(&server_payload[start..=end]).unwrap();
+                if end + 1 >= server_payload.len() {
+                    break;
+                }
+            }
+        });
+
+        let temp_path = std::env::temp_dir().join(format!(
+            "obsidian-bounded-test-{}.bin",
+            std::process::id()
+        ));
+        let url = format!("http://{addr}/videoplayback?clen={}", payload.len());
+        let written =
+            download_remote_bounded(&url, &Default::default(), &temp_path).expect("download");
+        let got = std::fs::read(&temp_path).expect("read downloaded file");
+        let _ = std::fs::remove_file(&temp_path);
+        server.join().expect("server thread");
+
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(got, payload);
     }
 }

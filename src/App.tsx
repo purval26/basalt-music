@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 type TrackInfo = {
   sample_rate: number;
@@ -18,6 +19,18 @@ type PlaybackSnapshot = {
   volume: number;
   error: string | null;
 };
+type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null };
+type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
+const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
+
+function loadProviderToggles(): ProviderToggles {
+  try {
+    const stored = localStorage.getItem("obsidian.provider-toggles");
+    return stored ? { ...defaultProviders, ...JSON.parse(stored), monochrome_session: null } : defaultProviders;
+  } catch {
+    return defaultProviders;
+  }
+}
 
 const emptySnapshot: PlaybackSnapshot = {
   state: "idle",
@@ -36,6 +49,7 @@ function formatTime(milliseconds: number) {
 }
 
 export default function App() {
+  const scrollLogTimer = useRef<number | null>(null);
   const [path, setPath] = useState("");
   const [nextPath, setNextPath] = useState("");
   const [crossfadeStyle, setCrossfadeStyle] = useState("equal_power");
@@ -51,6 +65,17 @@ export default function App() {
   } | null>(null);
   const [volume, setVolume] = useState(1);
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Candidate[]>([]);
+  const [providerBadge, setProviderBadge] = useState("");
+  const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
+  const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
+
+  useEffect(() => {
+    const { monochrome_session: _session, ...persisted } = providerToggles;
+    localStorage.setItem("obsidian.provider-toggles", JSON.stringify(persisted));
+    void invoke("set_provider_config", { config: providerToggles });
+  }, [providerToggles]);
 
   useEffect(() => {
     let active = true;
@@ -83,9 +108,47 @@ export default function App() {
 
   const runCommand = async (name: string, args?: Record<string, unknown>) => {
     setCommandError(null);
+    void invoke("log_dev_event", { event: `command-start:${name}` });
     try {
       await invoke(name, args);
     } catch (error) {
+      void invoke("log_dev_event", { event: `command-failed:${name}` });
+      setCommandError(String(error));
+    }
+  };
+  const logUi = (event: string) => { void invoke("log_dev_event", { event }); };
+  const search = async () => {
+    setCommandError(null);
+    logUi(`search-submit:query-chars=${query.trim().length}`);
+    try {
+      await invoke("set_provider_config", { config: providerToggles });
+      const found = await invoke<Candidate[]>("search_tracks", { query });
+      setResults(found);
+      logUi(`search-results:count=${found.length}`);
+    } catch (error) { logUi("search-failed"); setCommandError(String(error)); }
+  };
+  const playCandidate = async (candidate: Candidate) => {
+    logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
+    try {
+      const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("resolve_and_play", { candidate });
+      setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
+      logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
+    } catch (error) { logUi("remote-play-failed"); setCommandError(String(error)); }
+  };
+
+  const queueRemoteCandidate = async (candidate: Candidate, crossfade: boolean) => {
+    setCommandError(null);
+    logUi(`${crossfade ? "remote-crossfade" : "remote-queue"}:source=${candidate.source_kind}`);
+    try {
+      const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("queue_remote_next", { candidate });
+      setNextCandidate(candidate);
+      if (crossfade) {
+        await invoke("trigger_crossfade", { style: crossfadeStyle, durationMs: crossfadeMs });
+        logUi("remote-crossfade-commands-sent");
+      }
+      setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : ""}`);
+    } catch (error) {
+      logUi(crossfade ? "remote-crossfade-failed" : "remote-queue-failed");
       setCommandError(String(error));
     }
   };
@@ -95,10 +158,16 @@ export default function App() {
   };
   const crossfadeNow = async () => {
     setCommandError(null);
+    logUi(`crossfade-submit:style=${crossfadeStyle} duration-ms=${crossfadeMs}`);
     try {
-      await invoke("queue_next_file", { path: nextPath.trim() });
+      if (!nextCandidate && nextPath.trim()) {
+        await invoke("queue_next_file", { path: nextPath.trim() });
+      } else if (!nextCandidate) {
+        throw new Error("Choose a remote result or enter a local next-track path first.");
+      }
       await invoke("trigger_crossfade", { style: crossfadeStyle, durationMs: crossfadeMs });
-    } catch (error) { setCommandError(String(error)); }
+      logUi("crossfade-commands-sent");
+    } catch (error) { logUi("crossfade-command-failed"); setCommandError(String(error)); }
   };
   const shownPosition = seekDraft ?? pendingSeek?.positionMs ?? snapshot.position_ms;
   const maxDuration = snapshot.duration_ms || snapshot.track?.duration_ms || 0;
@@ -149,6 +218,7 @@ export default function App() {
       if (event.code === "Space" || event.key === " " || event.key === "Space" || event.key === "Spacebar") {
         if (!snapshot.track && !path.trim()) return;
         event.preventDefault();
+        logUi(`keyboard-shortcut:space state=${snapshot.state}`);
         if (snapshot.state === "playing") void runCommand("pause");
         else if (snapshot.state === "paused") void runCommand("resume");
         else play();
@@ -158,18 +228,22 @@ export default function App() {
       switch (event.key) {
         case "ArrowLeft":
           event.preventDefault();
+          logUi("keyboard-shortcut:seek-back-5s");
           seekBy(-5_000);
           break;
         case "ArrowRight":
           event.preventDefault();
+          logUi("keyboard-shortcut:seek-forward-5s");
           seekBy(5_000);
           break;
         case "ArrowDown":
           event.preventDefault();
+          logUi("keyboard-shortcut:volume-down");
           changeVolume(volume - 0.05);
           break;
         case "ArrowUp":
           event.preventDefault();
+          logUi("keyboard-shortcut:volume-up");
           changeVolume(volume + 0.05);
           break;
       }
@@ -179,17 +253,28 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [snapshot, path, pendingSeek, volume]);
 
-  const releaseWindow = () => void invoke("release_main_window");
+  const releaseWindow = () => { logUi("window-release-to-tray"); void invoke("release_main_window"); };
+  const startWindowDrag = (event: MouseEvent<HTMLElement>) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    logUi("titlebar-drag-start");
+    void getCurrentWindow().startDragging();
+  };
+  const logContentScroll = () => {
+    if (scrollLogTimer.current !== null) return;
+    logUi("content-scroll");
+    scrollLogTimer.current = window.setTimeout(() => { scrollLogTimer.current = null; }, 1_000);
+  };
 
   return (
-    <main className="shell">
-      <header className="titlebar" data-tauri-drag-region>
+    <main className="shell" onScroll={logContentScroll}>
+      <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>
           <span className="brand-mark" aria-hidden="true">O</span>
           <span>OBSIDIAN</span>
         </div>
         <div className="window-actions">
           <button aria-label="Minimize to tray" title="Minimize to tray" onClick={releaseWindow}>−</button>
+          <button aria-label="Maximize or restore" title="Maximize / Restore" onClick={async () => { const window = getCurrentWindow(); const wasMaximized = await window.isMaximized(); void invoke("log_dev_event", { event: wasMaximized ? "window-restore" : "window-maximize" }); await window.toggleMaximize(); }}>□</button>
           <button className="close" aria-label="Close to tray" title="Close to tray" onClick={releaseWindow}>×</button>
         </div>
       </header>
@@ -197,6 +282,16 @@ export default function App() {
       <section className="player">
         <div className="eyebrow">LOCAL AUDIO · FLOAT32 OUTPUT</div>
         <h1>Obsidian Music</h1>
+
+        <section className="provider-search">
+          <label htmlFor="provider-query">Search catalogs</label>
+          <div className="path-row"><input id="provider-query" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void search(); }} placeholder="Track, artist, or album" /><button className="primary-button" onClick={() => void search()} disabled={!query.trim()}>Search</button></div>
+          <div className="provider-toggles">
+            {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => <label className="toggle-control" key={key}><input type="checkbox" checked={providerToggles[key]} onChange={e => { const enabled = e.target.checked; void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` }); setProviderToggles(v => ({ ...v, [key]: enabled })); }} />{key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}<small>{providerToggles[key] ? "ON" : "OFF"}</small></label>)}
+          </div>
+          <div className="path-row"><input aria-label="Self-hosted addon URL" value={providerToggles.addon_url ?? ""} onChange={e => setProviderToggles(v => ({ ...v, addon_url: e.target.value || null }))} placeholder="Optional self-hosted addon URL" /><button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>Apply providers</button></div>
+          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Queue ${candidate.title} as the next track`} onClick={() => void queueRemoteCandidate(candidate, false)}>QUEUE</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
+        </section>
 
         <div className="track-picker">
           <label htmlFor="audio-path">Audio file path</label>
@@ -231,6 +326,7 @@ export default function App() {
             <strong>{snapshot.output_sample_rate ? `${snapshot.output_sample_rate.toLocaleString()} Hz` : "—"}</strong>
           </div>
         </div>
+        {providerBadge && <div className="provider-badge">{providerBadge}</div>}
 
         <div className="transport">
           <input
@@ -288,10 +384,11 @@ export default function App() {
           <div className="next-track">
             <label htmlFor="next-audio-path">Next track</label>
             <div className="path-row">
-              <input id="next-audio-path" value={nextPath} onChange={(event) => setNextPath(event.target.value)} placeholder="C:\\Music\\next.flac" spellCheck={false} />
-              <button className="secondary-button" onClick={() => void runCommand("queue_next_file", { path: nextPath.trim() })} disabled={!nextPath.trim()}>Queue Next</button>
-              <button className="primary-button" onClick={() => void crossfadeNow()} disabled={!nextPath.trim()}>Crossfade Now</button>
+              <input id="next-audio-path" value={nextPath} onChange={(event) => { setNextPath(event.target.value); if (event.target.value.trim()) setNextCandidate(null); }} placeholder="Local path, or queue a search result below" spellCheck={false} />
+              <button className="secondary-button" onClick={() => { setNextCandidate(null); void runCommand("queue_next_file", { path: nextPath.trim() }); }} disabled={!nextPath.trim()}>Queue Next</button>
+              <button className="primary-button" onClick={() => void crossfadeNow()} disabled={!nextPath.trim() && !nextCandidate}>Crossfade Now</button>
             </div>
+            {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
             <div className="fade-settings">
               <label>Transition
                 <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>

@@ -1,5 +1,12 @@
 use obsidian_audio::{AudioEngine, PlaybackSnapshot};
+use obsidian_providers::providers::{
+    AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
+};
+use obsidian_providers::{
+    GlobalBotBreaker, MusicProvider, ProviderConfig, ResolvedStream, SourceResolver, TrackCandidate,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use tauri::State;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -142,8 +149,161 @@ use media_controls::MediaControls;
 
 struct ExitGuard(AtomicBool);
 
+struct ProviderState {
+    resolver: RwLock<Arc<SourceResolver>>,
+    config: RwLock<ProviderConfig>,
+}
+fn make_resolver(config: &ProviderConfig) -> Arc<SourceResolver> {
+    let breaker = Arc::new(GlobalBotBreaker::default());
+    let mut providers: Vec<Arc<dyn MusicProvider>> = Vec::new();
+    if let Some(url) = &config.addon_url {
+        providers.push(Arc::new(AddonProvider::new(url.clone())));
+    }
+    if config.enable_monochrome {
+        providers.push(Arc::new(MonochromeProvider::new(
+            config.monochrome_session.clone(),
+        )));
+    }
+    if config.enable_jiosaavn {
+        providers.push(Arc::new(JioSaavnProvider::default()));
+    }
+    if config.enable_youtube {
+        providers.push(Arc::new(YouTubeProvider::new(Arc::clone(&breaker))));
+    }
+    Arc::new(SourceResolver::with_breaker(providers, breaker))
+}
+
+#[tauri::command]
+async fn search_tracks(
+    query: String,
+    providers: State<'_, ProviderState>,
+) -> Result<Vec<TrackCandidate>, String> {
+    dev_log!("IPC search_tracks query_chars={}", query.chars().count());
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let results = resolver.search(&query).await;
+    dev_log!("IPC search_tracks completed results={}", results.len());
+    Ok(results)
+}
+#[tauri::command]
+async fn resolve_and_play(
+    candidate: TrackCandidate,
+    providers: State<'_, ProviderState>,
+    audio: State<'_, AudioEngine>,
+    media: State<'_, MediaControls>,
+) -> Result<ResolvedStream, String> {
+    dev_log!(
+        "IPC resolve_and_play source={:?} title={:?}",
+        candidate.source_kind,
+        candidate.title
+    );
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let stream = resolver
+        .resolve(&candidate)
+        .await
+        .map_err(|e| e.to_string())?;
+    audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    media.loaded(&candidate.title);
+    dev_log!(
+        "IPC remote playback queued source={:?} quality={:?} codec={}",
+        stream.source_kind,
+        stream.quality,
+        stream.codec
+    );
+    Ok(stream)
+}
+#[tauri::command]
+async fn queue_remote_next(
+    candidate: TrackCandidate,
+    providers: State<'_, ProviderState>,
+    audio: State<'_, AudioEngine>,
+) -> Result<ResolvedStream, String> {
+    dev_log!(
+        "IPC queue_remote_next source={:?} title={:?}",
+        candidate.source_kind,
+        candidate.title
+    );
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let stream = resolver
+        .resolve(&candidate)
+        .await
+        .map_err(|e| e.to_string())?;
+    audio.queue_next_url(stream.url.clone(), stream.headers.clone())?;
+    dev_log!(
+        "IPC remote standby deck queued source={:?} quality={:?}",
+        stream.source_kind,
+        stream.quality
+    );
+    Ok(stream)
+}
+#[tauri::command]
+fn set_provider_config(
+    config: ProviderConfig,
+    providers: State<'_, ProviderState>,
+) -> Result<(), String> {
+    dev_log!(
+        "IPC provider config: monochrome={} jiosaavn={} youtube={} addon_configured={}",
+        config.enable_monochrome,
+        config.enable_jiosaavn,
+        config.enable_youtube,
+        config.addon_url.is_some()
+    );
+    *providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")? = config.clone();
+    *providers
+        .resolver
+        .write()
+        .map_err(|_| "provider state unavailable")? = make_resolver(&config);
+    Ok(())
+}
+#[tauri::command]
+async fn refresh_monochrome_session(
+    token: String,
+    providers: State<'_, ProviderState>,
+) -> Result<String, String> {
+    dev_log!("IPC Monochrome session refresh requested");
+    let mono = MonochromeProvider::new(None);
+    let (session, _) = mono.refresh_session(&token).await.map_err(|e| {
+        dev_log!("Monochrome session refresh failed: {e}");
+        e.to_string()
+    })?;
+    let mut config = providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")?
+        .clone();
+    config.monochrome_session = Some(session.clone());
+    *providers
+        .resolver
+        .write()
+        .map_err(|_| "provider state unavailable")? = make_resolver(&config);
+    *providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")? = config;
+    dev_log!("Monochrome session refreshed and provider resolver rebuilt");
+    Ok(session)
+}
+
 fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        dev_log!("reusing existing main window");
         return Ok(window);
     }
 
@@ -181,6 +341,7 @@ fn toggle_main_window(app: &AppHandle) {
 
 fn show_main_window(app: &AppHandle) {
     if let Ok(window) = create_main_window(app) {
+        dev_log!("showing and focusing main window");
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -193,6 +354,11 @@ fn release_main_window(app: AppHandle) {
         dev_log!("UI requested window release to tray");
         let _ = window.destroy();
     }
+}
+
+#[tauri::command]
+fn log_dev_event(event: String) {
+    dev_log!("UI event: {event}");
 }
 
 #[tauri::command]
@@ -308,6 +474,7 @@ pub fn run() {
         .manage(ExitGuard(AtomicBool::new(false)))
         .invoke_handler(tauri::generate_handler![
             release_main_window,
+            log_dev_event,
             play_file,
             pause,
             resume,
@@ -320,7 +487,12 @@ pub fn run() {
             set_spatial_audio,
             set_eq_enabled,
             set_eq_band,
-            reset_eq
+            reset_eq,
+            search_tracks,
+            resolve_and_play,
+            queue_remote_next,
+            set_provider_config,
+            refresh_monochrome_session
         ])
         .setup(|app| {
             dev_log!("application setup started");
@@ -329,6 +501,11 @@ pub fn run() {
             dev_log!("audio engine and Windows media controls ready");
             app.manage(audio);
             app.manage(media);
+            let config = ProviderConfig::default();
+            app.manage(ProviderState {
+                resolver: RwLock::new(make_resolver(&config)),
+                config: RwLock::new(config),
+            });
             let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_hide, &quit])?;

@@ -1,0 +1,507 @@
+use crate::{
+    AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderError, ResolvedStream, SourceKind,
+    StreamHealthProber, TrackCandidate,
+};
+use async_trait::async_trait;
+use serde_json::Value;
+use std::collections::HashMap;
+const CLIENTS: &[(&str, &str, &str)] = &[
+    ("VISIONOS", "1.02", "101"),
+    ("IOS", "20.10.4", "5"),
+    ("ANDROID_VR", "1.65.10", "28"),
+    ("TVHTML5", "7.20260707.07.00", "7"),
+    ("WEB_REMIX", "1.20260707.12.00", "67"),
+    ("ANDROID", "21.26.364", "3"),
+    ("WEB", "2.20260708.00.00", "1"),
+];
+
+fn client_device_fields(client: &str) -> serde_json::Map<String, Value> {
+    let value = match client {
+        "VISIONOS" => serde_json::json!({
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+        }),
+        "IOS" => serde_json::json!({
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+        }),
+        "ANDROID_VR" => serde_json::json!({
+            "androidSdkVersion": 32,
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+        }),
+        "ANDROID" => serde_json::json!({
+            "androidSdkVersion": 35,
+            "deviceMake": "Google",
+            "deviceModel": "Pixel 9 Pro",
+            "osName": "Android",
+            "osVersion": "15",
+        }),
+        "TVHTML5" => serde_json::json!({ "platform": "TV" }),
+        "WEB_REMIX" | "WEB" => serde_json::json!({ "platform": "DESKTOP" }),
+        _ => serde_json::json!({}),
+    };
+    value.as_object().cloned().unwrap_or_default()
+}
+
+fn client_tag_for_url(url: &str) -> String {
+    let client = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .query_pairs()
+                .find(|(key, _)| key.eq_ignore_ascii_case("c"))
+                .map(|(_, value)| value.to_ascii_uppercase())
+        })
+        .unwrap_or_else(|| "IOS".into());
+    [
+        "VISIONOS",
+        "IOS",
+        "ANDROID_VR",
+        "TVHTML5",
+        "WEB_REMIX",
+        "ANDROID",
+        "WEB",
+    ]
+    .into_iter()
+    .find(|known| client.starts_with(known))
+    .unwrap_or("IOS")
+    .to_owned()
+}
+
+fn media_headers(client: &str) -> HashMap<String, String> {
+    let ua = match client {
+        "VISIONOS" => "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        "IOS" => "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        "ANDROID_VR" => "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        "TVHTML5" => "Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0.0.2) AppleWebKit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+        "WEB_REMIX" | "WEB" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+        "ANDROID" => "com.google.android.youtube/21.26.364 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
+        _ => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0.0.0 Safari/537.36",
+    };
+    let mut headers = HashMap::from([("User-Agent".into(), ua.into())]);
+    if client == "WEB" || client == "TVHTML5" {
+        headers.insert("Origin".into(), "https://www.youtube.com".into());
+        headers.insert("Referer".into(), "https://www.youtube.com/".into());
+    } else if client == "WEB_REMIX" {
+        headers.insert("Origin".into(), "https://music.youtube.com".into());
+        headers.insert("Referer".into(), "https://music.youtube.com/".into());
+    }
+    headers
+}
+
+#[derive(Clone)]
+pub struct YouTubeProvider {
+    client: reqwest::Client,
+    breaker: std::sync::Arc<GlobalBotBreaker>,
+    prober: StreamHealthProber,
+    decipher_client: std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<innertube_rs::Innertube>>>,
+}
+impl YouTubeProvider {
+    pub fn new(breaker: std::sync::Arc<GlobalBotBreaker>) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            breaker,
+            prober: StreamHealthProber::default(),
+            decipher_client: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+        }
+    }
+    async fn call(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+        client: &str,
+        version: &str,
+        client_id: &str,
+        id: &str,
+    ) -> Result<Value, ProviderError> {
+        crate::dev_log!("YouTube InnerTube request: endpoint={endpoint} client={client}");
+        if !body.is_object() {
+            body = serde_json::json!({});
+        }
+        let mut client_obj = serde_json::json!({
+            "clientName": client,
+            "clientVersion": version,
+            "clientId": client_id,
+            "hl": "en",
+            "gl": "US"
+        });
+        if let Some(map) = client_obj.as_object_mut() {
+            map.extend(client_device_fields(client));
+        }
+        body["context"] = serde_json::json!({ "client": client_obj });
+        if !id.is_empty() {
+            body["videoId"] = Value::String(id.to_owned());
+            body["contentCheckOk"] = Value::Bool(true);
+            body["racyCheckOk"] = Value::Bool(true);
+        }
+        let headers = media_headers(client);
+        let mut request = self
+            .client
+            .post(format!(
+                "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
+            ))
+            .header("User-Agent", &headers["User-Agent"])
+            .header("X-YouTube-Client-Name", client_id)
+            .header("X-YouTube-Client-Version", version)
+            .json(&body);
+        if let Some(origin) = headers.get("Origin") {
+            request = request.header("Origin", origin);
+        }
+        if let Some(referer) = headers.get("Referer") {
+            request = request.header("Referer", referer);
+        }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+
+    async fn android_style_probe(
+        &self,
+        stream: &ResolvedStream,
+        client_name: &str,
+    ) -> Result<(), ProviderError> {
+        let parsed = url::Url::parse(&stream.url)
+            .map_err(|error| ProviderError::Response(error.to_string()))?;
+        let length = parsed
+            .query_pairs()
+            .find(|(key, _)| key == "clen")
+            .and_then(|(_, value)| value.parse::<u64>().ok());
+        let Some(length) = length else { return Ok(()) };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(2_500))
+            .build()?;
+        // Probe both past 1 MiB and near the tail of the file so GVS URLs that
+        // cap out around ~1.1 MiB are rejected before prefetch starts.
+        for start in deep_probe_offsets(length) {
+            let mut last_error = String::new();
+            let mut passed = false;
+            for window in [16 * 1024u64, 4 * 1024, 1024] {
+                let end = start.saturating_add(window - 1).min(length - 1);
+                let mut request = client
+                    .get(&stream.url)
+                    .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+                for (key, value) in &stream.headers {
+                    request = request.header(key, value);
+                }
+                let mut response = request.send().await?;
+                if !response.status().is_success()
+                    && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+                {
+                    last_error = format!("bytes={start}-{end} returned {}", response.status());
+                    continue;
+                }
+                if response.chunk().await?.is_some() {
+                    crate::dev_log!(
+                        "YouTube deep range probe passed: client={client_name} range={start}-{end}"
+                    );
+                    passed = true;
+                    break;
+                }
+                last_error = format!("bytes={start}-{end} returned no bytes");
+            }
+            if !passed {
+                return Err(ProviderError::Response(format!(
+                    "deep media range failed after smaller retries: {last_error}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    async fn resolve_deciphered(
+        &self,
+        candidate: &TrackCandidate,
+        video_id: &str,
+    ) -> Result<Option<ResolvedStream>, ProviderError> {
+        let client = self
+            .decipher_client
+            .get_or_try_init(|| async {
+                let options = innertube_rs::SessionOptions {
+                    client_name: Some("ANDROID".into()),
+                    client_version: Some("21.26.364".into()),
+                    user_agent: Some(media_headers("ANDROID")["User-Agent"].clone()),
+                    lang: Some("en".into()),
+                    location: Some("US".into()),
+                    ..Default::default()
+                };
+                innertube_rs::Innertube::with_options(options)
+                    .await
+                    .map(std::sync::Arc::new)
+                    .map_err(|e| {
+                        ProviderError::Unavailable(format!("YouTube decipher setup failed: {e}"))
+                    })
+            })
+            .await?;
+        crate::dev_log!("YouTube signature/n-token decipher fallback started: video_id={video_id}");
+        let info = match client.get_basic_info(video_id, None).await {
+            Ok(info) => info,
+            Err(error) => {
+                crate::dev_log!(
+                    "YouTube decipher fallback failed: video_id={video_id} error={error}"
+                );
+                return Ok(None);
+            }
+        };
+        let Some(data) = info.player_response.streaming_data else {
+            return Ok(None);
+        };
+        // Like the Android resolver, keep several progressive candidates and
+        // continue within the client when a signed URL fails its range probe.
+        let mut formats: Vec<_> = data
+            .adaptive_formats
+            .into_iter()
+            .chain(data.formats)
+            .filter(|format| format.mime_type.starts_with("audio/mp4"))
+            .collect();
+        formats.sort_by_key(|format| std::cmp::Reverse(format.bitrate));
+        for format in formats.into_iter().take(6) {
+            let url = match innertube_rs::endpoints::player::resolve_stream_url_full(
+                &format,
+                &client.player.decipherer,
+                info.po_token.as_deref(),
+                None,
+            ) {
+                Ok(url) => url,
+                Err(error) => {
+                    crate::dev_log!(
+                        "YouTube format decipher failed: video_id={video_id} itag={} error={error}",
+                        format.itag
+                    );
+                    continue;
+                }
+            };
+            let actual_client = client_tag_for_url(&url);
+            let headers = media_headers(&actual_client);
+            let stream = ResolvedStream {
+                candidate: candidate.clone(),
+                source_kind: SourceKind::YouTube,
+                quality: AudioQualityTier::Standard,
+                url,
+                mime_type: format.mime_type.clone(),
+                codec: "aac".into(),
+                bitrate: format.audio_bitrate.unwrap_or(format.bitrate as u32),
+                headers,
+            };
+            if let Err(error) = self.prober.probe(&stream.url, &stream.headers).await {
+                crate::dev_log!(
+                    "YouTube AAC candidate refused: video_id={video_id} client={actual_client} itag={} error={error}",
+                    format.itag
+                );
+                continue;
+            }
+            if let Err(error) = self.android_style_probe(&stream, &actual_client).await {
+                crate::dev_log!(
+                    "YouTube AAC range refused: video_id={video_id} client={actual_client} itag={} error={error}",
+                    format.itag
+                );
+                continue;
+            }
+            crate::dev_log!(
+                "YouTube deciphered stream accepted: video_id={video_id} client={actual_client} itag={} codec=aac bitrate={}",
+                format.itag,
+                stream.bitrate
+            );
+            return Ok(Some(stream));
+        }
+        Ok(None)
+    }
+}
+
+fn deep_probe_offsets(length: u64) -> Vec<u64> {
+    if length == 0 {
+        return Vec::new();
+    }
+    let mid: u64 = if length > 1_048_576 + 16_384 {
+        1_048_576
+    } else {
+        0
+    };
+    let tail = length.saturating_sub(16_384);
+    if tail > mid.saturating_add(16_384) {
+        vec![mid, tail]
+    } else {
+        vec![mid]
+    }
+}
+
+fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
+    fn walk(v: &Value, inherited_title: Option<String>, out: &mut Vec<TrackCandidate>) {
+        match v {
+            Value::Object(map) => {
+                let local_title = map
+                    .get("videoTitle")
+                    .and_then(Value::as_str)
+                    .or_else(|| map.get("title").and_then(|t| t["runs"][0]["text"].as_str()))
+                    .or_else(|| map.get("title").and_then(|t| t["simpleText"].as_str()))
+                    .or_else(|| {
+                        map.get("accessibilityText")
+                            .and_then(Value::as_str)
+                            .map(|s| s.split(" - ").next().unwrap_or(s))
+                    });
+                let title = local_title.map(str::to_owned).or(inherited_title);
+                if let Some(id) = map
+                    .get("videoId")
+                    .and_then(Value::as_str)
+                    .filter(|id| id.len() == 11)
+                {
+                    if !out.iter().any(|candidate| candidate.provider_id == id) {
+                        out.push(TrackCandidate {
+                            id: id.into(),
+                            title: title.clone().unwrap_or_else(|| "YouTube track".into()),
+                            artist: "YouTube".into(),
+                            album: String::new(),
+                            duration_ms: 0,
+                            source_kind: SourceKind::YouTube,
+                            provider_id: id.into(),
+                            video_id: Some(id.into()),
+                        });
+                    }
+                }
+                for child in map.values() {
+                    walk(child, title.clone(), out);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    walk(child, inherited_title.clone(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut candidates = Vec::new();
+    walk(value, None, &mut candidates);
+    candidates
+}
+#[async_trait]
+impl MusicProvider for YouTubeProvider {
+    fn kind(&self) -> SourceKind {
+        SourceKind::YouTube
+    }
+    async fn search(&self, q: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+        let (name, version, client_id) = CLIENTS[0];
+        let v = self
+            .call(
+                "search",
+                serde_json::json!({"query":q}),
+                name,
+                version,
+                client_id,
+                "",
+            )
+            .await?;
+        let mut out = parse_search_candidates(&v);
+        crate::dev_log!("YouTube search parsed candidates={}", out.len());
+        out.truncate(20);
+        Ok(out)
+    }
+    async fn resolve(&self, c: &TrackCandidate) -> Result<Option<ResolvedStream>, ProviderError> {
+        if c.source_kind != SourceKind::YouTube {
+            return Ok(None);
+        }
+        if !self.breaker.allow().await {
+            return Err(ProviderError::Unavailable("YouTube breaker open".into()));
+        }
+        let id = if c.provider_id.is_empty() {
+            &c.id
+        } else {
+            &c.provider_id
+        };
+        for (name, ver, client_id) in CLIENTS {
+            let v = match self
+                .call("player", Value::Null, name, ver, client_id, id)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    crate::dev_log!(
+                        "YouTube player client failed: video_id={id} client={name} error={error}"
+                    );
+                    continue;
+                }
+            };
+            if let Some(fmts) = v["streamingData"]["adaptiveFormats"].as_array() {
+                let mut candidates: Vec<&Value> = fmts
+                    .iter()
+                    .filter(|f| {
+                        f["url"].is_string()
+                            && f["mimeType"].as_str().is_some_and(|mime| {
+                                mime.starts_with("audio/mp4") || mime.starts_with("audio/aac")
+                            })
+                    })
+                    .collect();
+                candidates.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
+                for f in candidates.into_iter().take(4) {
+                    let mime = f["mimeType"].as_str().unwrap_or("");
+                    let codec = if mime.contains("opus") { "opus" } else { "aac" };
+                    let stream_url = f["url"].as_str().unwrap();
+                    let actual_client = client_tag_for_url(stream_url);
+                    let stream = ResolvedStream {
+                        candidate: c.clone(),
+                        source_kind: SourceKind::YouTube,
+                        quality: AudioQualityTier::Standard,
+                        url: stream_url.into(),
+                        mime_type: mime.into(),
+                        codec: codec.into(),
+                        bitrate: f["bitrate"].as_u64().unwrap_or(0) as u32,
+                        headers: media_headers(&actual_client),
+                    };
+                    match self.prober.probe(&stream.url, &stream.headers).await {
+                        Ok(()) => match self.android_style_probe(&stream, &actual_client).await {
+                            Ok(()) => return Ok(Some(stream)),
+                            Err(error) => crate::dev_log!(
+                                "YouTube deep range refused: video_id={id} client={actual_client} error={error}"
+                            ),
+                        },
+                        Err(error) => crate::dev_log!(
+                            "YouTube candidate refused: video_id={id} client={actual_client} error={error}"
+                        ),
+                    }
+                }
+            }
+        }
+        match self.resolve_deciphered(c, id).await {
+            Ok(Some(stream)) => return Ok(Some(stream)),
+            Ok(None) => {}
+            Err(error) => crate::dev_log!(
+                "YouTube decipher fallback unavailable: video_id={id} error={error}"
+            ),
+        }
+        self.breaker
+            .record_failure(c.video_id.as_deref().unwrap_or(id))
+            .await;
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_parses_nested_ios_watch_endpoint() {
+        let response = serde_json::json!({
+            "contents": [{
+                "videoCardRenderer": {
+                    "accessibilityText": "Straight Up (Music Video) Karan Aujla - 3 minutes",
+                    "onTap": { "innertubeCommand": { "watchEndpoint": { "videoId": "78iVnV4HU9Y" } } }
+                }
+            }]
+        });
+        let results = parse_search_candidates(&response);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].provider_id, "78iVnV4HU9Y");
+        assert_eq!(results[0].title, "Straight Up (Music Video) Karan Aujla");
+    }
+
+    #[test]
+    fn deep_probe_includes_mid_and_tail_for_large_streams() {
+        assert_eq!(deep_probe_offsets(3_500_000), vec![1_048_576, 3_483_616]);
+        assert_eq!(deep_probe_offsets(500_000), vec![0, 483_616]);
+        assert_eq!(deep_probe_offsets(10_000), vec![0]);
+    }
+}

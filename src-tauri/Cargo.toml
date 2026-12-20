@@ -18,6 +18,8 @@ tauri-plugin-single-instance = "2"
 obsidian-audio = { path = "../crates/obsidian-audio" }
 obsidian-providers = { path = "../crates/obsidian-providers" }
 obsidian-db = { path = "../crates/obsidian-db" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
 smtc-tokio = "0.1.1"

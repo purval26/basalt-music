@@ -1,15 +1,29 @@
-use std::{collections::VecDeque, fs::File, io, path::Path};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+};
 
 use serde::Serialize;
 use symphonia::core::{
-    audio::SampleBuffer,
-    codecs::{Decoder as SymphoniaDecoder, DecoderOptions},
+    audio::{Channels, SampleBuffer},
+    codecs::{Decoder as SymphoniaDecoder, DecoderOptions, CODEC_TYPE_AAC},
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
-    io::{MediaSourceStream, MediaSourceStreamOptions},
+    io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     probe::Hint,
 };
+
+#[cfg(debug_assertions)]
+macro_rules! decoder_log {
+    ($($arg:tt)*) => { eprintln!("[obsidian-dev][audio] {}", format_args!($($arg)*)) };
+}
+#[cfg(not(debug_assertions))]
+macro_rules! decoder_log {
+    ($($arg:tt)*) => {{}};
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TrackInfo {
@@ -28,18 +42,73 @@ pub struct AudioDecoder {
     pending: VecDeque<f32>,
     skip_frames: usize,
     eof: bool,
+    _temp_cleanup: Option<TempFileCleanup>,
+}
+
+struct TempFileCleanup(std::path::PathBuf);
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl AudioDecoder {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let file = File::open(path).map_err(|e| format!("Unable to open audio file: {e}"))?;
-        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         if let Some(extension) = path.extension().and_then(|ext| ext.to_str()) {
             hint.with_extension(extension);
         }
 
+        Self::open_source(Box::new(file), hint, None)
+    }
+
+    pub fn open_temp(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|ext| ext.to_str()) {
+            hint.with_extension(extension);
+        }
+        let file = File::open(&path).map_err(|e| format!("Unable to open buffered stream: {e}"))?;
+        match Self::open_source(Box::new(file), hint, Some(path.clone())) {
+            Ok(decoder) => Ok(decoder),
+            Err(error) => {
+                let _ = std::fs::remove_file(path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn open_url(
+        url: &str,
+        headers: &std::collections::HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let source = HttpRangeMediaSource::new(url, headers)?;
+        let mut hint = Hint::new();
+        let extension = url.split('?').next().and_then(|s| s.rsplit('.').next());
+        if let Some(ext) = extension {
+            if ext.len() <= 5 {
+                hint.with_extension(ext);
+            }
+        }
+        decoder_log!(
+            "remote decoder opening: host={} extension_hint={}",
+            url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".into()),
+            extension.unwrap_or("none")
+        );
+        Self::open_source(Box::new(source), hint, None)
+    }
+
+    fn open_source(
+        source: Box<dyn MediaSource>,
+        hint: Hint,
+        temp_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
+        let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let probed = symphonia::default::get_probe()
             .format(
                 &hint,
@@ -53,10 +122,17 @@ impl AudioDecoder {
             .default_track()
             .ok_or_else(|| "Audio file has no default audio track".to_owned())?;
         let track_id = track.id;
-        let params = track.codec_params.clone();
+        let mut params = track.codec_params.clone();
         let sample_rate = params
             .sample_rate
             .ok_or_else(|| "Audio track does not report a sample rate".to_owned())?;
+        // Symphonia 0.5's MP4 demuxer can omit AAC channel metadata even when
+        // the AAC stream is conventional stereo. AAC decoder config still
+        // carries the stream and the output path can safely treat this common
+        // case as stereo; ffprobe confirms Saavn's AAC tracks are stereo.
+        if params.channels.is_none() && params.codec == CODEC_TYPE_AAC {
+            params.channels = Some(Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        }
         let channels = params
             .channels
             .ok_or_else(|| "Audio track does not report its channel count".to_owned())?
@@ -86,6 +162,7 @@ impl AudioDecoder {
             pending: VecDeque::new(),
             skip_frames: 0,
             eof: false,
+            _temp_cleanup: temp_path.map(TempFileCleanup),
         })
     }
 
@@ -197,5 +274,186 @@ impl AudioDecoder {
                 Err(error) => return Err(format!("Error decoding audio packet: {error}")),
             }
         }
+    }
+}
+
+/// A small range-backed source. Symphonia reads through this on the decoder worker;
+/// cache misses fetch a 256 KiB range and seeking resets the byte cursor.
+struct HttpRangeMediaSource {
+    client: reqwest::blocking::Client,
+    url: String,
+    headers: std::collections::HashMap<String, String>,
+    position: u64,
+    length: Option<u64>,
+    cache_start: u64,
+    cache: Vec<u8>,
+}
+impl HttpRangeMediaSource {
+    fn new(url: &str, headers: &std::collections::HashMap<String, String>) -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut request = client.get(url).header(reqwest::header::RANGE, "bytes=0-0");
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        let response = request
+            .send()
+            .map_err(|e| format!("Unable to open remote stream: {e}"))?;
+        if !response.status().is_success()
+            && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            return Err(format!("Remote stream returned {}", response.status()));
+        }
+        let length = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse().ok())
+            .or_else(|| response.content_length());
+        let _ = response.bytes().map_err(|e| e.to_string())?;
+        Ok(Self {
+            client,
+            url: url.into(),
+            headers: headers.clone(),
+            position: 0,
+            length,
+            cache_start: u64::MAX,
+            cache: Vec::new(),
+        })
+    }
+    fn refill(&mut self) -> io::Result<()> {
+        let start = self.position;
+        let mut last_refusal = None;
+        // Some CDN URLs accept the short health probe but refuse a large first
+        // range. Retry smaller windows (Android probes 16 KiB) before failing.
+        for window in [256 * 1024u64, 64 * 1024, 16 * 1024, 4 * 1024, 1024] {
+            let mut end = start.saturating_add(window - 1);
+            if let Some(length) = self.length {
+                end = end.min(length.saturating_sub(1));
+            }
+            let mut request = self
+                .client
+                .get(&self.url)
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+            for (key, value) in &self.headers {
+                request = request.header(key, value);
+            }
+            let response = request.send().map_err(io::Error::other)?;
+            if response.status() == reqwest::StatusCode::FORBIDDEN {
+                last_refusal = Some(format!("{}-{}", start, end));
+                continue;
+            }
+            if !response.status().is_success()
+                && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            {
+                return Err(io::Error::other(format!(
+                    "range request bytes={start}-{end} returned {}",
+                    response.status()
+                )));
+            }
+            let status = response.status();
+            let content_range = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("none")
+                .to_owned();
+            self.cache = response.bytes().map_err(io::Error::other)?.to_vec();
+            decoder_log!(
+                "remote media range: bytes={start}-{end} status={status} content_range={content_range} received_bytes={}",
+                self.cache.len()
+            );
+            if self.cache.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("range response was empty for bytes={start}-{end}"),
+                ));
+            }
+            self.cache_start = start;
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "range request remained forbidden after smaller retries: last bytes={}",
+            last_refusal.unwrap_or_else(|| start.to_string())
+        )))
+    }
+
+    fn cache_contains(&self, position: u64) -> bool {
+        self.cache_start != u64::MAX
+            && position >= self.cache_start
+            && position < self.cache_start.saturating_add(self.cache.len() as u64)
+    }
+}
+impl Read for HttpRangeMediaSource {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() || self.length.is_some_and(|n| self.position >= n) {
+            return Ok(0);
+        }
+        if !self.cache_contains(self.position) {
+            self.refill()?;
+        }
+        let offset =
+            self.position.checked_sub(self.cache_start).ok_or_else(|| {
+                io::Error::other("range cache does not contain requested position")
+            })? as usize;
+        let count = output.len().min(self.cache.len().saturating_sub(offset));
+        if count == 0 {
+            return Ok(0);
+        }
+        output[..count].copy_from_slice(&self.cache[offset..offset + count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+impl Seek for HttpRangeMediaSource {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let next = match from {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(n) => self.position as i128 + n as i128,
+            SeekFrom::End(n) => {
+                self.length
+                    .ok_or_else(|| io::Error::other("remote length unavailable"))?
+                    as i128
+                    + n as i128
+            }
+        };
+        if next < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.position = next as u64;
+        Ok(self.position)
+    }
+}
+impl MediaSource for HttpRangeMediaSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.length
+    }
+}
+
+#[cfg(test)]
+mod remote_source_tests {
+    use super::*;
+
+    #[test]
+    fn range_cache_does_not_match_positions_before_cached_range() {
+        let source = HttpRangeMediaSource {
+            client: reqwest::blocking::Client::new(),
+            url: String::new(),
+            headers: Default::default(),
+            position: 0,
+            length: Some(1000),
+            cache_start: 500,
+            cache: vec![0; 100],
+        };
+        assert!(!source.cache_contains(0));
+        assert!(source.cache_contains(500));
+        assert!(source.cache_contains(599));
+        assert!(!source.cache_contains(600));
     }
 }
