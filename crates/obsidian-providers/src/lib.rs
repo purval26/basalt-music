@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -29,6 +29,21 @@ pub const PARTIAL_BEST_SIBLING_GRACE_MS: u64 = 3_500;
 pub const UPGRADE_SOURCE_BUDGET_MS: u64 = 28_000;
 pub const HOST_TRANSIENT_COOLDOWN_MS: u64 = 90_000;
 pub const URL_FAILURE_COOLDOWN_MS: u64 = 300_000;
+
+/// Shared pooled async HTTP client for all providers and stream probes.
+pub fn shared_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_max_idle_per_host(12)
+                .pool_idle_timeout(Duration::from_secs(120))
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .expect("valid shared HTTP client")
+        })
+        .clone()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +79,8 @@ pub struct TrackCandidate {
     pub provider_id: String,
     #[serde(default)]
     pub video_id: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,11 +100,34 @@ pub struct ResolvedStream {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AddonAuth {
+    Basic {
+        username: String,
+        password: String,
+    },
+    Bearer {
+        token: String,
+    },
+    Subsonic {
+        username: String,
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(default)]
+        salt: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub enable_jiosaavn: bool,
     pub enable_monochrome: bool,
     pub enable_youtube: bool,
     pub addon_url: Option<String>,
+    #[serde(default)]
+    pub addon_auth: Option<AddonAuth>,
     pub monochrome_session: Option<String>,
 }
 impl Default for ProviderConfig {
@@ -97,6 +137,7 @@ impl Default for ProviderConfig {
             enable_monochrome: true,
             enable_youtube: true,
             addon_url: None,
+            addon_auth: None,
             monochrome_session: None,
         }
     }
@@ -225,10 +266,7 @@ pub struct StreamHealthProber {
 impl Default for StreamHealthProber {
     fn default() -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_millis(2_500))
-                .build()
-                .expect("valid HTTP client"),
+            client: shared_http_client(),
         }
     }
 }
@@ -241,6 +279,7 @@ impl StreamHealthProber {
         let mut request = self
             .client
             .get(url)
+            .timeout(Duration::from_millis(2_500))
             .header(reqwest::header::RANGE, "bytes=0-63");
         for (name, value) in headers {
             request = request.header(name, value);

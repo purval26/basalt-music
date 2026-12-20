@@ -1,4 +1,5 @@
 mod decoder;
+pub mod download;
 mod dsp;
 mod engine;
 mod mixer;
@@ -6,6 +7,10 @@ mod processor;
 mod state;
 
 pub use decoder::{AudioDecoder, TrackInfo};
+pub use download::{
+    download_remote_bounded, download_remote_bounded_with, parse_content_range, parse_query_clen,
+    parse_query_client, shared_blocking_client,
+};
 pub use dsp::{
     DjFilterMode, DspParameters, EqBandConfig, EqFilterType, LoudnessProcessor, ParametricEq16,
     SpatialAudioProcessor, TransitionFilterProcessor,

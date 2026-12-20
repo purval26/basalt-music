@@ -1,5 +1,6 @@
 use crate::{
-    AudioQualityTier, MusicProvider, ProviderError, ResolvedStream, SourceKind, TrackCandidate,
+    shared_http_client, AudioQualityTier, MusicProvider, ProviderError, ResolvedStream, SourceKind,
+    TrackCandidate,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -18,6 +19,45 @@ type DesEcbDec = ecb::Decryptor<Des>;
 const API: &str = "https://www.jiosaavn.com/api.php";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+pub fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|i| *i <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "nbsp" => Some(' '),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn decrypt_media_url(encoded: &str) -> Result<String, ProviderError> {
     let mut data = base64::engine::general_purpose::STANDARD
         .decode(encoded)
@@ -28,6 +68,7 @@ pub fn decrypt_media_url(encoded: &str) -> Result<String, ProviderError> {
         .map_err(|e| ProviderError::Response(e.to_string()))?;
     String::from_utf8(plaintext.to_vec()).map_err(|e| ProviderError::Response(e.to_string()))
 }
+
 pub fn rewrite_320(url: &str, enabled: bool) -> String {
     if !enabled {
         return url.to_owned();
@@ -47,15 +88,17 @@ pub struct JioSaavnProvider {
     failures: Arc<AtomicUsize>,
     cooldown_until: Arc<Mutex<Option<std::time::Instant>>>,
 }
+
 impl Default for JioSaavnProvider {
     fn default() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: shared_http_client(),
             failures: Arc::new(AtomicUsize::new(0)),
             cooldown_until: Arc::new(Mutex::new(None)),
         }
     }
 }
+
 impl JioSaavnProvider {
     async fn call(&self, params: &[(&str, &str)]) -> Result<Value, ProviderError> {
         crate::dev_log!(
@@ -107,6 +150,7 @@ impl JioSaavnProvider {
         result
     }
 }
+
 #[async_trait]
 impl MusicProvider for JioSaavnProvider {
     fn kind(&self) -> SourceKind {
@@ -130,25 +174,30 @@ impl MusicProvider for JioSaavnProvider {
             .into_iter()
             .flatten()
             .filter_map(|v| {
+                let id = v["id"].as_str()?;
+                let artist_raw = v["more_info"]["music"]
+                    .as_str()
+                    .or_else(|| {
+                        v["more_info"]["artistMap"]["primary_artists"][0]["name"].as_str()
+                    })
+                    .unwrap_or_default();
                 Some(TrackCandidate {
-                    id: v["id"].as_str()?.into(),
-                    title: v["title"].as_str().unwrap_or_default().into(),
-                    artist: v["more_info"]["music"]
-                        .as_str()
-                        .or_else(|| {
-                            v["more_info"]["artistMap"]["primary_artists"][0]["name"].as_str()
-                        })
-                        .unwrap_or_default()
-                        .into(),
-                    album: v["album"].as_str().unwrap_or_default().into(),
+                    id: id.into(),
+                    title: decode_html_entities(v["title"].as_str().unwrap_or_default()),
+                    artist: decode_html_entities(artist_raw),
+                    album: decode_html_entities(v["album"].as_str().unwrap_or_default()),
                     duration_ms: v["more_info"]["song_duration"]
                         .as_str()
                         .and_then(|s| s.parse::<u64>().ok())
                         .unwrap_or(0)
                         * 1000,
                     source_kind: SourceKind::JioSaavn,
-                    provider_id: v["id"].as_str()?.into(),
+                    provider_id: id.into(),
                     video_id: None,
+                    thumbnail_url: v["image"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.replace("150x150", "500x500")),
                 })
             })
             .collect())
@@ -170,8 +219,6 @@ impl MusicProvider for JioSaavnProvider {
                 ("pids", &candidate.provider_id),
             ])
             .await?;
-        // song.getDetails wraps results in an object keyed by the requested ID;
-        // audio fields live in more_info, unlike the search card fields.
         let song = result
             .get(&candidate.provider_id)
             .or_else(|| result.as_array().and_then(|a| a.first()))
@@ -181,7 +228,6 @@ impl MusicProvider for JioSaavnProvider {
             more["320kbps"].as_str() == Some("true") || song["320kbps"].as_str() == Some("true");
         let kbps = more["bitrate"]
             .as_str()
-            .or_else(|| more[" bitrate"].as_str())
             .and_then(|s| s.trim_end_matches("kbps").parse::<u32>().ok())
             .or_else(|| song["bitrate"].as_str().and_then(|s| s.parse::<u32>().ok()))
             .unwrap_or(if is_320 { 320 } else { 0 });
@@ -220,10 +266,12 @@ impl MusicProvider for JioSaavnProvider {
         }))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use des::cipher::{BlockEncrypt, KeyInit};
+
     #[test]
     fn decrypt_and_rewrite_320() {
         let message = b"https://x/song_160.mp4";
@@ -236,9 +284,17 @@ mod tests {
                 chunk,
             ));
         }
-        let cipher = plain;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(cipher);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(plain);
         let decoded = decrypt_media_url(&encoded).unwrap();
         assert_eq!(rewrite_320(&decoded, true), "https://x/song_320.mp4");
+    }
+
+    #[test]
+    fn decodes_html_entities_in_metadata() {
+        assert_eq!(
+            decode_html_entities("Rock &amp; Roll &#039;26 &quot;Live&quot; &#x2192;"),
+            "Rock & Roll '26 \"Live\" →"
+        );
+        assert_eq!(decode_html_entities("Clean Title"), "Clean Title");
     }
 }

@@ -290,11 +290,11 @@ struct HttpRangeMediaSource {
 }
 impl HttpRangeMediaSource {
     fn new(url: &str, headers: &std::collections::HashMap<String, String>) -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::download::shared_blocking_client();
+        let mut request = client
+            .get(url)
             .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let mut request = client.get(url).header(reqwest::header::RANGE, "bytes=0-0");
+            .header(reqwest::header::RANGE, "bytes=0-0");
         for (key, value) in headers {
             request = request.header(key, value);
         }
@@ -337,6 +337,7 @@ impl HttpRangeMediaSource {
             let mut request = self
                 .client
                 .get(&self.url)
+                .timeout(std::time::Duration::from_secs(15))
                 .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
             for (key, value) in &self.headers {
                 request = request.header(key, value);

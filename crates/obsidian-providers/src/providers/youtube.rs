@@ -106,7 +106,7 @@ pub struct YouTubeProvider {
 impl YouTubeProvider {
     pub fn new(breaker: std::sync::Arc<GlobalBotBreaker>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::shared_http_client(),
             breaker,
             prober: StreamHealthProber::default(),
             decipher_client: std::sync::Arc::new(tokio::sync::OnceCell::new()),
@@ -172,9 +172,6 @@ impl YouTubeProvider {
             .find(|(key, _)| key == "clen")
             .and_then(|(_, value)| value.parse::<u64>().ok());
         let Some(length) = length else { return Ok(()) };
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(2_500))
-            .build()?;
         // Probe both past 1 MiB and near the tail of the file so GVS URLs that
         // cap out around ~1.1 MiB are rejected before prefetch starts.
         for start in deep_probe_offsets(length) {
@@ -182,8 +179,10 @@ impl YouTubeProvider {
             let mut passed = false;
             for window in [16 * 1024u64, 4 * 1024, 1024] {
                 let end = start.saturating_add(window - 1).min(length - 1);
-                let mut request = client
+                let mut request = self
+                    .client
                     .get(&stream.url)
+                    .timeout(std::time::Duration::from_millis(2_500))
                     .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
                 for (key, value) in &stream.headers {
                     request = request.header(key, value);
@@ -359,6 +358,7 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
                             source_kind: SourceKind::YouTube,
                             provider_id: id.into(),
                             video_id: Some(id.into()),
+                            thumbnail_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
                         });
                     }
                 }

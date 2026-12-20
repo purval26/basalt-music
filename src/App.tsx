@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 type TrackInfo = {
@@ -19,7 +20,15 @@ type PlaybackSnapshot = {
   volume: number;
   error: string | null;
 };
-type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null };
+type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null; thumbnail_url?: string | null };
+type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
+type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
+type HistoryEntry = { video_id: string; title: string; uploader: string; play_count: number; last_source: string; timestamp_ms: number };
+type SearchHistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url: string; timestamp_ms: number };
+type DownloadRecord = { video_id: string; title: string; artist: string; local_file_path: string | null; local_artwork_path: string | null; progress: number; status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED" };
+type SavedQueue = { type: string; entries: Array<{ id: string; title: string; artist: string; source_kind: string; provider_id: string; video_id: string | null }>; positionMs: number };
+type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
+type LibraryTab = "playlists" | "history" | "downloads";
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
 
@@ -70,6 +79,69 @@ export default function App() {
   const [providerBadge, setProviderBadge] = useState("");
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>("playlists");
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
+  const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
+  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [restoredQueue, setRestoredQueue] = useState<SavedQueue | null>(null);
+
+  const refreshLibrary = async (targetPlaylistId?: number | null) => {
+    try {
+      const [pls, hist, sHist, dls] = await Promise.all([
+        invoke<Playlist[]>("get_playlists"),
+        invoke<HistoryEntry[]>("get_history", { limit: 30 }),
+        invoke<SearchHistoryEntry[]>("get_search_history", { limit: 12 }),
+        invoke<DownloadRecord[]>("list_downloads"),
+      ]);
+      setPlaylists(pls);
+      setHistory(hist);
+      setSearchHistory(sHist);
+      setDownloads(dls);
+      const nextId = targetPlaylistId ?? (pls.some((p) => p.id === selectedPlaylistId) ? selectedPlaylistId : pls[0]?.id ?? null);
+      setSelectedPlaylistId(nextId);
+      if (nextId !== null) {
+        const tracks = await invoke<PlaylistTrack[]>("get_playlist_tracks", { playlistId: nextId });
+        setPlaylistTracks(tracks);
+      } else {
+        setPlaylistTracks([]);
+      }
+    } catch {
+      // Only available in Tauri runtime.
+    }
+  };
+
+  useEffect(() => {
+    void refreshLibrary();
+    void invoke<SavedQueue>("get_saved_queue").then((q) => {
+      if (q.entries.length > 0) setRestoredQueue(q);
+    }).catch(() => {});
+    const unlistenPromise = listen<DownloadProgressPayload>("download-progress", (event) => {
+      const p = event.payload;
+      setDownloads((prev) => {
+        const idx = prev.findIndex((item) => item.video_id === p.video_id);
+        if (idx === -1) {
+          void invoke<DownloadRecord[]>("list_downloads").then(setDownloads).catch(() => {});
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          progress: p.progress,
+          status: p.status,
+          local_file_path: p.local_file_path ?? next[idx].local_file_path,
+        };
+        return next;
+      });
+      if (p.error) setCommandError(p.error);
+    });
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, []);
 
   useEffect(() => {
     const { monochrome_session: _session, ...persisted } = providerToggles;
@@ -130,10 +202,136 @@ export default function App() {
   const playCandidate = async (candidate: Candidate) => {
     logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
     try {
+      void invoke("add_search_history", {
+        videoId: candidate.video_id || candidate.provider_id || candidate.id,
+        title: candidate.title,
+        uploader: candidate.artist,
+        thumbnailUrl: candidate.thumbnail_url ?? null,
+      }).catch(() => {});
       const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("resolve_and_play", { candidate });
       setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
       logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
+      void refreshLibrary();
     } catch (error) { logUi("remote-play-failed"); setCommandError(String(error)); }
+  };
+
+  const toTrackInput = (candidate: Candidate) => ({
+    video_id: candidate.video_id || candidate.provider_id || candidate.id,
+    title: candidate.title,
+    artist: candidate.artist,
+    thumbnail_url: candidate.thumbnail_url ?? "",
+    source: candidate.source_kind,
+  });
+
+  const toggleLikeCandidate = async (candidate: Candidate) => {
+    setCommandError(null);
+    try {
+      await invoke<boolean>("toggle_like", { track: toTrackInput(candidate) });
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const addCandidateToSelectedPlaylist = async (candidate: Candidate) => {
+    if (selectedPlaylistId === null) return;
+    setCommandError(null);
+    try {
+      await invoke("add_to_playlist", { playlistId: selectedPlaylistId, track: toTrackInput(candidate) });
+      await refreshLibrary(selectedPlaylistId);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const startDownloadCandidate = async (candidate: Candidate) => {
+    setCommandError(null);
+    try {
+      await invoke("start_download", { candidate });
+      setLibraryTab("downloads");
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const handleCreatePlaylist = async () => {
+    const trimmed = newPlaylistName.trim();
+    if (!trimmed) return;
+    setCommandError(null);
+    try {
+      const created = await invoke<Playlist>("create_playlist", { name: trimmed });
+      setNewPlaylistName("");
+      await refreshLibrary(created.id);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const selectPlaylist = async (playlistId: number) => {
+    setSelectedPlaylistId(playlistId);
+    try {
+      const tracks = await invoke<PlaylistTrack[]>("get_playlist_tracks", { playlistId });
+      setPlaylistTracks(tracks);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const deletePlaylist = async (playlistId: number) => {
+    setCommandError(null);
+    try {
+      await invoke("delete_playlist", { playlistId });
+      await refreshLibrary(null);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const removeTrackFromSelectedPlaylist = async (videoId: string) => {
+    if (selectedPlaylistId === null) return;
+    setCommandError(null);
+    try {
+      await invoke("remove_from_playlist", { playlistId: selectedPlaylistId, videoId });
+      await refreshLibrary(selectedPlaylistId);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const cancelDownloadItem = async (videoId: string) => {
+    setCommandError(null);
+    try {
+      await invoke("cancel_download", { videoId });
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const deleteDownloadItem = async (videoId: string) => {
+    setCommandError(null);
+    try {
+      await invoke("delete_download", { videoId });
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const playStoredTrack = async (videoId: string, title: string, artist: string, source: string) => {
+    const sourceKind: Candidate["source_kind"] =
+      source === "monochrome" || source === "jio_saavn" || source === "addon" ? source : "you_tube";
+    await playCandidate({
+      id: videoId,
+      title,
+      artist,
+      album: "",
+      duration_ms: 0,
+      source_kind: sourceKind,
+      provider_id: videoId,
+      video_id: videoId,
+    });
   };
 
   const queueRemoteCandidate = async (candidate: Candidate, crossfade: boolean) => {
@@ -290,7 +488,120 @@ export default function App() {
             {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => <label className="toggle-control" key={key}><input type="checkbox" checked={providerToggles[key]} onChange={e => { const enabled = e.target.checked; void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` }); setProviderToggles(v => ({ ...v, [key]: enabled })); }} />{key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}<small>{providerToggles[key] ? "ON" : "OFF"}</small></label>)}
           </div>
           <div className="path-row"><input aria-label="Self-hosted addon URL" value={providerToggles.addon_url ?? ""} onChange={e => setProviderToggles(v => ({ ...v, addon_url: e.target.value || null }))} placeholder="Optional self-hosted addon URL" /><button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>Apply providers</button></div>
-          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Queue ${candidate.title} as the next track`} onClick={() => void queueRemoteCandidate(candidate, false)}>QUEUE</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
+          {searchHistory.length > 0 && (
+            <div className="playlist-pills search-history-pills">
+              {searchHistory.slice(0, 6).map((sh) => (
+                <button
+                  key={sh.video_id}
+                  className="secondary-button"
+                  onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}
+                >
+                  {sh.title}
+                </button>
+              ))}
+            </div>
+          )}
+          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Queue ${candidate.title} as the next track`} onClick={() => void queueRemoteCandidate(candidate, false)}>QUEUE</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
+        </section>
+
+        <section className="library-panel">
+          <div className="library-tabs">
+            {(["playlists", "history", "downloads"] as const).map((tab) => (
+              <button
+                key={tab}
+                className={`tab-button${libraryTab === tab ? " active" : ""}`}
+                onClick={() => { setLibraryTab(tab); void refreshLibrary(); }}
+              >
+                {tab === "playlists" ? "Playlists" : tab === "history" ? "History" : `Downloads (${downloads.length})`}
+              </button>
+            ))}
+          </div>
+          {restoredQueue && restoredQueue.entries.length > 0 && (
+            <p className="queued-track">Restored queue: {restoredQueue.entries[0].title} ({restoredQueue.entries.length} queued · {formatTime(restoredQueue.positionMs)})</p>
+          )}
+
+          {libraryTab === "playlists" && (
+            <div className="library-body">
+              <div className="path-row">
+                <input value={newPlaylistName} onChange={(e) => setNewPlaylistName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }} placeholder="New playlist name" />
+                <button className="secondary-button" onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</button>
+              </div>
+              <div className="playlist-pills">
+                {playlists.map((pl) => (
+                  <button key={pl.id} className={`secondary-button${selectedPlaylistId === pl.id ? " active" : ""}`} onClick={() => void selectPlaylist(pl.id)}>
+                    {pl.is_liked_songs ? "♥ " : ""}{pl.name} ({pl.track_count})
+                  </button>
+                ))}
+                {(() => {
+                  const selected = playlists.find((p) => p.id === selectedPlaylistId);
+                  return selected && !selected.is_liked_songs ? (
+                    <button className="secondary-button" onClick={() => void deletePlaylist(selected.id)}>Delete Playlist</button>
+                  ) : null;
+                })()}
+              </div>
+              {playlistTracks.length === 0 ? (
+                <p className="library-empty">No tracks in this playlist yet.</p>
+              ) : (
+                <div className="library-list">
+                  {playlistTracks.map((t) => (
+                    <div className="library-row library-row-actions" key={t.id}>
+                      <button className="result-play" onClick={() => void playStoredTrack(t.video_id, t.title, t.artist, t.source)}>
+                        <span><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
+                        <span>PLAY →</span>
+                      </button>
+                      <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "history" && (
+            <div className="library-body">
+              {history.length === 0 ? (
+                <p className="library-empty">No plays recorded yet.</p>
+              ) : (
+                <div className="library-list">
+                  {history.map((h) => (
+                    <div className="library-row" key={h.video_id}>
+                      <button className="result-play" onClick={() => h.last_source === "local" ? void runCommand("play_file", { path: h.video_id }) : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source)}>
+                        <span><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
+                        <span>PLAY →</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "downloads" && (
+            <div className="library-body">
+              {downloads.length === 0 ? (
+                <p className="library-empty">No offline downloads yet. Click ↓ on any search result.</p>
+              ) : (
+                <div className="library-list">
+                  {downloads.map((d) => (
+                    <div className="download-row" key={d.video_id}>
+                      <div className="download-meta">
+                        <strong>{d.title}</strong>
+                        <small>{d.artist} · {d.status} · {Math.round(d.progress * 100)}%</small>
+                        <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(d.progress * 100)}%` }} /></div>
+                      </div>
+                      <div className="download-actions">
+                        {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
+                          <button className="secondary-button" onClick={() => void cancelDownloadItem(d.video_id)}>Cancel</button>
+                        )}
+                        <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>
+                        <button className="secondary-button" onClick={() => void deleteDownloadItem(d.video_id)}>Delete</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <div className="track-picker">

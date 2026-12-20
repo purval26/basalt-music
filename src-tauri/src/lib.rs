@@ -1,18 +1,27 @@
-use obsidian_audio::{AudioEngine, PlaybackSnapshot};
+use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot};
+use obsidian_db::{
+    load_checkpoint, save_checkpoint, Database, DownloadRecord, DownloadStatus, HistoryEntry,
+    Playlist, PlaylistTrack, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
+};
+use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
     AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
 };
 use obsidian_providers::{
-    GlobalBotBreaker, MusicProvider, ProviderConfig, ResolvedStream, SourceResolver, TrackCandidate,
+    shared_http_client, AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderConfig,
+    ResolvedStream, SourceKind, SourceResolver, TrackCandidate,
 };
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use tauri::State;
+use std::sync::{Arc, Mutex, RwLock};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::WebviewWindowBuilder,
-    AppHandle, Manager, WebviewUrl, WebviewWindow,
+    WebviewUrl, WebviewWindow,
 };
 
 const MAIN_WINDOW: &str = "main";
@@ -32,8 +41,15 @@ mod media_controls {
     use smtc_tokio::{WindowsMediaEvent, WindowsMediaManager};
     use std::{path::Path, sync::mpsc, thread, time::Duration};
 
+    struct TrackMeta {
+        title: String,
+        artist: String,
+        album: String,
+        art_url: Option<String>,
+    }
+
     enum Update {
-        Metadata(String),
+        Metadata(TrackMeta),
         Status(PlaybackState),
         Position(u64),
     }
@@ -54,8 +70,13 @@ mod media_controls {
                             return;
                         }
                     };
-                    let Some(mut events) = manager.take_event_rx() else { return };
-                    let runtime = match tokio::runtime::Builder::new_current_thread().enable_time().build() {
+                    let Some(mut events) = manager.take_event_rx() else {
+                        return;
+                    };
+                    let runtime = match tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                    {
                         Ok(runtime) => runtime,
                         Err(error) => {
                             eprintln!("Unable to start Windows media event loop: {error}");
@@ -64,9 +85,9 @@ mod media_controls {
                     };
                     runtime.block_on(async move {
                         let mut ticker = tokio::time::interval(Duration::from_secs(1));
-                        let mut current_title: Option<String> = None;
+                        let mut current_meta: Option<TrackMeta> = None;
                         let mut published_duration = 0;
-                        let mut published_title: Option<String> = None;
+                        let mut published_key: Option<(String, String)> = None;
                         loop {
                             tokio::select! {
                                 event = events.recv() => match event {
@@ -80,7 +101,7 @@ mod media_controls {
                                 _ = ticker.tick() => {
                                     while let Ok(update) = update_rx.try_recv() {
                                         match update {
-                                            Update::Metadata(title) => current_title = Some(title),
+                                            Update::Metadata(meta) => current_meta = Some(meta),
                                             Update::Status(state) => {
                                                 if state == PlaybackState::Idle { manager.set_stopped(); }
                                                 else { manager.set_playback_status(state == PlaybackState::Playing); }
@@ -95,12 +116,22 @@ mod media_controls {
                                     } else {
                                         manager.set_playback_status(snapshot.state == PlaybackState::Playing);
                                     }
-                                    if let (Some(title), Some(track)) = (&current_title, &snapshot.track) {
-                                        if published_duration != track.duration_ms || published_title.as_ref() != Some(title) {
+                                    if let (Some(meta), Some(track)) = (&current_meta, &snapshot.track) {
+                                        let key = (meta.title.clone(), meta.artist.clone());
+                                        if published_duration != track.duration_ms || published_key.as_ref() != Some(&key) {
                                             published_duration = track.duration_ms;
-                                            published_title = Some(title.clone());
+                                            published_key = Some(key);
+                                            let artists = if meta.artist.trim().is_empty() {
+                                                vec!["Obsidian Music".to_string()]
+                                            } else {
+                                                vec![meta.artist.clone()]
+                                            };
                                             manager.set_metadata(
-                                                title, &["Unknown Artist".to_string()], "Local Files", published_duration, None,
+                                                &meta.title,
+                                                &artists,
+                                                &meta.album,
+                                                published_duration,
+                                                meta.art_url.clone(),
                                             );
                                         }
                                     }
@@ -119,7 +150,21 @@ mod media_controls {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Local audio")
                 .to_owned();
-            let _ = self.0.send(Update::Metadata(title));
+            self.loaded_meta(&title, "Local", "Local Files", None);
+        }
+        pub fn loaded_meta(
+            &self,
+            title: &str,
+            artist: &str,
+            album: &str,
+            art_url: Option<String>,
+        ) {
+            let _ = self.0.send(Update::Metadata(TrackMeta {
+                title: title.to_owned(),
+                artist: artist.to_owned(),
+                album: album.to_owned(),
+                art_url,
+            }));
             let _ = self.0.send(Update::Status(PlaybackState::Playing));
         }
         pub fn status(&self, state: PlaybackState) {
@@ -140,6 +185,7 @@ mod media_controls {
             Ok(Self)
         }
         pub fn loaded(&self, _: &str) {}
+        pub fn loaded_meta(&self, _: &str, _: &str, _: &str, _: Option<String>) {}
         pub fn status(&self, _: PlaybackState) {}
         pub fn position(&self, _: u64) {}
     }
@@ -149,15 +195,134 @@ use media_controls::MediaControls;
 
 struct ExitGuard(AtomicBool);
 
+struct QueueState(RwLock<SavedQueue>);
+
+#[derive(Default)]
+struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
 struct ProviderState {
     resolver: RwLock<Arc<SourceResolver>>,
     config: RwLock<ProviderConfig>,
 }
+
+#[derive(Clone, serde::Serialize)]
+struct DownloadProgressPayload {
+    video_id: String,
+    progress: f32,
+    status: DownloadStatus,
+    local_file_path: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct PlaylistTrackView {
+    #[serde(flatten)]
+    track: PlaylistTrack,
+    source: String,
+}
+
+fn candidate_video_id(candidate: &TrackCandidate) -> String {
+    candidate
+        .video_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!candidate.provider_id.is_empty()).then_some(candidate.provider_id.as_str()))
+        .unwrap_or(&candidate.id)
+        .to_owned()
+}
+
+fn sanitize_filename(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "track".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn extension_for_stream(stream: &ResolvedStream) -> &'static str {
+    let mime = stream.mime_type.to_ascii_lowercase();
+    let codec = stream.codec.to_ascii_lowercase();
+    if mime.contains("flac") || codec.contains("flac") {
+        "flac"
+    } else if mime.contains("mp4") || codec.contains("aac") {
+        "m4a"
+    } else if mime.contains("mpeg") || codec.contains("mp3") {
+        "mp3"
+    } else if mime.contains("ogg") || codec.contains("opus") {
+        "ogg"
+    } else if mime.contains("wav") {
+        "wav"
+    } else {
+        "m4a"
+    }
+}
+
+fn infer_local_stream_meta(path: &Path) -> (AudioQualityTier, &'static str, &'static str) {
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut head = [0u8; 64];
+        if let Ok(n) = file.read(&mut head) {
+            if let Some(meta) = classify_container_magic(&head[..n]) {
+                return meta;
+            }
+        }
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "flac" => (AudioQualityTier::Lossless, "audio/flac", "flac"),
+        "mp3" => (AudioQualityTier::High, "audio/mpeg", "mp3"),
+        "ogg" | "opus" => (AudioQualityTier::Standard, "audio/ogg", "opus"),
+        "wav" => (AudioQualityTier::Lossless, "audio/wav", "pcm"),
+        _ => (AudioQualityTier::High, "audio/mp4", "aac"),
+    }
+}
+
+fn source_kind_label(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Addon => "addon",
+        SourceKind::Monochrome => "monochrome",
+        SourceKind::JioSaavn => "jio_saavn",
+        SourceKind::YouTube => "you_tube",
+    }
+}
+
+fn persist_queue_snapshot(db: &Database, queue_state: &QueueState, position_ms: Option<u64>) {
+    let snapshot = {
+        let Ok(mut guard) = queue_state.0.write() else {
+            return;
+        };
+        if let Some(pos) = position_ms {
+            guard.position_ms = pos;
+        }
+        guard.clone()
+    };
+    if let Err(error) = save_checkpoint(db.queue_checkpoint_path(), &snapshot) {
+        dev_log!("failed to save queue checkpoint: {error}");
+    }
+}
+
 fn make_resolver(config: &ProviderConfig) -> Arc<SourceResolver> {
     let breaker = Arc::new(GlobalBotBreaker::default());
     let mut providers: Vec<Arc<dyn MusicProvider>> = Vec::new();
     if let Some(url) = &config.addon_url {
-        providers.push(Arc::new(AddonProvider::new(url.clone())));
+        providers.push(Arc::new(AddonProvider::with_auth(
+            url.clone(),
+            config.addon_auth.clone(),
+        )));
     }
     if config.enable_monochrome {
         providers.push(Arc::new(MonochromeProvider::new(
@@ -189,18 +354,84 @@ async fn search_tracks(
     dev_log!("IPC search_tracks completed results={}", results.len());
     Ok(results)
 }
+
 #[tauri::command]
 async fn resolve_and_play(
     candidate: TrackCandidate,
     providers: State<'_, ProviderState>,
     audio: State<'_, AudioEngine>,
     media: State<'_, MediaControls>,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
 ) -> Result<ResolvedStream, String> {
     dev_log!(
         "IPC resolve_and_play source={:?} title={:?}",
         candidate.source_kind,
         candidate.title
     );
+    let video_id = candidate_video_id(&candidate);
+    let thumb = candidate.thumbnail_url.clone().unwrap_or_default();
+
+    // Offline-first playback: if a completed download exists on disk, play directly
+    // and preserve its real format/quality/source metadata.
+    if let Ok(Some(record)) = db.get_completed_download(&video_id) {
+        if let Some(local_path) = record.local_file_path {
+            let file_path = Path::new(&local_path);
+            if file_path.is_file() {
+                let (quality, mime_type, codec) = infer_local_stream_meta(file_path);
+                let art_url = record
+                    .local_artwork_path
+                    .filter(|p| Path::new(p).is_file())
+                    .or_else(|| candidate.thumbnail_url.clone());
+                dev_log!(
+                    "offline-first hit: video_id={video_id} codec={codec} quality={quality:?}"
+                );
+                audio.play_file(local_path.clone())?;
+                media.loaded_meta(
+                    &candidate.title,
+                    &candidate.artist,
+                    if candidate.album.is_empty() {
+                        "Offline Library"
+                    } else {
+                        &candidate.album
+                    },
+                    art_url,
+                );
+                let _ = db.record_play(
+                    &video_id,
+                    &candidate.title,
+                    &candidate.artist,
+                    &thumb,
+                    source_kind_label(candidate.source_kind),
+                );
+                if let Ok(mut guard) = queue.0.write() {
+                    guard.queue_type = "offline".to_owned();
+                    guard.entries = vec![SavedQueueEntry {
+                        id: candidate.id.clone(),
+                        title: candidate.title.clone(),
+                        artist: candidate.artist.clone(),
+                        source_kind: source_kind_label(candidate.source_kind).to_owned(),
+                        provider_id: candidate.provider_id.clone(),
+                        video_id: Some(video_id.clone()),
+                    }];
+                    guard.selected_row = 0;
+                    guard.position_ms = 0;
+                }
+                persist_queue_snapshot(&db, &queue, Some(0));
+                return Ok(ResolvedStream {
+                    source_kind: candidate.source_kind,
+                    quality,
+                    candidate,
+                    url: local_path,
+                    mime_type: mime_type.into(),
+                    codec: codec.into(),
+                    bitrate: 0,
+                    headers: Default::default(),
+                });
+            }
+        }
+    }
+
     let resolver = Arc::clone(
         &*providers
             .resolver
@@ -212,7 +443,37 @@ async fn resolve_and_play(
         .await
         .map_err(|e| e.to_string())?;
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
-    media.loaded(&candidate.title);
+    media.loaded_meta(
+        &candidate.title,
+        &candidate.artist,
+        if candidate.album.is_empty() {
+            source_kind_label(stream.source_kind)
+        } else {
+            &candidate.album
+        },
+        candidate.thumbnail_url.clone(),
+    );
+    let _ = db.record_play(
+        &video_id,
+        &candidate.title,
+        &candidate.artist,
+        &thumb,
+        source_kind_label(stream.source_kind),
+    );
+    if let Ok(mut guard) = queue.0.write() {
+        guard.queue_type = "remote".to_owned();
+        guard.entries = vec![SavedQueueEntry {
+            id: candidate.id.clone(),
+            title: candidate.title.clone(),
+            artist: candidate.artist.clone(),
+            source_kind: source_kind_label(stream.source_kind).to_owned(),
+            provider_id: candidate.provider_id.clone(),
+            video_id: Some(video_id),
+        }];
+        guard.selected_row = 0;
+        guard.position_ms = 0;
+    }
+    persist_queue_snapshot(&db, &queue, Some(0));
     dev_log!(
         "IPC remote playback queued source={:?} quality={:?} codec={}",
         stream.source_kind,
@@ -221,11 +482,14 @@ async fn resolve_and_play(
     );
     Ok(stream)
 }
+
 #[tauri::command]
 async fn queue_remote_next(
     candidate: TrackCandidate,
     providers: State<'_, ProviderState>,
     audio: State<'_, AudioEngine>,
+    queue: State<'_, QueueState>,
+    db: State<'_, Database>,
 ) -> Result<ResolvedStream, String> {
     dev_log!(
         "IPC queue_remote_next source={:?} title={:?}",
@@ -243,6 +507,17 @@ async fn queue_remote_next(
         .await
         .map_err(|e| e.to_string())?;
     audio.queue_next_url(stream.url.clone(), stream.headers.clone())?;
+    if let Ok(mut guard) = queue.0.write() {
+        guard.entries.push(SavedQueueEntry {
+            id: candidate.id.clone(),
+            title: candidate.title.clone(),
+            artist: candidate.artist.clone(),
+            source_kind: source_kind_label(stream.source_kind).to_owned(),
+            provider_id: candidate.provider_id.clone(),
+            video_id: Some(candidate_video_id(&candidate)),
+        });
+    }
+    persist_queue_snapshot(&db, &queue, Some(audio.snapshot().position_ms));
     dev_log!(
         "IPC remote standby deck queued source={:?} quality={:?}",
         stream.source_kind,
@@ -250,6 +525,404 @@ async fn queue_remote_next(
     );
     Ok(stream)
 }
+
+// --- Library, History & Offline Downloads IPC ---
+
+#[tauri::command]
+fn get_playlists(db: State<'_, Database>) -> Result<Vec<Playlist>, String> {
+    db.list_playlists().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_playlist(name: String, db: State<'_, Database>) -> Result<Playlist, String> {
+    if name.trim().is_empty() {
+        return Err("Playlist name cannot be empty".to_owned());
+    }
+    db.create_playlist(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_playlist(playlist_id: i64, db: State<'_, Database>) -> Result<bool, String> {
+    db.delete_playlist(playlist_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_like(track: TrackInput, db: State<'_, Database>) -> Result<bool, String> {
+    db.toggle_liked_song(&track).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_playlist_tracks(
+    playlist_id: i64,
+    db: State<'_, Database>,
+) -> Result<Vec<PlaylistTrackView>, String> {
+    let tracks = db
+        .get_playlist_tracks(playlist_id)
+        .map_err(|e| e.to_string())?;
+    Ok(tracks
+        .into_iter()
+        .map(|track| {
+            let source = db
+                .get_last_source(&track.video_id)
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty() && s != "offline" && s != "local")
+                .unwrap_or_else(|| "you_tube".to_owned());
+            PlaylistTrackView { track, source }
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn add_to_playlist(
+    playlist_id: i64,
+    track: TrackInput,
+    db: State<'_, Database>,
+) -> Result<(), String> {
+    db.add_track_to_playlist(playlist_id, &track)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_from_playlist(
+    playlist_id: i64,
+    video_id: String,
+    db: State<'_, Database>,
+) -> Result<bool, String> {
+    db.remove_track_from_playlist(playlist_id, &video_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_history(limit: Option<usize>, db: State<'_, Database>) -> Result<Vec<HistoryEntry>, String> {
+    db.get_recent_history(limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_search_history(
+    video_id: String,
+    title: String,
+    uploader: String,
+    thumbnail_url: Option<String>,
+    db: State<'_, Database>,
+) -> Result<(), String> {
+    db.add_search_history(
+        &video_id,
+        &title,
+        &uploader,
+        thumbnail_url.as_deref().unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_search_history(
+    limit: Option<usize>,
+    db: State<'_, Database>,
+) -> Result<Vec<SearchHistoryEntry>, String> {
+    db.get_search_history(limit.unwrap_or(20))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_saved_queue(queue: State<'_, QueueState>) -> Result<SavedQueue, String> {
+    Ok(queue
+        .0
+        .read()
+        .map_err(|_| "queue state unavailable")?
+        .clone())
+}
+
+#[tauri::command]
+fn list_downloads(db: State<'_, Database>) -> Result<Vec<DownloadRecord>, String> {
+    db.list_downloads().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_download(
+    video_id: String,
+    db: State<'_, Database>,
+    active: State<'_, ActiveDownloads>,
+) -> Result<bool, String> {
+    if let Ok(mut map) = active.0.lock() {
+        if let Some(flag) = map.remove(&video_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    let path = db.delete_download(&video_id).map_err(|e| e.to_string())?;
+    if let Some(local_path) = path {
+        let _ = std::fs::remove_file(local_path);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn cancel_download(
+    video_id: String,
+    app: AppHandle,
+    db: State<'_, Database>,
+    active: State<'_, ActiveDownloads>,
+) -> Result<bool, String> {
+    let cancelled = if let Ok(mut map) = active.0.lock() {
+        if let Some(flag) = map.remove(&video_id) {
+            flag.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if cancelled {
+        let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+        emit_download_progress(
+            &app,
+            &video_id,
+            0.0,
+            DownloadStatus::Failed,
+            None,
+            Some("Download cancelled".to_owned()),
+        );
+    }
+    Ok(cancelled)
+}
+
+fn emit_download_progress(
+    app: &AppHandle,
+    video_id: &str,
+    progress: f32,
+    status: DownloadStatus,
+    local_file_path: Option<String>,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "download-progress",
+        DownloadProgressPayload {
+            video_id: video_id.to_owned(),
+            progress,
+            status,
+            local_file_path,
+            error,
+        },
+    );
+}
+
+async fn save_artwork_if_available(
+    downloads_dir: &Path,
+    video_id: &str,
+    thumbnail_url: Option<&str>,
+) -> Option<String> {
+    let url = thumbnail_url?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let response = shared_http_client()
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let ext = if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else if bytes.starts_with(b"RIFF") {
+        "webp"
+    } else {
+        "jpg"
+    };
+    let art_path = downloads_dir.join(format!("{}.{ext}", sanitize_filename(video_id)));
+    tokio::fs::create_dir_all(downloads_dir).await.ok()?;
+    tokio::fs::write(&art_path, &bytes).await.ok()?;
+    Some(art_path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn start_download(
+    candidate: TrackCandidate,
+    app: AppHandle,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+    active: State<'_, ActiveDownloads>,
+) -> Result<(), String> {
+    let video_id = candidate_video_id(&candidate);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = active
+            .0
+            .lock()
+            .map_err(|_| "download state unavailable")?;
+        if map.contains_key(&video_id) {
+            return Err("Download is already in progress".to_owned());
+        }
+        map.insert(video_id.clone(), Arc::clone(&cancel_flag));
+    }
+
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let db = db.inner().clone();
+    let thumb = candidate.thumbnail_url.clone().unwrap_or_default();
+    db.upsert_download(
+        &video_id,
+        &candidate.title,
+        &candidate.artist,
+        &thumb,
+        None,
+        0.0,
+        DownloadStatus::Pending,
+    )
+    .map_err(|e| {
+        if let Ok(mut map) = active.0.lock() {
+            map.remove(&video_id);
+        }
+        e.to_string()
+    })?;
+    emit_download_progress(&app, &video_id, 0.0, DownloadStatus::Pending, None, None);
+
+    tokio::spawn(async move {
+        let _ = db.update_download_progress(&video_id, 0.01, DownloadStatus::Downloading, None);
+        emit_download_progress(
+            &app,
+            &video_id,
+            0.01,
+            DownloadStatus::Downloading,
+            None,
+            None,
+        );
+        let stream = match resolver.resolve(&candidate).await {
+            Ok(s) => s,
+            Err(error) => {
+                let msg = error.to_string();
+                let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+                emit_download_progress(
+                    &app,
+                    &video_id,
+                    0.0,
+                    DownloadStatus::Failed,
+                    None,
+                    Some(msg),
+                );
+                if let Ok(mut map) = app.state::<ActiveDownloads>().0.lock() {
+                    map.remove(&video_id);
+                }
+                return;
+            }
+        };
+        let ext = extension_for_stream(&stream);
+        let downloads_dir = db.downloads_dir();
+        let target: PathBuf =
+            downloads_dir.join(format!("{}.{ext}", sanitize_filename(&video_id)));
+        let part_path = target.with_extension("part");
+
+        let url = stream.url.clone();
+        let headers = stream.headers.clone();
+        let dl_app = app.clone();
+        let dl_db = db.clone();
+        let dl_vid = video_id.clone();
+        let dl_cancel = Arc::clone(&cancel_flag);
+        let download_result = tokio::task::spawn_blocking(move || {
+            let mut last_reported = -1.0f32;
+            download_remote_bounded_with(
+                &url,
+                &headers,
+                &part_path,
+                Some(&dl_cancel),
+                |current, total| {
+                    if let Some(total) = total.filter(|t| *t > 0) {
+                        let p = (current as f32 / total as f32).clamp(0.0, 0.99);
+                        if p - last_reported >= 0.05 {
+                            last_reported = p;
+                            let _ = dl_db.update_download_progress(
+                                &dl_vid,
+                                p,
+                                DownloadStatus::Downloading,
+                                None,
+                            );
+                            emit_download_progress(
+                                &dl_app,
+                                &dl_vid,
+                                p,
+                                DownloadStatus::Downloading,
+                                None,
+                                None,
+                            );
+                        }
+                    }
+                },
+            )
+            .and_then(|bytes| {
+                std::fs::rename(&part_path, &target)
+                    .map(|_| bytes)
+                    .map_err(|e| format!("Unable to finalize download: {e}"))
+            })
+        })
+        .await
+        .map_err(|e| format!("Download worker panicked: {e}"))
+        .and_then(|r| r);
+
+        if let Ok(mut map) = app.state::<ActiveDownloads>().0.lock() {
+            map.remove(&video_id);
+        }
+
+        match download_result {
+            Ok(bytes) => {
+                let target_path =
+                    downloads_dir.join(format!("{}.{ext}", sanitize_filename(&video_id)));
+                let path_str = target_path.to_string_lossy().into_owned();
+                if let Some(art_path) = save_artwork_if_available(
+                    &downloads_dir,
+                    &video_id,
+                    candidate.thumbnail_url.as_deref(),
+                )
+                .await
+                {
+                    let _ = db.set_download_artwork(&video_id, &art_path);
+                }
+                dev_log!("offline download completed: video_id={video_id} bytes={bytes}");
+                let _ = db.update_download_progress(
+                    &video_id,
+                    1.0,
+                    DownloadStatus::Completed,
+                    Some(&path_str),
+                );
+                emit_download_progress(
+                    &app,
+                    &video_id,
+                    1.0,
+                    DownloadStatus::Completed,
+                    Some(path_str),
+                    None,
+                );
+            }
+            Err(error) => {
+                dev_log!("offline download failed: video_id={video_id} error={error}");
+                let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+                emit_download_progress(
+                    &app,
+                    &video_id,
+                    0.0,
+                    DownloadStatus::Failed,
+                    None,
+                    Some(error),
+                );
+            }
+        }
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn set_provider_config(
     config: ProviderConfig,
@@ -272,6 +945,7 @@ fn set_provider_config(
         .map_err(|_| "provider state unavailable")? = make_resolver(&config);
     Ok(())
 }
+
 #[tauri::command]
 async fn refresh_monochrome_session(
     token: String,
@@ -366,18 +1040,46 @@ fn play_file(
     path: String,
     audio: State<'_, AudioEngine>,
     media: State<'_, MediaControls>,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
 ) -> Result<(), String> {
     dev_log!("IPC play_file path={path}");
     audio.play_file(path.clone())?;
     media.loaded(&path);
+    let title = Path::new(&path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Local audio")
+        .to_owned();
+    let _ = db.record_play(&path, &title, "Local", "", "local");
+    if let Ok(mut guard) = queue.0.write() {
+        guard.queue_type = "local".to_owned();
+        guard.entries = vec![SavedQueueEntry {
+            id: path.clone(),
+            title,
+            artist: "Local".to_owned(),
+            source_kind: "local".to_owned(),
+            provider_id: path,
+            video_id: None,
+        }];
+        guard.selected_row = 0;
+        guard.position_ms = 0;
+    }
+    persist_queue_snapshot(&db, &queue, Some(0));
     Ok(())
 }
 
 #[tauri::command]
-fn pause(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+fn pause(
+    audio: State<'_, AudioEngine>,
+    media: State<'_, MediaControls>,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<(), String> {
     dev_log!("IPC pause");
     audio.pause()?;
     media.status(obsidian_audio::PlaybackState::Paused);
+    persist_queue_snapshot(&db, &queue, Some(audio.snapshot().position_ms));
     Ok(())
 }
 
@@ -467,7 +1169,6 @@ fn reset_eq(audio: State<'_, AudioEngine>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        // Keep repeated launches from creating additional tray processes or windows.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -492,13 +1193,41 @@ pub fn run() {
             resolve_and_play,
             queue_remote_next,
             set_provider_config,
-            refresh_monochrome_session
+            refresh_monochrome_session,
+            get_playlists,
+            create_playlist,
+            delete_playlist,
+            toggle_like,
+            get_playlist_tracks,
+            add_to_playlist,
+            remove_from_playlist,
+            get_history,
+            add_search_history,
+            get_search_history,
+            start_download,
+            cancel_download,
+            list_downloads,
+            delete_download,
+            get_saved_queue
         ])
         .setup(|app| {
             dev_log!("application setup started");
+            let db = Database::open_default().map_err(std::io::Error::other)?;
+            let saved_queue = load_checkpoint(db.queue_checkpoint_path())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            dev_log!(
+                "sqlite db ready at {:?} (restored {} queued entries)",
+                db.data_dir(),
+                saved_queue.entries.len()
+            );
             let audio = AudioEngine::new().map_err(std::io::Error::other)?;
             let media = MediaControls::start(audio.clone()).map_err(std::io::Error::other)?;
             dev_log!("audio engine and Windows media controls ready");
+            app.manage(db);
+            app.manage(QueueState(RwLock::new(saved_queue)));
+            app.manage(ActiveDownloads::default());
             app.manage(audio);
             app.manage(media);
             let config = ProviderConfig::default();
@@ -549,6 +1278,10 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            let db = app_handle.state::<Database>();
+            let queue = app_handle.state::<QueueState>();
+            let pos = app_handle.state::<AudioEngine>().snapshot().position_ms;
+            persist_queue_snapshot(&db, &queue, Some(pos));
             if !app_handle.state::<ExitGuard>().0.load(Ordering::SeqCst) {
                 api.prevent_exit();
             }

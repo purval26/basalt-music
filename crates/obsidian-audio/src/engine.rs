@@ -1,6 +1,4 @@
 use std::{
-    fs::File,
-    io::{Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
@@ -306,223 +304,11 @@ impl MediaInput {
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("obsidian-remote-{}-{id}.media", std::process::id()));
-        let result = download_remote_bounded(&url, &headers, &path).map(|bytes| {
+        crate::download::download_remote_bounded(&url, &headers, &path).map(|bytes| {
             dev_log!("remote standby buffered: bytes={bytes}");
-            Self::Buffered(path.clone())
-        });
-        if result.is_err() {
-            let _ = std::fs::remove_file(&path);
-        }
-        result
-    }
-}
-
-const PREFETCH_CHUNK_WINDOWS: &[u64] = &[
-    512 * 1024,
-    256 * 1024,
-    128 * 1024,
-    64 * 1024,
-    16 * 1024,
-    4 * 1024,
-    1024,
-];
-
-fn parse_query_clen(url: &str) -> Option<u64> {
-    url::Url::parse(url)
-        .ok()?
-        .query_pairs()
-        .find(|(key, _)| key == "clen")
-        .and_then(|(_, value)| value.parse::<u64>().ok())
-}
-
-fn parse_query_client(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|parsed| {
-            parsed
-                .query_pairs()
-                .find(|(key, _)| key.eq_ignore_ascii_case("c"))
-                .map(|(_, value)| value.to_ascii_uppercase())
+            Self::Buffered(path)
         })
-        .unwrap_or_else(|| "unknown".into())
-}
-
-fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
-    let rest = header.trim().strip_prefix("bytes ")?;
-    let (range_part, total_part) = rest.split_once('/')?;
-    let (start_str, end_str) = range_part.split_once('-')?;
-    let start = start_str.parse::<u64>().ok()?;
-    let end = end_str.parse::<u64>().ok()?;
-    let total = if total_part == "*" {
-        None
-    } else {
-        Some(total_part.parse::<u64>().ok()?)
-    };
-    Some((start, end, total))
-}
-
-fn map_prefetch_error(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        "Remote prefetch timed out".to_owned()
-    } else if error.is_connect() {
-        "Could not connect to the remote media server".to_owned()
-    } else {
-        "Remote prefetch request failed".to_owned()
     }
-}
-
-fn download_remote_bounded(
-    url: &str,
-    headers: &std::collections::HashMap<String, String>,
-    path: &std::path::Path,
-) -> Result<u64, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|error| format!("Unable to start remote prefetch: {error}"))?;
-    let mut file = File::create(path)
-        .map_err(|error| format!("Unable to create remote cache file: {error}"))?;
-
-    let client_tag = parse_query_client(url);
-    let mut total_len = parse_query_clen(url);
-    let mut offset = 0u64;
-    let mut window_idx = 0usize;
-
-    loop {
-        if total_len.is_some_and(|total| offset >= total) {
-            break;
-        }
-        let mut last_forbidden = None;
-        let mut fetched_chunk = false;
-
-        while window_idx < PREFETCH_CHUNK_WINDOWS.len() {
-            let window = PREFETCH_CHUNK_WINDOWS[window_idx];
-            let mut end = offset.saturating_add(window - 1);
-            if let Some(total) = total_len {
-                end = end.min(total.saturating_sub(1));
-            }
-            let mut request = client
-                .get(url)
-                .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
-            for (key, value) in headers {
-                request = request.header(key, value);
-            }
-            let mut response = request.send().map_err(map_prefetch_error)?;
-            let status = response.status();
-
-            if status == reqwest::StatusCode::FORBIDDEN {
-                dev_log!(
-                    "remote prefetch range refused: client={client_tag} bytes={offset}-{end} total={total_len:?} status={status}"
-                );
-                last_forbidden = Some(status);
-                window_idx += 1;
-                thread::sleep(Duration::from_millis(150));
-                continue;
-            }
-            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
-                && offset > 0
-                && total_len.is_none()
-            {
-                fetched_chunk = true;
-                total_len = Some(offset);
-                break;
-            }
-            if status == reqwest::StatusCode::OK {
-                if offset > 0 {
-                    return Err(format!(
-                        "Remote server ignored range at offset {offset} (HTTP 200)"
-                    ));
-                }
-                let bytes = response
-                    .copy_to(&mut file)
-                    .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
-                file.flush()
-                    .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
-                if bytes == 0 {
-                    return Err("Remote track download returned no audio data".into());
-                }
-                return Ok(bytes);
-            }
-            if status != reqwest::StatusCode::PARTIAL_CONTENT {
-                return Err(format!("Remote prefetch returned HTTP {status}"));
-            }
-            if let Some(range_header) = response
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-            {
-                if let Some((start, _end, total)) = parse_content_range(range_header) {
-                    if start != offset {
-                        return Err(format!(
-                            "Remote prefetch returned unexpected range start {start} (expected {offset})"
-                        ));
-                    }
-                    if total_len.is_none() {
-                        total_len = total;
-                    }
-                }
-            }
-            let bytes = response
-                .copy_to(&mut file)
-                .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
-            if bytes == 0 {
-                if total_len.is_none() {
-                    total_len = Some(offset);
-                    fetched_chunk = true;
-                    break;
-                }
-                return Err(format!(
-                    "Remote prefetch returned empty chunk at bytes={offset}-{end}"
-                ));
-            }
-            offset = offset.saturating_add(bytes);
-            fetched_chunk = true;
-            break;
-        }
-
-        if !fetched_chunk {
-            if last_forbidden.is_some() {
-                // Retry once as a single plain GET without Range (some edges
-                // reject repeated Range requests after ~1 MiB while still
-                // serving a direct full response).
-                dev_log!(
-                    "remote prefetch retrying plain GET after range 403: client={client_tag} offset={offset} total={total_len:?}"
-                );
-                file.set_len(0)
-                    .and_then(|_| file.seek(SeekFrom::Start(0)))
-                    .map_err(|error| format!("Unable to reset remote cache file: {error}"))?;
-                let mut request = client.get(url);
-                for (key, value) in headers {
-                    request = request.header(key, value);
-                }
-                let mut response = request.send().map_err(map_prefetch_error)?;
-                let status = response.status();
-                if status.is_success() {
-                    let bytes = response
-                        .copy_to(&mut file)
-                        .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
-                    file.flush()
-                        .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
-                    if bytes == 0 {
-                        return Err("Remote track download returned no audio data".into());
-                    }
-                    return Ok(bytes);
-                }
-                return Err(format!("Remote prefetch returned HTTP {status}"));
-            }
-            return Err(format!(
-                "Remote prefetch returned HTTP {}",
-                last_forbidden.unwrap_or(reqwest::StatusCode::FORBIDDEN)
-            ));
-        }
-    }
-
-    file.flush()
-        .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
-    if offset == 0 {
-        return Err("Remote track download returned no audio data".into());
-    }
-    Ok(offset)
 }
 
 /// Local-file playback engine with a dedicated decode/resample producer and a CPAL sink.
@@ -1431,15 +1217,13 @@ fn remix_channels(input: &[f32], input_channels: usize, output_channels: usize) 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_resampler, download_remote_bounded, pop_current_sample, remix_channels,
-        resample_chunk, QueuedSample, DECODER_CHUNK_FRAMES,
+        build_resampler, pop_current_sample, remix_channels, resample_chunk, QueuedSample,
+        DECODER_CHUNK_FRAMES,
     };
     use ringbuf::{
         traits::{Consumer, Observer, Producer, Split},
         HeapRb,
     };
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
 
     #[test]
     fn ring_buffer_hands_off_interleaved_samples() {
@@ -1553,79 +1337,5 @@ mod tests {
             "unexpected discontinuity in resampled output: max_step={max_step} expected<={}",
             max_expected_step * 1.15
         );
-    }
-
-    #[test]
-    fn bounded_prefetch_shrinks_range_on_403_and_completes() {
-        let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
-        let server_payload = payload.clone();
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let addr = listener.local_addr().expect("local addr");
-        let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(16) {
-                let mut stream = stream.expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut range = None;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("range") {
-                            range = Some(v.trim().to_owned());
-                        }
-                    }
-                }
-                let Some(range_val) = range.and_then(|r| r.strip_prefix("bytes=").map(str::to_owned))
-                else {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-                    continue;
-                };
-                let Some((s, e)) = range_val.split_once('-') else {
-                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
-                    continue;
-                };
-                if e.is_empty() {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-                    continue;
-                }
-                let start: usize = s.parse().unwrap();
-                let end: usize = e.parse::<usize>().unwrap().min(server_payload.len() - 1);
-                let len = end - start + 1;
-                // Simulate CDN rejecting ranges larger than 64 KiB with HTTP 403.
-                if len > 64 * 1024 {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-                    continue;
-                }
-                let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                    server_payload.len()
-                );
-                stream.write_all(header.as_bytes()).unwrap();
-                stream.write_all(&server_payload[start..=end]).unwrap();
-                if end + 1 >= server_payload.len() {
-                    break;
-                }
-            }
-        });
-
-        let temp_path = std::env::temp_dir().join(format!(
-            "obsidian-bounded-test-{}.bin",
-            std::process::id()
-        ));
-        let url = format!("http://{addr}/videoplayback?clen={}", payload.len());
-        let written =
-            download_remote_bounded(&url, &Default::default(), &temp_path).expect("download");
-        let got = std::fs::read(&temp_path).expect("read downloaded file");
-        let _ = std::fs::remove_file(&temp_path);
-        server.join().expect("server thread");
-
-        assert_eq!(written as usize, payload.len());
-        assert_eq!(got, payload);
     }
 }
