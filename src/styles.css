@@ -15,10 +15,11 @@ body { overflow: hidden; background: #000000; }
 button { font: inherit; }
 
 .shell {
-  height: 100%;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
   background: #000000;
+  overflow-y: auto;
 }
 
 .titlebar {
@@ -76,10 +77,27 @@ h1 { margin: 14px 0 38px; font-family: Georgia, "Times New Roman", serif; font-s
 .error-message { margin: 15px 0 0; color: #dc7777; font-size: 12px; }
 footer { height: 36px; padding: 0 20px 14px; color: #555; font-size: 10px; letter-spacing: 0.08em; }
 
+.dsp-panel { display: grid; grid-template-columns: 1fr; gap: 18px; margin: 24px 0; padding: 16px; border: 1px solid #202020; border-radius: 8px; background: #050505; }
+.next-track > label { display: block; margin-bottom: 9px; color: #777; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; }
+.secondary-button { min-height: 38px; padding: 0 12px; border: 1px solid #303030; border-radius: 6px; background: #101010; color: #bbb; font-size: 10px; cursor: pointer; white-space: nowrap; }
+.secondary-button:hover:not(:disabled) { border-color: #766044; color: #e1c398; }
+.secondary-button:disabled { opacity: 0.4; cursor: default; }
+.fade-settings { display: flex; gap: 22px; margin-top: 12px; }
+.fade-settings label, .eq-bands label { display: flex; flex: 1; align-items: center; gap: 10px; color: #777; font-size: 10px; }
+.fade-settings select { min-width: 120px; padding: 7px; border: 1px solid #282828; border-radius: 5px; background: #090909; color: #ccc; }
+.fade-settings input, .eq-bands input { flex: 1; accent-color: #c09a68; }
+.dsp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.toggle-control { display: flex; align-items: center; gap: 7px; color: #b7b0a5; font-size: 11px; }
+.toggle-control input { accent-color: #c09a68; }
+.eq-presets { display: flex; gap: 6px; margin-left: auto; }
+.eq-bands { display: grid; grid-template-columns: repeat(3, 1fr); flex-basis: 100%; gap: 14px; }
+
 @media (max-width: 600px) {
   .player { width: calc(100% - 32px); }
   .track-info { grid-template-columns: repeat(2, 1fr); row-gap: 17px; }
   .path-row { flex-direction: column; }
   .primary-button { height: 38px; }
   .volume-control input { width: 80px; }
+  .fade-settings, .eq-bands { grid-template-columns: 1fr; flex-direction: column; }
+  .eq-presets { margin-left: 0; }
 }

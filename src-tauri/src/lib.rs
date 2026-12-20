@@ -10,6 +10,15 @@ use tauri::{
 
 const MAIN_WINDOW: &str = "main";
 
+#[cfg(debug_assertions)]
+macro_rules! dev_log {
+    ($($arg:tt)*) => { eprintln!("[obsidian-dev][tauri] {}", format_args!($($arg)*)); };
+}
+#[cfg(not(debug_assertions))]
+macro_rules! dev_log {
+    ($($arg:tt)*) => {};
+}
+
 #[cfg(windows)]
 mod media_controls {
     use obsidian_audio::{AudioEngine, PlaybackState};
@@ -54,10 +63,10 @@ mod media_controls {
                         loop {
                             tokio::select! {
                                 event = events.recv() => match event {
-                                    Some(WindowsMediaEvent::Play) => { let _ = audio.resume(); }
-                                    Some(WindowsMediaEvent::Pause) => { let _ = audio.pause(); }
-                                    Some(WindowsMediaEvent::Stop) => { let _ = audio.stop(); }
-                                    Some(WindowsMediaEvent::SetPosition(ms)) => { let _ = audio.seek(ms); }
+                                    Some(WindowsMediaEvent::Play) => { dev_log!("Windows media play action"); let _ = audio.resume(); }
+                                    Some(WindowsMediaEvent::Pause) => { dev_log!("Windows media pause action"); let _ = audio.pause(); }
+                                    Some(WindowsMediaEvent::Stop) => { dev_log!("Windows media stop action"); let _ = audio.stop(); }
+                                    Some(WindowsMediaEvent::SetPosition(ms)) => { dev_log!("Windows media seek action: position_ms={ms}"); let _ = audio.seek(ms); }
                                     Some(WindowsMediaEvent::Next | WindowsMediaEvent::Previous) => {}
                                     None => break,
                                 },
@@ -98,12 +107,20 @@ mod media_controls {
         }
 
         pub fn loaded(&self, path: &str) {
-            let title = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("Local audio").to_owned();
+            let title = Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Local audio")
+                .to_owned();
             let _ = self.0.send(Update::Metadata(title));
             let _ = self.0.send(Update::Status(PlaybackState::Playing));
         }
-        pub fn status(&self, state: PlaybackState) { let _ = self.0.send(Update::Status(state)); }
-        pub fn position(&self, ms: u64) { let _ = self.0.send(Update::Position(ms)); }
+        pub fn status(&self, state: PlaybackState) {
+            let _ = self.0.send(Update::Status(state));
+        }
+        pub fn position(&self, ms: u64) {
+            let _ = self.0.send(Update::Position(ms));
+        }
     }
 }
 
@@ -112,7 +129,9 @@ mod media_controls {
     use obsidian_audio::{AudioEngine, PlaybackState};
     pub struct MediaControls;
     impl MediaControls {
-        pub fn start(_: AudioEngine) -> Result<Self, String> { Ok(Self) }
+        pub fn start(_: AudioEngine) -> Result<Self, String> {
+            Ok(Self)
+        }
         pub fn loaded(&self, _: &str) {}
         pub fn status(&self, _: PlaybackState) {}
         pub fn position(&self, _: u64) {}
@@ -136,10 +155,12 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .decorations(false)
         .resizable(true)
         .build()?;
+    dev_log!("main window created");
 
     let window_for_events = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            dev_log!("window close requested; destroying WebView and keeping tray process");
             api.prevent_close();
             let _ = window_for_events.destroy();
         }
@@ -150,8 +171,10 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        dev_log!("tray requested main window hide/destroy");
         let _ = window.destroy();
     } else {
+        dev_log!("tray requested main window show/create");
         let _ = create_main_window(app);
     }
 }
@@ -167,12 +190,18 @@ fn show_main_window(app: &AppHandle) {
 #[tauri::command]
 fn release_main_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        dev_log!("UI requested window release to tray");
         let _ = window.destroy();
     }
 }
 
 #[tauri::command]
-fn play_file(path: String, audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+fn play_file(
+    path: String,
+    audio: State<'_, AudioEngine>,
+    media: State<'_, MediaControls>,
+) -> Result<(), String> {
+    dev_log!("IPC play_file path={path}");
     audio.play_file(path.clone())?;
     media.loaded(&path);
     Ok(())
@@ -180,6 +209,7 @@ fn play_file(path: String, audio: State<'_, AudioEngine>, media: State<'_, Media
 
 #[tauri::command]
 fn pause(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+    dev_log!("IPC pause");
     audio.pause()?;
     media.status(obsidian_audio::PlaybackState::Paused);
     Ok(())
@@ -187,6 +217,7 @@ fn pause(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Resu
 
 #[tauri::command]
 fn resume(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+    dev_log!("IPC resume");
     audio.resume()?;
     media.status(obsidian_audio::PlaybackState::Playing);
     Ok(())
@@ -194,13 +225,19 @@ fn resume(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Res
 
 #[tauri::command]
 fn stop(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+    dev_log!("IPC stop");
     audio.stop()?;
     media.status(obsidian_audio::PlaybackState::Idle);
     Ok(())
 }
 
 #[tauri::command]
-fn seek(position_ms: u64, audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+fn seek(
+    position_ms: u64,
+    audio: State<'_, AudioEngine>,
+    media: State<'_, MediaControls>,
+) -> Result<(), String> {
+    dev_log!("IPC seek position_ms={position_ms}");
     audio.seek(position_ms)?;
     media.position(position_ms);
     Ok(())
@@ -208,12 +245,57 @@ fn seek(position_ms: u64, audio: State<'_, AudioEngine>, media: State<'_, MediaC
 
 #[tauri::command]
 fn set_volume(volume: f32, audio: State<'_, AudioEngine>) {
+    dev_log!("IPC volume={volume}");
     audio.set_volume(volume);
 }
 
 #[tauri::command]
 fn get_playback_state(audio: State<'_, AudioEngine>) -> PlaybackSnapshot {
     audio.snapshot()
+}
+
+#[tauri::command]
+fn queue_next_file(path: String, audio: State<'_, AudioEngine>) -> Result<(), String> {
+    dev_log!("IPC queue_next_file path={path}");
+    audio.queue_next_file(path)
+}
+
+#[tauri::command]
+fn trigger_crossfade(
+    style: obsidian_audio::TransitionStyle,
+    duration_ms: u64,
+    audio: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    dev_log!("IPC trigger_crossfade style={style:?} duration_ms={duration_ms}");
+    audio.trigger_crossfade(style, duration_ms)
+}
+
+#[tauri::command]
+fn set_spatial_audio(enabled: bool, audio: State<'_, AudioEngine>) {
+    dev_log!("IPC spatial_audio enabled={enabled}");
+    audio.set_spatial_audio(enabled);
+}
+
+#[tauri::command]
+fn set_eq_enabled(enabled: bool, audio: State<'_, AudioEngine>) {
+    dev_log!("IPC eq_enabled enabled={enabled}");
+    audio.set_eq_enabled(enabled);
+}
+
+#[tauri::command]
+fn set_eq_band(
+    index: usize,
+    band: obsidian_audio::EqBandConfig,
+    audio: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    dev_log!("IPC set_eq_band index={index} config={band:?}");
+    audio.set_eq_band(index, band)
+}
+
+#[tauri::command]
+fn reset_eq(audio: State<'_, AudioEngine>) {
+    dev_log!("IPC reset_eq");
+    audio.reset_eq();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -232,11 +314,19 @@ pub fn run() {
             stop,
             seek,
             set_volume,
-            get_playback_state
+            get_playback_state,
+            queue_next_file,
+            trigger_crossfade,
+            set_spatial_audio,
+            set_eq_enabled,
+            set_eq_band,
+            reset_eq
         ])
         .setup(|app| {
+            dev_log!("application setup started");
             let audio = AudioEngine::new().map_err(std::io::Error::other)?;
             let media = MediaControls::start(audio.clone()).map_err(std::io::Error::other)?;
+            dev_log!("audio engine and Windows media controls ready");
             app.manage(audio);
             app.manage(media);
             let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide", true, None::<&str>)?;
@@ -255,6 +345,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show-hide" => toggle_main_window(app),
                     "quit" => {
+                        dev_log!("tray quit requested");
                         app.state::<ExitGuard>().0.store(true, Ordering::SeqCst);
                         app.exit(0);
                     }
@@ -267,6 +358,7 @@ pub fn run() {
                         ..
                     } = event
                     {
+                        dev_log!("tray icon left click");
                         toggle_main_window(tray.app_handle());
                     }
                 })

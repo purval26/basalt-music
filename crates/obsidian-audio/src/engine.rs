@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
         Arc, RwLock,
     },
@@ -22,9 +22,22 @@ use rubato::{
 };
 
 use crate::{
-    state::PlaybackClock, AudioDecoder, FloatAudioProcessor, PlaybackSnapshot, PlaybackState,
-    TrackInfo,
+    clamp_fade_ms,
+    dsp::{DjFilterMode, DspChain, DspParameters, EqBandConfig, LoudnessProcessor},
+    equal_power_gains,
+    state::PlaybackClock,
+    AudioDecoder, FloatAudioProcessor, PlaybackSnapshot, PlaybackState, TrackInfo, TransitionStyle,
+    INCOMING_CUE_MS,
 };
+
+#[cfg(debug_assertions)]
+macro_rules! dev_log {
+    ($($arg:tt)*) => { eprintln!("[obsidian-dev][audio] {}", format_args!($($arg)*)); };
+}
+#[cfg(not(debug_assertions))]
+macro_rules! dev_log {
+    ($($arg:tt)*) => {};
+}
 
 const DECODER_CHUNK_FRAMES: usize = 1_024;
 // Queue capacity is measured in individual channel samples. Keeping it short
@@ -37,6 +50,138 @@ struct QueuedSample {
     value: f32,
 }
 
+struct StandbyDeck {
+    decoder: AudioDecoder,
+    resampler: Option<SincFixedIn<f32>>,
+    pending: Vec<f32>,
+    cursor: usize,
+    processed: bool,
+    cue_ms: u64,
+    played_output_frames: u64,
+    input_frames: u64,
+    output_frames: u64,
+    eof: bool,
+    output_rate: u32,
+    output_channels: usize,
+}
+
+impl StandbyDeck {
+    fn open(path: PathBuf, output_rate: u32, output_channels: usize) -> Result<Self, String> {
+        let decoder = AudioDecoder::open(path)?;
+        let info = decoder.info().clone();
+        let resampler = if info.sample_rate == output_rate {
+            None
+        } else {
+            let params = SincInterpolationParameters {
+                sinc_len: 256,
+                f_cutoff: 0.95,
+                interpolation: SincInterpolationType::Cubic,
+                oversampling_factor: 128,
+                window: WindowFunction::BlackmanHarris2,
+            };
+            Some(
+                SincFixedIn::<f32>::new(
+                    f64::from(output_rate) / f64::from(info.sample_rate),
+                    2.0,
+                    params,
+                    DECODER_CHUNK_FRAMES,
+                    output_channels,
+                )
+                .map_err(|e| format!("Unable to prepare sample-rate converter: {e}"))?,
+            )
+        };
+        let mut deck = Self {
+            decoder,
+            resampler,
+            pending: Vec::new(),
+            cursor: 0,
+            processed: false,
+            cue_ms: 0,
+            played_output_frames: 0,
+            input_frames: 0,
+            output_frames: 0,
+            eof: false,
+            output_rate,
+            output_channels,
+        };
+        deck.cue_ms = INCOMING_CUE_MS.min(info.duration_ms);
+        if deck.cue_ms > 0 {
+            deck.decoder.seek_to_ms(deck.cue_ms)?;
+            deck.input_frames = (deck.cue_ms as u128 * info.sample_rate as u128 / 1_000) as u64;
+            deck.output_frames = (deck.cue_ms as u128 * output_rate as u128 / 1_000) as u64;
+        }
+        Ok(deck)
+    }
+
+    fn ensure_samples(&mut self) -> Result<bool, String> {
+        if self.cursor < self.pending.len() {
+            return Ok(true);
+        }
+        self.pending.clear();
+        self.cursor = 0;
+        self.processed = false;
+        if self.eof {
+            return Ok(false);
+        }
+        let samples = self.decoder.read_frames(DECODER_CHUNK_FRAMES)?;
+        if samples.is_empty() {
+            self.eof = true;
+            return Ok(false);
+        }
+        let input_channels = self.decoder.info().channels;
+        let source_frames = samples.len() / input_channels.max(1);
+        self.input_frames = self.input_frames.saturating_add(source_frames as u64);
+        if self.output_frames == self.cue_ms.saturating_mul(u64::from(self.output_rate)) / 1_000 {
+            dev_log!(
+                "standby PCM ready: frames={} output_rate={} channels={}",
+                source_frames,
+                self.output_rate,
+                self.output_channels
+            );
+        }
+        let remixed = remix_channels(&samples, input_channels, self.output_channels);
+        if let Some(resampler) = self.resampler.as_mut() {
+            let frames = resampler.input_frames_next();
+            let mut planar = vec![vec![0.0; frames]; self.output_channels];
+            for frame in 0..(remixed.len() / self.output_channels).min(frames) {
+                for ch in 0..self.output_channels {
+                    planar[ch][frame] = remixed[frame * self.output_channels + ch];
+                }
+            }
+            let rendered = resampler
+                .process(&planar, None)
+                .map_err(|e| format!("Resampling failed: {e}"))?;
+            let target = (self.input_frames as u128 * self.output_rate as u128
+                / self.decoder.info().sample_rate as u128) as u64;
+            let allowed = target.saturating_sub(self.output_frames) as usize;
+            let count = rendered.first().map_or(0, Vec::len).min(allowed);
+            self.pending.reserve(count * self.output_channels);
+            for frame in 0..count {
+                for ch in 0..self.output_channels {
+                    self.pending.push(rendered[ch][frame]);
+                }
+            }
+            self.output_frames += count as u64;
+        } else {
+            self.output_frames += source_frames as u64;
+            self.pending = remixed;
+        }
+        Ok(!self.pending.is_empty())
+    }
+
+    fn position_ms(&self) -> u64 {
+        (self.cue_ms
+            + self.played_output_frames.saturating_mul(1_000) / u64::from(self.output_rate.max(1)))
+        .min(self.decoder.info().duration_ms)
+    }
+}
+
+struct FadeState {
+    style: TransitionStyle,
+    total_frames: u64,
+    elapsed_frames: u64,
+}
+
 struct SharedState {
     clock: PlaybackClock,
     generation: AtomicU32,
@@ -46,10 +191,16 @@ struct SharedState {
     error: RwLock<Option<String>>,
     output_sample_rate: AtomicU32,
     output_channels: std::sync::atomic::AtomicUsize,
+    dsp_parameters: Arc<DspParameters>,
+    fade_style: AtomicU8,
+    fade_duration_ms: AtomicU64,
+    fade_requested: AtomicBool,
 }
 
+#[derive(Debug)]
 enum Command {
     Play(PathBuf),
+    QueueNext(PathBuf),
     Pause,
     Resume,
     Stop,
@@ -81,6 +232,10 @@ impl AudioEngine {
             error: RwLock::new(None),
             output_sample_rate: AtomicU32::new(0),
             output_channels: std::sync::atomic::AtomicUsize::new(0),
+            dsp_parameters: Arc::new(DspParameters::default()),
+            fade_style: AtomicU8::new(TransitionStyle::EqualPower as u8),
+            fade_duration_ms: AtomicU64::new(6_000),
+            fade_requested: AtomicBool::new(false),
         });
 
         let output_shared = Arc::clone(&shared);
@@ -98,6 +253,12 @@ impl AudioEngine {
                         .map_err(|e| format!("Unable to read audio output configuration: {e}"))?;
                     let output_sample_rate = supported.sample_rate().0;
                     let output_channels = usize::from(supported.channels());
+                    dev_log!(
+                        "output device ready: rate={} channels={} format={:?}",
+                        output_sample_rate,
+                        output_channels,
+                        supported.sample_format()
+                    );
                     let output_config: StreamConfig = supported.clone().into();
                     output_shared
                         .output_sample_rate
@@ -158,9 +319,18 @@ impl AudioEngine {
 
         let (commands, receiver) = mpsc::channel();
         let worker_shared = Arc::clone(&shared);
+        let dsp_parameters = Arc::clone(&shared.dsp_parameters);
         thread::Builder::new()
             .name("obsidian-audio-decode".into())
-            .spawn(move || run_decode_worker(&mut producer, receiver, worker_shared, processors))
+            .spawn(move || {
+                run_decode_worker(
+                    &mut producer,
+                    receiver,
+                    worker_shared,
+                    dsp_parameters,
+                    processors,
+                )
+            })
             .map_err(|e| format!("Unable to start audio decoder thread: {e}"))?;
 
         Ok(Self { commands, shared })
@@ -168,6 +338,26 @@ impl AudioEngine {
 
     pub fn play_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
         self.send(Command::Play(path.into()))
+    }
+
+    pub fn queue_next_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
+        self.send(Command::QueueNext(path.into()))
+    }
+    pub fn trigger_crossfade(
+        &self,
+        style: TransitionStyle,
+        duration_ms: u64,
+    ) -> Result<(), String> {
+        self.shared.fade_style.store(style as u8, Ordering::Relaxed);
+        self.shared
+            .fade_duration_ms
+            .store(clamp_fade_ms(duration_ms, true), Ordering::Relaxed);
+        self.shared.fade_requested.store(true, Ordering::Release);
+        dev_log!(
+            "crossfade requested: style={style:?} duration_ms={}",
+            clamp_fade_ms(duration_ms, true)
+        );
+        Ok(())
     }
 
     pub fn pause(&self) -> Result<(), String> {
@@ -190,6 +380,24 @@ impl AudioEngine {
         self.shared
             .volume_bits
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    }
+
+    pub fn set_spatial_audio(&self, enabled: bool) {
+        self.shared.dsp_parameters.set_spatial(enabled);
+        dev_log!("spatial audio requested: enabled={enabled}");
+    }
+    pub fn set_eq_enabled(&self, enabled: bool) {
+        self.shared.dsp_parameters.set_eq_enabled(enabled);
+        dev_log!("EQ requested: enabled={enabled}");
+    }
+    pub fn set_eq_band(&self, index: usize, band: EqBandConfig) -> Result<(), String> {
+        self.shared.dsp_parameters.set_eq_band(index, band)?;
+        dev_log!("EQ band requested: index={index} config={band:?}");
+        Ok(())
+    }
+    pub fn reset_eq(&self) {
+        self.shared.dsp_parameters.reset_eq();
+        dev_log!("EQ reset requested");
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
@@ -216,9 +424,11 @@ impl AudioEngine {
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
-        self.commands
-            .send(command)
-            .map_err(|_| "Audio decoder thread is unavailable".to_owned())
+        dev_log!("command queued: {command:?}");
+        self.commands.send(command).map_err(|_| {
+            dev_log!("command rejected: audio decoder thread is unavailable");
+            "Audio decoder thread is unavailable".to_owned()
+        })
     }
 }
 
@@ -303,6 +513,7 @@ fn run_decode_worker(
     producer: &mut impl Producer<Item = QueuedSample>,
     receiver: Receiver<Command>,
     shared: Arc<SharedState>,
+    dsp_parameters: Arc<DspParameters>,
     mut processors: Vec<Box<dyn FloatAudioProcessor>>,
 ) {
     let output_sample_rate = shared.output_sample_rate.load(Ordering::Acquire);
@@ -315,15 +526,44 @@ fn run_decode_worker(
     let mut input_frames_total = 0u64;
     let mut output_frames_total = 0u64;
     let mut generation = 0u32;
+    let mut dsp = DspChain::default();
+    let mut mix_loudness = LoudnessProcessor::default();
+    mix_loudness.prepare(output_sample_rate, output_channels);
+    let mut standby: Option<StandbyDeck> = None;
+    let mut standby_dsp: Option<DspChain> = None;
+    let mut fade: Option<FadeState> = None;
 
     loop {
+        if fade.is_none()
+            && standby.is_some()
+            && shared.fade_requested.swap(false, Ordering::AcqRel)
+        {
+            let style = TransitionStyle::from_u8(shared.fade_style.load(Ordering::Relaxed));
+            let duration_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
+            dev_log!("crossfade started: style={style:?} duration_ms={duration_ms} cue_ms={INCOMING_CUE_MS}");
+            let frames = if style == TransitionStyle::Gapless {
+                1
+            } else {
+                (duration_ms as u128 * output_sample_rate as u128 / 1_000).max(1) as u64
+            };
+            fade = Some(FadeState {
+                style,
+                total_frames: frames,
+                elapsed_frames: 0,
+            });
+        }
         match receiver.try_recv() {
             Ok(command) => {
+                dev_log!("worker applying command: {command:?}");
                 let result = apply_command(
                     command,
                     &shared,
                     output_sample_rate,
                     output_channels,
+                    &mut dsp,
+                    &mut standby,
+                    &mut standby_dsp,
+                    &mut fade,
                     &mut decoder,
                     &mut resampler,
                     &mut processors,
@@ -335,6 +575,7 @@ fn run_decode_worker(
                     &mut generation,
                 );
                 if let Err(error) = result {
+                    dev_log!("worker command failed: {error}");
                     if let Ok(mut slot) = shared.error.write() {
                         *slot = Some(error);
                     }
@@ -347,11 +588,16 @@ fn run_decode_worker(
         if decoder.is_none() || shared.clock.state() != PlaybackState::Playing || eof {
             match receiver.recv_timeout(Duration::from_millis(4)) {
                 Ok(command) => {
+                    dev_log!("worker applying command: {command:?}");
                     let result = apply_command(
                         command,
                         &shared,
                         output_sample_rate,
                         output_channels,
+                        &mut dsp,
+                        &mut standby,
+                        &mut standby_dsp,
+                        &mut fade,
                         &mut decoder,
                         &mut resampler,
                         &mut processors,
@@ -363,6 +609,7 @@ fn run_decode_worker(
                         &mut generation,
                     );
                     if let Err(error) = result {
+                        dev_log!("worker command failed: {error}");
                         if let Ok(mut slot) = shared.error.write() {
                             *slot = Some(error);
                         }
@@ -375,12 +622,111 @@ fn run_decode_worker(
         }
 
         if pending_cursor < pending.len() {
-            let sample = QueuedSample {
-                generation,
-                value: pending[pending_cursor],
-            };
+            let mut value = pending[pending_cursor];
+            let mut fading = false;
+            if let (Some(current_fade), Some(next)) = (fade.as_mut(), standby.as_mut()) {
+                match next.ensure_samples() {
+                    Ok(true) => {
+                        fading = true;
+                        let progress = ((current_fade.elapsed_frames + 1)
+                            .min(current_fade.total_frames)
+                            as f32
+                            / current_fade.total_frames.max(1) as f32)
+                            .clamp(0.0, 1.0);
+                        let (g_out, g_in) = if current_fade.style == TransitionStyle::Gapless {
+                            (0.0, 1.0)
+                        } else {
+                            equal_power_gains(progress)
+                        };
+                        mix_loudness.set_crossfade_gains(g_out, g_in);
+                        let mode = match current_fade.style {
+                            TransitionStyle::DjSweep => DjFilterMode::Sweep,
+                            TransitionStyle::DjBassHandoff => DjFilterMode::BassHandoff,
+                            TransitionStyle::DjEchoRide => DjFilterMode::EchoRide,
+                            _ => DjFilterMode::Off,
+                        };
+                        dsp.set_transition(mode, progress, false);
+                        if let Some(next_dsp) = standby_dsp.as_mut() {
+                            next_dsp.set_transition(mode, progress, true);
+                            if !next.processed {
+                                next_dsp.sync_parameters(&dsp_parameters);
+                                next_dsp.process(&mut next.pending);
+                                next.processed = true;
+                            }
+                        }
+                        let incoming = next.pending[next.cursor];
+                        value = pending[pending_cursor] * g_out + incoming * g_in;
+                    }
+                    Ok(false) => {
+                        current_fade.elapsed_frames = current_fade.total_frames;
+                    }
+                    Err(error) => {
+                        if let Ok(mut slot) = shared.error.write() {
+                            *slot = Some(error);
+                        }
+                        current_fade.elapsed_frames = current_fade.total_frames;
+                    }
+                }
+            }
+            let mut final_sample = [value];
+            mix_loudness.process(&mut final_sample);
+            value = final_sample[0];
+            let sample = QueuedSample { generation, value };
             match producer.try_push(sample) {
-                Ok(()) => pending_cursor += 1,
+                Ok(()) => {
+                    pending_cursor += 1;
+                    if fading {
+                        if let Some(next) = standby.as_mut() {
+                            next.cursor += 1;
+                        }
+                        if pending_cursor % output_channels.max(1) == 0 {
+                            if let Some(current_fade) = fade.as_mut() {
+                                current_fade.elapsed_frames =
+                                    current_fade.elapsed_frames.saturating_add(1);
+                            }
+                            if let Some(next) = standby.as_mut() {
+                                next.played_output_frames =
+                                    next.played_output_frames.saturating_add(1);
+                            }
+                        }
+                    }
+                    if fade
+                        .as_ref()
+                        .is_some_and(|f| f.elapsed_frames >= f.total_frames)
+                    {
+                        if let Some(next) = standby.take() {
+                            let track = next.decoder.info().clone();
+                            let position = next.position_ms();
+                            decoder = Some(next.decoder);
+                            resampler = next.resampler;
+                            pending = next.pending;
+                            pending_cursor = next.cursor;
+                            input_frames_total = next.input_frames;
+                            output_frames_total = next.output_frames;
+                            eof = next.eof;
+                            for processor in processors.iter_mut() {
+                                processor.reset();
+                                processor.prepare(output_sample_rate, output_channels);
+                            }
+                            if let Some(incoming_dsp) = standby_dsp.take() {
+                                dsp = incoming_dsp;
+                            } else {
+                                dsp.reset();
+                                dsp.prepare(output_sample_rate, output_channels);
+                                dsp.sync_parameters(&dsp_parameters);
+                            }
+                            dsp.set_transition(DjFilterMode::Off, 1.0, true);
+                            if let Ok(mut slot) = shared.track.write() {
+                                *slot = Some(track.clone());
+                            }
+                            shared.clock.begin(track.duration_ms);
+                            shared.clock.seek(position);
+                            dev_log!("crossfade completed: new track position_ms={position}");
+                        };
+                        fade = None;
+                        shared.fade_requested.store(false, Ordering::Release);
+                    }
+                }
                 Err(_) => thread::sleep(Duration::from_millis(2)),
             }
             if pending_cursor == pending.len() {
@@ -395,13 +741,50 @@ fn run_decode_worker(
         };
         match active_decoder.read_frames(DECODER_CHUNK_FRAMES) {
             Ok(samples) if samples.is_empty() => {
-                eof = true;
-                shared.producer_done.store(true, Ordering::Release);
+                if let Some(next) = standby.take() {
+                    let track = next.decoder.info().clone();
+                    let position = next.position_ms();
+                    dev_log!(
+                        "outgoing deck reached EOF; gapless handoff to standby deck at {} ms",
+                        position
+                    );
+                    decoder = Some(next.decoder);
+                    resampler = next.resampler;
+                    pending = next.pending;
+                    pending_cursor = next.cursor;
+                    input_frames_total = next.input_frames;
+                    output_frames_total = next.output_frames;
+                    eof = next.eof;
+                    if let Some(incoming_dsp) = standby_dsp.take() {
+                        dsp = incoming_dsp;
+                    } else {
+                        dsp.reset();
+                        dsp.prepare(output_sample_rate, output_channels);
+                        dsp.sync_parameters(&dsp_parameters);
+                    }
+                    if let Ok(mut slot) = shared.track.write() {
+                        *slot = Some(track.clone());
+                    }
+                    shared.clock.begin(track.duration_ms);
+                    shared.clock.seek(position);
+                    shared.producer_done.store(false, Ordering::Release);
+                } else {
+                    eof = true;
+                    shared.producer_done.store(true, Ordering::Release);
+                }
             }
             Ok(samples) => {
                 let input_channels = active_decoder.info().channels;
                 let source_frames = samples.len() / input_channels.max(1);
                 input_frames_total = input_frames_total.saturating_add(source_frames as u64);
+                if input_frames_total == source_frames as u64 {
+                    dev_log!(
+                        "active PCM ready: frames={} source_rate={} channels={}",
+                        source_frames,
+                        active_decoder.info().sample_rate,
+                        input_channels
+                    );
+                }
                 let remixed = remix_channels(&samples, input_channels, output_channels);
                 if let Some(active_resampler) = resampler.as_mut() {
                     let in_frames = active_resampler.input_frames_next();
@@ -445,8 +828,11 @@ fn run_decode_worker(
                 for processor in &mut processors {
                     processor.process(&mut pending);
                 }
+                dsp.sync_parameters(&dsp_parameters);
+                dsp.process(&mut pending);
             }
             Err(error) => {
+                dev_log!("active decoder failed: {error}");
                 if let Ok(mut slot) = shared.error.write() {
                     *slot = Some(error);
                 }
@@ -463,6 +849,10 @@ fn apply_command(
     shared: &SharedState,
     output_sample_rate: u32,
     output_channels: usize,
+    dsp: &mut DspChain,
+    standby: &mut Option<StandbyDeck>,
+    standby_dsp: &mut Option<DspChain>,
+    fade: &mut Option<FadeState>,
     decoder: &mut Option<AudioDecoder>,
     resampler: &mut Option<SincFixedIn<f32>>,
     processors: &mut [Box<dyn FloatAudioProcessor>],
@@ -487,6 +877,11 @@ fn apply_command(
 
     match command {
         Command::Play(path) => {
+            dev_log!("opening active deck: {}", path.display());
+            shared.fade_requested.store(false, Ordering::Release);
+            *standby = None;
+            *standby_dsp = None;
+            *fade = None;
             start_new_generation(shared, generation);
             reset_pending(pending, pending_cursor);
             *decoder = None;
@@ -505,6 +900,12 @@ fn apply_command(
             }
             let opened = AudioDecoder::open(path)?;
             let track = opened.info().clone();
+            dev_log!(
+                "active deck loaded: rate={} Hz channels={} duration_ms={}",
+                track.sample_rate,
+                track.channels,
+                track.duration_ms
+            );
             if track.sample_rate != output_sample_rate {
                 let params = SincInterpolationParameters {
                     sinc_len: 256,
@@ -528,6 +929,8 @@ fn apply_command(
                 processor.reset();
                 processor.prepare(output_sample_rate, output_channels);
             }
+            dsp.prepare(output_sample_rate, output_channels);
+            dsp.sync_parameters(&shared.dsp_parameters);
             if let Ok(mut slot) = shared.track.write() {
                 *slot = Some(track.clone());
             }
@@ -535,13 +938,39 @@ fn apply_command(
             shared.clock.begin(track.duration_ms);
             *decoder = Some(opened);
         }
-        Command::Pause => shared.clock.set_state(PlaybackState::Paused),
+        Command::QueueNext(path) => {
+            let deck = StandbyDeck::open(path, output_sample_rate, output_channels)?;
+            let track = deck.decoder.info();
+            dev_log!(
+                "standby deck loaded: rate={} Hz channels={} duration_ms={} cue_ms={}",
+                track.sample_rate,
+                track.channels,
+                track.duration_ms,
+                deck.cue_ms
+            );
+            let mut next_dsp = DspChain::default();
+            next_dsp.prepare(output_sample_rate, output_channels);
+            next_dsp.sync_parameters(&shared.dsp_parameters);
+            *standby = Some(deck);
+            *standby_dsp = Some(next_dsp);
+            *fade = None;
+        }
+        Command::Pause => {
+            shared.clock.set_state(PlaybackState::Paused);
+            dev_log!("playback paused at {} ms", shared.clock.position_ms());
+        }
         Command::Resume => {
             if decoder.is_some() {
                 shared.clock.set_state(PlaybackState::Playing);
+                dev_log!("playback resumed at {} ms", shared.clock.position_ms());
             }
         }
         Command::Stop => {
+            dev_log!("playback stopped");
+            shared.fade_requested.store(false, Ordering::Release);
+            *standby = None;
+            *standby_dsp = None;
+            *fade = None;
             start_new_generation(shared, generation);
             reset_pending(pending, pending_cursor);
             *decoder = None;
@@ -552,12 +981,14 @@ fn apply_command(
             for processor in processors.iter_mut() {
                 processor.reset();
             }
+            dsp.reset();
             shared.producer_done.store(true, Ordering::Release);
             shared.clock.seek(0);
             shared.clock.set_state(PlaybackState::Idle);
         }
         Command::Seek(position_ms) => {
             if let Some(active_decoder) = decoder.as_mut() {
+                dev_log!("seek requested: {} ms", position_ms);
                 start_new_generation(shared, generation);
                 reset_pending(pending, pending_cursor);
                 *eof = false;
@@ -567,6 +998,7 @@ fn apply_command(
                 *output_frames_total =
                     ((position_ms as u128 * u128::from(output_sample_rate)) / 1_000) as u64;
                 let actual_ms = active_decoder.seek_to_ms(position_ms)?;
+                dev_log!("seek completed: {} ms", actual_ms);
                 shared.clock.seek(actual_ms);
                 shared.producer_done.store(false, Ordering::Release);
                 for processor in processors.iter_mut() {

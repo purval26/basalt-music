@@ -37,6 +37,12 @@ function formatTime(milliseconds: number) {
 
 export default function App() {
   const [path, setPath] = useState("");
+  const [nextPath, setNextPath] = useState("");
+  const [crossfadeStyle, setCrossfadeStyle] = useState("equal_power");
+  const [crossfadeMs, setCrossfadeMs] = useState(6000);
+  const [spatialEnabled, setSpatialEnabled] = useState(false);
+  const [eqEnabled, setEqEnabled] = useState(false);
+  const [eqGains, setEqGains] = useState([0, 0, 0]);
   const [snapshot, setSnapshot] = useState(emptySnapshot);
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [pendingSeek, setPendingSeek] = useState<{
@@ -87,6 +93,13 @@ export default function App() {
   const play = () => {
     if (path.trim()) void runCommand("play_file", { path: path.trim() });
   };
+  const crossfadeNow = async () => {
+    setCommandError(null);
+    try {
+      await invoke("queue_next_file", { path: nextPath.trim() });
+      await invoke("trigger_crossfade", { style: crossfadeStyle, durationMs: crossfadeMs });
+    } catch (error) { setCommandError(String(error)); }
+  };
   const shownPosition = seekDraft ?? pendingSeek?.positionMs ?? snapshot.position_ms;
   const maxDuration = snapshot.duration_ms || snapshot.track?.duration_ms || 0;
 
@@ -105,6 +118,21 @@ export default function App() {
   const changeVolume = (next: number) => {
     setVolume(next);
     void runCommand("set_volume", { volume: next });
+  };
+
+  const setEqBand = (index: number, frequency: number, gain: number) => {
+    const band = { filter_type: "peaking", frequency_hz: frequency, gain_db: gain, q: 0.8, enabled: true };
+    void runCommand("set_eq_band", { index, band });
+  };
+
+  const applyEqPreset = (preset: "bass" | "mid" | "treble") => {
+    const values = preset === "bass" ? [5, 0, 0] : preset === "mid" ? [0, 5, 0] : [0, 0, 5];
+    setEqGains(values);
+    setEqBand(0, 90, values[0]);
+    setEqBand(5, 1_000, values[1]);
+    setEqBand(11, 8_000, values[2]);
+    setEqEnabled(true);
+    void runCommand("set_eq_enabled", { enabled: true });
   };
 
   const seekBy = (deltaMs: number) => {
@@ -256,6 +284,49 @@ export default function App() {
           </div>
         </div>
 
+        <section className="dsp-panel">
+          <div className="next-track">
+            <label htmlFor="next-audio-path">Next track</label>
+            <div className="path-row">
+              <input id="next-audio-path" value={nextPath} onChange={(event) => setNextPath(event.target.value)} placeholder="C:\\Music\\next.flac" spellCheck={false} />
+              <button className="secondary-button" onClick={() => void runCommand("queue_next_file", { path: nextPath.trim() })} disabled={!nextPath.trim()}>Queue Next</button>
+              <button className="primary-button" onClick={() => void crossfadeNow()} disabled={!nextPath.trim()}>Crossfade Now</button>
+            </div>
+            <div className="fade-settings">
+              <label>Transition
+                <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
+                  <option value="gapless">Gapless</option>
+                  <option value="equal_power">Equal power</option>
+                  <option value="dj_sweep">DJ sweep</option>
+                  <option value="dj_bass_handoff">Bass handoff</option>
+                  <option value="dj_echo_ride">Echo ride</option>
+                </select>
+              </label>
+              <label>Fade {crossfadeMs / 1000}s
+                <input type="range" min={4000} max={12000} step={500} value={crossfadeMs} onChange={(event) => setCrossfadeMs(Number(event.target.value))} />
+              </label>
+            </div>
+          </div>
+
+          <div className="dsp-controls">
+            <label className="toggle-control"><input type="checkbox" checked={spatialEnabled} onChange={(event) => { const enabled = event.target.checked; setSpatialEnabled(enabled); void runCommand("set_spatial_audio", { enabled }); }} /> Spatial Audio</label>
+            <label className="toggle-control"><input type="checkbox" checked={eqEnabled} onChange={(event) => { const enabled = event.target.checked; setEqEnabled(enabled); void runCommand("set_eq_enabled", { enabled }); }} /> 16-band EQ</label>
+            <div className="eq-presets">
+              <button className="secondary-button" onClick={() => applyEqPreset("bass")}>Bass</button>
+              <button className="secondary-button" onClick={() => applyEqPreset("mid")}>Mid</button>
+              <button className="secondary-button" onClick={() => applyEqPreset("treble")}>Treble</button>
+              <button className="secondary-button" onClick={() => { setEqGains([0, 0, 0]); void runCommand("reset_eq"); }}>Reset EQ</button>
+            </div>
+            <div className="eq-bands">
+              {[{ label: "Bass", index: 0, freq: 90 }, { label: "Mid", index: 5, freq: 1_000 }, { label: "Treble", index: 11, freq: 8_000 }].map((band, slot) => (
+                <label key={band.label}>{band.label} {eqGains[slot] > 0 ? "+" : ""}{eqGains[slot]} dB
+                  <input type="range" min={-15} max={15} step={0.5} value={eqGains[slot]} onChange={(event) => { const gain = Number(event.target.value); setEqGains((values) => values.map((value, i) => i === slot ? gain : value)); setEqBand(band.index, band.freq, gain); }} />
+                </label>
+              ))}
+            </div>
+          </div>
+        </section>
+
         <div className="engine-status">
           <span className={`status-dot ${snapshot.state}`} />
           <span>Audio Engine: {snapshot.state[0].toUpperCase() + snapshot.state.slice(1)}</span>
@@ -265,7 +336,7 @@ export default function App() {
         {(commandError || snapshot.error) && <p className="error-message">{commandError || snapshot.error}</p>}
       </section>
 
-      <footer>Space/F8 Play/Pause · F6 Stop · F7/F9 Seek · Arrows seek/volume · Milestone 2</footer>
+      <footer>Space Play/Pause · Arrows seek/volume · Dual-deck DSP test console</footer>
     </main>
   );
 }
