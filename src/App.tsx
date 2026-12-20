@@ -1,6 +1,156 @@
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+type TrackInfo = {
+  sample_rate: number;
+  channels: number;
+  bits_per_sample: number;
+  duration_ms: number;
+};
+
+type PlaybackSnapshot = {
+  state: "idle" | "playing" | "paused";
+  position_ms: number;
+  duration_ms: number;
+  track: TrackInfo | null;
+  output_sample_rate: number;
+  output_channels: number;
+  volume: number;
+  error: string | null;
+};
+
+const emptySnapshot: PlaybackSnapshot = {
+  state: "idle",
+  position_ms: 0,
+  duration_ms: 0,
+  track: null,
+  output_sample_rate: 0,
+  output_channels: 0,
+  volume: 1,
+  error: null,
+};
+
+function formatTime(milliseconds: number) {
+  const seconds = Math.floor(Math.max(0, milliseconds) / 1_000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export default function App() {
+  const [path, setPath] = useState("");
+  const [snapshot, setSnapshot] = useState(emptySnapshot);
+  const [seekDraft, setSeekDraft] = useState<number | null>(null);
+  const [pendingSeek, setPendingSeek] = useState<{
+    positionMs: number;
+    previousPositionMs: number;
+  } | null>(null);
+  const [volume, setVolume] = useState(1);
+  const [commandError, setCommandError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const state = await invoke<PlaybackSnapshot>("get_playback_state");
+        if (active) {
+          setSnapshot(state);
+          setVolume(state.volume);
+          setPendingSeek((pending) => {
+            if (!pending || state.state === "idle") return null;
+            const movingForward = pending.positionMs >= pending.previousPositionMs;
+            const reachedTarget = movingForward
+              ? state.position_ms >= pending.positionMs - 300
+              : state.position_ms <= pending.positionMs + 300;
+            return reachedTarget ? null : pending;
+          });
+        }
+      } catch {
+        // The controls are only available in the Tauri desktop runtime.
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 250);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const runCommand = async (name: string, args?: Record<string, unknown>) => {
+    setCommandError(null);
+    try {
+      await invoke(name, args);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const play = () => {
+    if (path.trim()) void runCommand("play_file", { path: path.trim() });
+  };
+  const shownPosition = seekDraft ?? pendingSeek?.positionMs ?? snapshot.position_ms;
+  const maxDuration = snapshot.duration_ms || snapshot.track?.duration_ms || 0;
+
+  const commitSeek = (value?: number) => {
+    const positionMs = value ?? seekDraft;
+    if (positionMs === null || positionMs === undefined || !snapshot.track) return;
+    const boundedPosition = Math.min(Math.max(0, positionMs), maxDuration || positionMs);
+    setPendingSeek({
+      positionMs: boundedPosition,
+      previousPositionMs: pendingSeek?.positionMs ?? snapshot.position_ms,
+    });
+    setSeekDraft(null);
+    void runCommand("seek", { positionMs: Math.round(boundedPosition) });
+  };
+
+  const changeVolume = (next: number) => {
+    setVolume(next);
+    void runCommand("set_volume", { volume: next });
+  };
+
+  const seekBy = (deltaMs: number) => {
+    const current = pendingSeek?.positionMs ?? snapshot.position_ms;
+    commitSeek(Math.min(Math.max(0, current + deltaMs), maxDuration || Number.MAX_SAFE_INTEGER));
+  };
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, button, [contenteditable='true']")) return;
+
+      if (event.code === "Space" || event.key === " " || event.key === "Space" || event.key === "Spacebar") {
+        if (!snapshot.track && !path.trim()) return;
+        event.preventDefault();
+        if (snapshot.state === "playing") void runCommand("pause");
+        else if (snapshot.state === "paused") void runCommand("resume");
+        else play();
+        return;
+      }
+
+      switch (event.key) {
+        case "ArrowLeft":
+          event.preventDefault();
+          seekBy(-5_000);
+          break;
+        case "ArrowRight":
+          event.preventDefault();
+          seekBy(5_000);
+          break;
+        case "ArrowDown":
+          event.preventDefault();
+          changeVolume(volume - 0.05);
+          break;
+        case "ArrowUp":
+          event.preventDefault();
+          changeVolume(volume + 0.05);
+          break;
+      }
+    };
+
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [snapshot, path, pendingSeek, volume]);
+
   const releaseWindow = () => void invoke("release_main_window");
 
   return (
@@ -16,16 +166,106 @@ export default function App() {
         </div>
       </header>
 
-      <section className="welcome">
-        <div className="eyebrow">DESKTOP PLAYER</div>
+      <section className="player">
+        <div className="eyebrow">LOCAL AUDIO · FLOAT32 OUTPUT</div>
         <h1>Obsidian Music</h1>
-        <div className="engine-status">
-          <span className="status-dot" />
-          <span>Audio Engine: Idle</span>
+
+        <div className="track-picker">
+          <label htmlFor="audio-path">Audio file path</label>
+          <div className="path-row">
+            <input
+              id="audio-path"
+              value={path}
+              onChange={(event) => setPath(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") play(); }}
+              placeholder="C:\\Music\\track.flac"
+              spellCheck={false}
+            />
+            <button className="primary-button" onClick={play} disabled={!path.trim()}>Load & Play</button>
+          </div>
         </div>
+
+        <div className="track-info">
+          <div>
+            <span className="info-label">SOURCE</span>
+            <strong>{snapshot.track ? `${snapshot.track.sample_rate.toLocaleString()} Hz` : "—"}</strong>
+          </div>
+          <div>
+            <span className="info-label">BIT DEPTH</span>
+            <strong>{snapshot.track?.bits_per_sample ? `${snapshot.track.bits_per_sample}-bit` : "—"}</strong>
+          </div>
+          <div>
+            <span className="info-label">CHANNELS</span>
+            <strong>{snapshot.track?.channels ?? "—"}</strong>
+          </div>
+          <div>
+            <span className="info-label">OUTPUT</span>
+            <strong>{snapshot.output_sample_rate ? `${snapshot.output_sample_rate.toLocaleString()} Hz` : "—"}</strong>
+          </div>
+        </div>
+
+        <div className="transport">
+          <input
+            aria-label="Seek position"
+            className="seek-slider"
+            type="range"
+            min={0}
+            max={maxDuration || 1}
+            step={100}
+            value={Math.min(shownPosition, maxDuration || 1)}
+            disabled={!snapshot.track}
+            onChange={(event) => {
+              setPendingSeek(null);
+              setSeekDraft(Number(event.currentTarget.value));
+            }}
+            onPointerUp={(event) => commitSeek(Number(event.currentTarget.value))}
+            onPointerCancel={(event) => commitSeek(Number(event.currentTarget.value))}
+            onKeyUp={(event) => commitSeek(Number(event.currentTarget.value))}
+            onBlur={() => {
+              if (seekDraft !== null) commitSeek();
+            }}
+          />
+          <div className="time-readout">
+            <span>{formatTime(shownPosition)}</span>
+            <span>{formatTime(maxDuration)}</span>
+          </div>
+
+          <div className="controls-row">
+            <div className="buttons">
+              <button className="transport-button play-button" onClick={play} disabled={!path.trim()} aria-label="Play file" title="Load and play file">▶</button>
+              {snapshot.state === "playing" ? (
+                <button className="transport-button" onClick={() => void runCommand("pause")} aria-label="Pause">Ⅱ</button>
+              ) : (
+                <button className="transport-button" onClick={() => void runCommand("resume")} aria-label="Resume" disabled={!snapshot.track}>▶</button>
+              )}
+              <button className="transport-button" onClick={() => void runCommand("stop")} aria-label="Stop" disabled={!snapshot.track}>■</button>
+            </div>
+            <div className="volume-control">
+              <span aria-hidden="true">VOL</span>
+              <input
+                aria-label="Volume"
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={volume}
+                onChange={(event) => changeVolume(Number(event.target.value))}
+              />
+              <span>{Math.round(volume * 100)}%</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="engine-status">
+          <span className={`status-dot ${snapshot.state}`} />
+          <span>Audio Engine: {snapshot.state[0].toUpperCase() + snapshot.state.slice(1)}</span>
+          {snapshot.track && <span className="status-separator">·</span>}
+          {snapshot.track && <span>{snapshot.track.channels} ch</span>}
+        </div>
+        {(commandError || snapshot.error) && <p className="error-message">{commandError || snapshot.error}</p>}
       </section>
 
-      <footer>Milestone 1 · Desktop shell</footer>
+      <footer>Space/F8 Play/Pause · F6 Stop · F7/F9 Seek · Arrows seek/volume · Milestone 2</footer>
     </main>
   );
 }
