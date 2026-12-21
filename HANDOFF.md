@@ -22,12 +22,13 @@
 - **M10c:** Added All/Songs/Videos/Albums/Artists/Playlists filters and continuation-token pagination through YouTube Music. Album/artist/playlist result rows are identified and shown; opening those catalog entities is still future work. Other providers contribute to All and Songs results.
 - **M11 (Audio & DSP epic):** Implemented real DSP `TrackAnalyzer` (`automix/analyzer.rs`: STFT onset-flux BPM/beat grid, Krumhansl-Schmuckler key, 0.5 s energy/low-energy curves, vocal mask, gated -14 LUFS loudness normalization wired through `DspParameters` -> `LoudnessProcessor`), Android JadOO DSP suite (`dsp/jadoo.rs`: ISO 226:2003 29-freq loudness contour, SBC 15-band curve + HF crest compressor, 4-band MBC, Pultec AnalogBass + tube warmth, `DbfbMode`, `HdrMode`, and `SurroundMode::{Off, Traditional, Front, Wide}`), pure-Rust FLAC probe/verify/encode (`flac.rs`), WASAPI Exclusive output switching + Windows Spatial Sound/Dolby/DTS detection (`wasapi_exclusive.rs`), Opus decoding via `FfmpegPipe` fallback + YouTube Opus unlock (`set_opus_streams_enabled`), and 12 new Tauri IPC commands. Verified with `cargo test --workspace` (108 passed, 0 failed, 0 warnings).
 - **M11b (JadOO DSP & Output UI):** Added `src/AudioDspPanel.tsx` wired into `src/App.tsx` and `src/styles.css` exposing Shared/WASAPI Exclusive output switching, default endpoint info, Opus status badge, Dolby Atmos / DTS / Windows Spatial Sound badges, Surround (`Off|Traditional|Front|Wide`), DBFB, HDR, ISO 226:2003 loudness contour sliders, SBC conditioning, 4-band MBC, AnalogBass/Pultec + tube warmth rack, loudness normalization gain slider, and Reset DSP. Verified with `npm run build` (`tsc -b && vite build`, 1.74 s).
+- **M12 (WebView2 Auth Bridges):** Added `src-tauri/src/auth_bridge.rs` and `src/AuthBridgePanel.tsx` wired into `src-tauri/src/lib.rs`, `src/App.tsx`, and `src/styles.css` for Spotify `sp_dc` token harvesting (+ client token minting), Monochrome Cloudflare Turnstile verification (rebuilding the active `ProviderState` resolver), and YouTube BotGuard `PoToken` minting (JNN Create probe, 15-min / 64-entry cache, and manual override). All three bridges communicate through intercepted `https://obsidian.auth.local/...` navigations with zero third-party Tauri IPC privileges. Verified with `npm run build` (2.25 s) and `cargo test --workspace` (109 passed, 0 failed, 0 warnings).
 
 ## Remaining work
 
 - Radio currently uses provider search as its candidate pool; there is no dedicated recommendation endpoint or persisted affinity history.
 - Opening album/artist/playlist browse results and adding richer suggestion entity previews remain open.
-- WebView2 auth bridges (BotGuard PoToken, Monochrome Turnstile, Spotify `sp_dc`), remaining 8 lyrics providers, Spotify metadata/Canvas, Home shelves, the full OLED glass UI + WebGL/WGSL shaders, release CSP hardening, and cross-platform media controls remain open.
+- remaining 8 lyrics providers, Spotify metadata/Canvas, Home shelves, the full OLED glass UI + WebGL/WGSL shaders, release CSP hardening, and cross-platform media controls remain open.
 - External provider endpoints and anti-bot/session behavior can change independently of the desktop code.
 
 ## Relevant paths
@@ -43,5 +44,4 @@
 
 1. Exercise queue/radio UI, startup resume, and automatic `TransitionScheduler` crossfades in the running app.
 2. Add browse actions for album/artist/playlist search entities and Home shelves.
-3. Add hidden WebView2 auth bridges (Turnstile / PoToken / `sp_dc`).
-4. Port remaining lyrics providers, Spotify Canvas, full OLED glass UI + WebGL/WGSL shaders, and release hardening (CSP, icons, URI handler).
+3. Port remaining lyrics providers, Spotify Canvas, full OLED glass UI + WebGL/WGSL shaders, and release hardening (CSP, icons, URI handler).

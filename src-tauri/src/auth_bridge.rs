@@ -1,0 +1,609 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::{oneshot, Mutex};
+
+const CALLBACK_HOST: &str = "obsidian.auth.local";
+const SPOTIFY_WINDOW: &str = "auth-spotify";
+const MONOCHROME_WINDOW: &str = "auth-monochrome";
+const POTOKEN_WINDOW: &str = "auth-potoken";
+
+const SPOTIFY_DEFAULT_TTL_MS: u64 = 3_600_000;
+const POTOKEN_TTL_MS: u64 = 15 * 60_000;
+const POTOKEN_MAX_CACHE: usize = 64;
+const HARVEST_TIMEOUT_SECS: u64 = 25;
+const TURNSTILE_TIMEOUT_SECS: u64 = 90;
+
+const SPOTIFY_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const JNN_API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
+const JNN_REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
+const JNN_CREATE_URL: &str = "https://www.youtube.com/api/jnn/v1/Create";
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedSpotifyToken {
+    pub access_token: String,
+    pub expires_at_ms: u64,
+    pub client_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoTokenEntry {
+    pub token: String,
+    pub visitor_data: String,
+    pub minted_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthBridgeStatus {
+    pub spotify_sp_dc_set: bool,
+    pub spotify_token_ready: bool,
+    pub spotify_token_expires_at_ms: Option<u64>,
+    pub spotify_client_token_ready: bool,
+    pub monochrome_session_ready: bool,
+    pub monochrome_session_expires: Option<String>,
+    pub po_token_cached_count: usize,
+    pub po_token_manual_set: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct AuthBridgeState {
+    sp_dc: Arc<RwLock<Option<String>>>,
+    spotify_access: Arc<RwLock<Option<CachedSpotifyToken>>>,
+    spotify_client_token: Arc<RwLock<Option<(String, u64)>>>,
+    spotify_pending: Arc<Mutex<Option<oneshot::Sender<Result<CachedSpotifyToken, String>>>>>,
+    monochrome_expires: Arc<RwLock<Option<String>>>,
+    monochrome_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
+    po_token_cache: Arc<RwLock<HashMap<String, PoTokenEntry>>>,
+    manual_po_token: Arc<RwLock<Option<String>>>,
+    po_token_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
+}
+
+impl AuthBridgeState {
+    pub fn status(&self, monochrome_session_present: bool) -> AuthBridgeStatus {
+        let now = now_ms();
+        let sp_dc_set = self
+            .sp_dc
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|s| !s.trim().is_empty());
+        let spotify_token = self
+            .spotify_access
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|t| t.expires_at_ms > now + 30_000);
+        let client_ready = self
+            .spotify_client_token
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|(_, exp)| exp > now + 30_000);
+        let mono_exp = self.monochrome_expires.read().ok().and_then(|g| g.clone());
+        let po_count = self
+            .po_token_cache
+            .read()
+            .map(|m| m.values().filter(|v| now.saturating_sub(v.minted_at_ms) < POTOKEN_TTL_MS).count())
+            .unwrap_or(0);
+        let manual_po = self
+            .manual_po_token
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|s| !s.trim().is_empty());
+
+        AuthBridgeStatus {
+            spotify_sp_dc_set: sp_dc_set,
+            spotify_token_ready: spotify_token.is_some(),
+            spotify_token_expires_at_ms: spotify_token.map(|t| t.expires_at_ms),
+            spotify_client_token_ready: client_ready,
+            monochrome_session_ready: monochrome_session_present,
+            monochrome_session_expires: mono_exp,
+            po_token_cached_count: po_count,
+            po_token_manual_set: manual_po,
+        }
+    }
+
+    pub fn set_spotify_sp_dc(&self, sp_dc: Option<String>) {
+        let cleaned = sp_dc.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Ok(mut g) = self.sp_dc.write() {
+            *g = cleaned;
+        }
+        if let Ok(mut g) = self.spotify_access.write() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.spotify_client_token.write() {
+            *g = None;
+        }
+    }
+
+    pub fn get_spotify_sp_dc(&self) -> Option<String> {
+        self.sp_dc.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_cached_spotify_token(&self) -> Option<CachedSpotifyToken> {
+        let now = now_ms();
+        self.spotify_access
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|t| t.expires_at_ms > now + 30_000)
+    }
+
+    pub fn set_monochrome_expires(&self, expires: Option<String>) {
+        if let Ok(mut g) = self.monochrome_expires.write() {
+            *g = expires;
+        }
+    }
+
+    pub fn set_manual_po_token(&self, token: Option<String>) {
+        let cleaned = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Ok(mut g) = self.manual_po_token.write() {
+            *g = cleaned;
+        }
+    }
+
+    pub fn clear_all(&self) {
+        self.set_spotify_sp_dc(None);
+        self.set_monochrome_expires(None);
+        self.set_manual_po_token(None);
+        if let Ok(mut g) = self.po_token_cache.write() {
+            g.clear();
+        }
+    }
+
+    pub async fn harvest_spotify_token(&self, app: &AppHandle) -> Result<CachedSpotifyToken, String> {
+        if let Some(hit) = self.get_cached_spotify_token() {
+            return Ok(hit);
+        }
+        let sp_dc = self
+            .get_spotify_sp_dc()
+            .ok_or_else(|| "Spotify sp_dc cookie is not configured".to_owned())?;
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.spotify_pending.lock().await;
+            *pending = Some(tx);
+        }
+
+        if let Some(existing) = app.get_webview_window(SPOTIFY_WINDOW) {
+            let _ = existing.close();
+        }
+
+        let escaped_cookie = serde_json::to_string(&sp_dc).map_err(|e| e.to_string())?;
+        let init_script = format!(
+            r#"(function () {{
+  if (window.__obsidianSpotifyAuthHook) return;
+  window.__obsidianSpotifyAuthHook = true;
+  var cookieVal = {escaped_cookie};
+  try {{
+    if (location.hostname.indexOf("spotify.com") !== -1 && cookieVal) {{
+      document.cookie = "sp_dc=" + cookieVal + "; Domain=.spotify.com; Path=/; Secure";
+    }}
+  }} catch (e) {{}}
+  var report = function (body) {{
+    try {{
+      var obj = JSON.parse(body);
+      if (obj && obj.accessToken && !obj.isAnonymous) {{
+        location.href = "https://{CALLBACK_HOST}/spotify?payload=" + encodeURIComponent(body);
+      }}
+    }} catch (e) {{}}
+  }};
+  var isToken = function (u) {{
+    try {{ return String(u).indexOf("/api/token") !== -1; }} catch (e) {{ return false; }}
+  }};
+  var origFetch = window.fetch;
+  if (origFetch) {{
+    window.fetch = function (input) {{
+      var url = (input && input.url) ? input.url : input;
+      var resPromise = origFetch.apply(this, arguments);
+      if (isToken(url)) {{
+        resPromise.then(function (r) {{ r.clone().text().then(report).catch(function () {{}}); }}).catch(function () {{}});
+      }}
+      return resPromise;
+    }};
+  }}
+  var origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (_m, u) {{ this.__obsUrl = u; return origOpen.apply(this, arguments); }};
+  var origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {{
+    var xhr = this;
+    try {{
+      xhr.addEventListener("load", function () {{
+        if (isToken(xhr.__obsUrl)) {{ try {{ report(xhr.responseText); }} catch (e) {{}} }}
+      }});
+    }} catch (e) {{}}
+    return origSend.apply(this, arguments);
+  }};
+}})();"#
+        );
+
+        let state_cb = self.clone();
+        let target_url: url::Url = "https://open.spotify.com/"
+            .parse()
+            .map_err(|e| format!("Invalid Spotify URL: {e}"))?;
+
+        let _win = WebviewWindowBuilder::new(app, SPOTIFY_WINDOW, WebviewUrl::External(target_url))
+            .title("Spotify Auth Bridge")
+            .inner_size(800.0, 600.0)
+            .visible(false)
+            .skip_taskbar(true)
+            .user_agent(SPOTIFY_UA)
+            .initialization_script(&init_script)
+            .on_navigation(move |nav_url| {
+                if nav_url.host_str() == Some(CALLBACK_HOST) && nav_url.path() == "/spotify" {
+                    if let Some((_, payload)) = nav_url.query_pairs().find(|(k, _)| k == "payload") {
+                        if let Ok(parsed) = parse_spotify_payload(&payload) {
+                            let st = state_cb.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Ok(mut g) = st.spotify_access.write() {
+                                    *g = Some(parsed.clone());
+                                }
+                                if let Some(tx) = st.spotify_pending.lock().await.take() {
+                                    let _ = tx.send(Ok(parsed));
+                                }
+                            });
+                        }
+                    }
+                    return false;
+                }
+                true
+            })
+            .build()
+            .map_err(|e| format!("Failed to create Spotify WebView2 auth bridge: {e}"))?;
+
+        let result = tokio::time::timeout(Duration::from_secs(HARVEST_TIMEOUT_SECS), rx).await;
+        if let Some(w) = app.get_webview_window(SPOTIFY_WINDOW) {
+            let _ = w.close();
+        }
+        match result {
+            Ok(Ok(Ok(tok))) => Ok(tok),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("Spotify auth bridge channel closed".to_owned()),
+            Err(_) => {
+                let _ = self.spotify_pending.lock().await.take();
+                Err("Spotify token harvest timed out".to_owned())
+            }
+        }
+    }
+
+    pub async fn mint_spotify_client_token(&self) -> Result<String, String> {
+        let now = now_ms();
+        if let Ok(g) = self.spotify_client_token.read() {
+            if let Some((tok, exp)) = g.as_ref() {
+                if *exp > now + 30_000 {
+                    return Ok(tok.clone());
+                }
+            }
+        }
+        let access = self
+            .get_cached_spotify_token()
+            .ok_or_else(|| "Harvest Spotify access token first".to_owned())?;
+        let client_id = access
+            .client_id
+            .ok_or_else(|| "Spotify access token payload did not include clientId".to_owned())?;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let body = serde_json::json!({
+            "client_data": {
+                "client_version": "1.2.48.405.gf2c48e6f",
+                "client_id": client_id,
+                "js_sdk_data": {
+                    "device_brand": "unknown",
+                    "device_model": "unknown",
+                    "os": "windows",
+                    "os_version": "11",
+                    "device_id": format!("obsidian-{now}"),
+                    "device_type": "computer"
+                }
+            }
+        });
+
+        let resp: serde_json::Value = client
+            .post("https://clienttoken.spotify.com/v1/clienttoken")
+            .header("Accept", "application/json")
+            .header("User-Agent", SPOTIFY_UA)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Spotify clienttoken request failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Spotify clienttoken HTTP error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Spotify clienttoken JSON error: {e}"))?;
+
+        if resp["response_type"].as_str() != Some("RESPONSE_GRANTED_TOKEN_RESPONSE") {
+            return Err("Spotify clienttoken request was rejected".to_owned());
+        }
+        let token = resp["granted_token"]["token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing granted_token.token".to_owned())?
+            .to_owned();
+        let ttl_secs = resp["granted_token"]["expires_after_seconds"]
+            .as_u64()
+            .unwrap_or(3_600);
+        if let Ok(mut g) = self.spotify_client_token.write() {
+            *g = Some((token.clone(), now + ttl_secs.saturating_mul(1_000)));
+        }
+        Ok(token)
+    }
+
+    pub async fn solve_monochrome_turnstile(
+        &self,
+        app: &AppHandle,
+        interactive: bool,
+    ) -> Result<String, String> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.monochrome_pending.lock().await;
+            *pending = Some(tx);
+        }
+
+        if let Some(existing) = app.get_webview_window(MONOCHROME_WINDOW) {
+            let _ = existing.close();
+        }
+
+        let init_script = format!(
+            r#"(function () {{
+  if (window.__obsidianTurnstileHook) return;
+  window.__obsidianTurnstileHook = true;
+  var sent = false;
+  var report = function (tok) {{
+    if (sent || !tok || String(tok).length < 10) return;
+    sent = true;
+    location.href = "https://{CALLBACK_HOST}/turnstile?token=" + encodeURIComponent(String(tok));
+  }};
+  setInterval(function () {{
+    try {{
+      var el = document.querySelector("input[name=\"cf-turnstile-response\"]");
+      if (el && el.value) report(el.value);
+    }} catch (e) {{}}
+  }}, 600);
+}})();"#
+        );
+
+        let state_cb = self.clone();
+        let target_url: url::Url = "https://monochrome.st/"
+            .parse()
+            .map_err(|e| format!("Invalid Monochrome URL: {e}"))?;
+
+        let _win = WebviewWindowBuilder::new(app, MONOCHROME_WINDOW, WebviewUrl::External(target_url))
+            .title("Monochrome Verification")
+            .inner_size(480.0, 560.0)
+            .visible(interactive)
+            .skip_taskbar(!interactive)
+            .initialization_script(&init_script)
+            .on_navigation(move |nav_url| {
+                if nav_url.host_str() == Some(CALLBACK_HOST) && nav_url.path() == "/turnstile" {
+                    if let Some((_, tok)) = nav_url.query_pairs().find(|(k, _)| k == "token") {
+                        let token_str = tok.into_owned();
+                        let st = state_cb.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(tx) = st.monochrome_pending.lock().await.take() {
+                                let _ = tx.send(Ok(token_str));
+                            }
+                        });
+                    }
+                    return false;
+                }
+                true
+            })
+            .build()
+            .map_err(|e| format!("Failed to open Monochrome Turnstile WebView2 window: {e}"))?;
+
+        let result = tokio::time::timeout(Duration::from_secs(TURNSTILE_TIMEOUT_SECS), rx).await;
+        if let Some(w) = app.get_webview_window(MONOCHROME_WINDOW) {
+            let _ = w.close();
+        }
+        match result {
+            Ok(Ok(Ok(tok))) => Ok(tok),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("Turnstile bridge channel closed".to_owned()),
+            Err(_) => {
+                let _ = self.monochrome_pending.lock().await.take();
+                Err("Monochrome Turnstile verification timed out".to_owned())
+            }
+        }
+    }
+
+    pub async fn mint_po_token(
+        &self,
+        app: &AppHandle,
+        visitor_data: &str,
+    ) -> Result<String, String> {
+        let visitor = visitor_data.trim();
+        let now = now_ms();
+        if !visitor.is_empty() {
+            if let Ok(cache) = self.po_token_cache.read() {
+                if let Some(hit) = cache.get(visitor) {
+                    if now.saturating_sub(hit.minted_at_ms) < POTOKEN_TTL_MS {
+                        return Ok(hit.token.clone());
+                    }
+                }
+            }
+        }
+        if let Some(manual) = self.manual_po_token.read().ok().and_then(|g| g.clone()) {
+            return Ok(manual);
+        }
+
+        // Probe YouTube BotGuard JNN Create endpoint (mirrors ObsidianPoTokenBridge.kt).
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let jnn_resp = client
+            .post(JNN_CREATE_URL)
+            .header("x-goog-api-key", JNN_API_KEY)
+            .header("Content-Type", "application/json+protobuf")
+            .body(format!(r#"["{JNN_REQUEST_KEY}"]"#))
+            .send()
+            .await
+            .map_err(|e| format!("BotGuard JNN Create request failed: {e}"))?;
+
+        let status = jnn_resp.status();
+        if !status.is_success() {
+            return Err(format!("BotGuard JNN Create returned HTTP {status}"));
+        }
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.po_token_pending.lock().await;
+            *pending = Some(tx);
+        }
+
+        if let Some(existing) = app.get_webview_window(POTOKEN_WINDOW) {
+            let _ = existing.close();
+        }
+
+        let init_script = format!(
+            r#"(function () {{
+  if (window.__obsidianPoHook) return;
+  window.__obsidianPoHook = true;
+  var report = function (pot) {{
+    if (pot && String(pot).length > 20) {{
+      location.href = "https://{CALLBACK_HOST}/potoken?token=" + encodeURIComponent(String(pot));
+    }}
+  }};
+  var origFetch = window.fetch;
+  if (origFetch) {{
+    window.fetch = function (input) {{
+      var u = String((input && input.url) ? input.url : input || "");
+      try {{
+        var m = u.match(/[?&]pot=([^&]+)/);
+        if (m && m[1]) report(decodeURIComponent(m[1]));
+      }} catch (e) {{}}
+      return origFetch.apply(this, arguments);
+    }};
+  }}
+}})();"#
+        );
+
+        let state_cb = self.clone();
+        let visitor_owned = visitor.to_owned();
+        let target_url: url::Url = "https://www.youtube.com/"
+            .parse()
+            .map_err(|e| format!("Invalid YouTube URL: {e}"))?;
+
+        let _win = WebviewWindowBuilder::new(app, POTOKEN_WINDOW, WebviewUrl::External(target_url))
+            .title("BotGuard PoToken Bridge")
+            .inner_size(640.0, 480.0)
+            .visible(false)
+            .skip_taskbar(true)
+            .initialization_script(&init_script)
+            .on_navigation(move |nav_url| {
+                if nav_url.host_str() == Some(CALLBACK_HOST) && nav_url.path() == "/potoken" {
+                    if let Some((_, tok)) = nav_url.query_pairs().find(|(k, _)| k == "token") {
+                        let token_str = tok.into_owned();
+                        let st = state_cb.clone();
+                        let key = if visitor_owned.is_empty() {
+                            "default".to_owned()
+                        } else {
+                            visitor_owned.clone()
+                        };
+                        tauri::async_runtime::spawn(async move {
+                            if let Ok(mut cache) = st.po_token_cache.write() {
+                                if cache.len() >= POTOKEN_MAX_CACHE {
+                                    cache.clear();
+                                }
+                                cache.insert(
+                                    key.clone(),
+                                    PoTokenEntry {
+                                        token: token_str.clone(),
+                                        visitor_data: key,
+                                        minted_at_ms: now_ms(),
+                                    },
+                                );
+                            }
+                            if let Some(tx) = st.po_token_pending.lock().await.take() {
+                                let _ = tx.send(Ok(token_str));
+                            }
+                        });
+                    }
+                    return false;
+                }
+                true
+            })
+            .build()
+            .map_err(|e| format!("Failed to create PoToken WebView2 auth bridge: {e}"))?;
+
+        let result = tokio::time::timeout(Duration::from_secs(HARVEST_TIMEOUT_SECS), rx).await;
+        if let Some(w) = app.get_webview_window(POTOKEN_WINDOW) {
+            let _ = w.close();
+        }
+        match result {
+            Ok(Ok(Ok(tok))) => Ok(tok),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("PoToken bridge channel closed".to_owned()),
+            Err(_) => {
+                let _ = self.po_token_pending.lock().await.take();
+                Err("PoToken mint timed out (you can also set a manual PoToken)".to_owned())
+            }
+        }
+    }
+}
+
+fn parse_spotify_payload(payload: &str) -> Result<CachedSpotifyToken, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| format!("Invalid Spotify payload JSON: {e}"))?;
+    if root["isAnonymous"].as_bool().unwrap_or(false) {
+        return Err("Spotify returned an anonymous token".to_owned());
+    }
+    let access_token = root["accessToken"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Missing accessToken".to_owned())?
+        .to_owned();
+    let now = now_ms();
+    let expires_at_ms = root["accessTokenExpirationTimestampMs"]
+        .as_u64()
+        .filter(|&ts| ts > now)
+        .unwrap_or(now + SPOTIFY_DEFAULT_TTL_MS);
+    let client_id = root["clientId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(CachedSpotifyToken {
+        access_token,
+        expires_at_ms,
+        client_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_spotify_token_and_rejects_anonymous() {
+        let ok = parse_spotify_payload(
+            r#"{"accessToken":"tok123","isAnonymous":false,"clientId":"cid99"}"#,
+        )
+        .expect("valid payload");
+        assert_eq!(ok.access_token, "tok123");
+        assert_eq!(ok.client_id.as_deref(), Some("cid99"));
+        assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
+    }
+}

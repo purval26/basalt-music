@@ -1,3 +1,4 @@
+mod auth_bridge;
 use obsidian_audio::{
     analyze_file, compute_iso226_contour_db, detect_spatial_capabilities,
     download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
@@ -2230,6 +2231,131 @@ fn is_opus_supported() -> bool {
     is_opus_decoder_available()
 }
 
+#[tauri::command]
+fn get_auth_bridge_status(
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> auth_bridge::AuthBridgeStatus {
+    let mono_ready = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    auth.status(mono_ready)
+}
+
+#[tauri::command]
+fn set_spotify_sp_dc(
+    sp_dc: Option<String>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> auth_bridge::AuthBridgeStatus {
+    auth.set_spotify_sp_dc(sp_dc);
+    let mono_ready = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    auth.status(mono_ready)
+}
+
+#[tauri::command]
+async fn harvest_spotify_token(
+    app: AppHandle,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    let _ = auth.harvest_spotify_token(&app).await?;
+    let _ = auth.mint_spotify_client_token().await;
+    let mono_ready = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    Ok(auth.status(mono_ready))
+}
+
+#[tauri::command]
+async fn solve_monochrome_turnstile(
+    app: AppHandle,
+    interactive: Option<bool>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    let turnstile_token = auth
+        .solve_monochrome_turnstile(&app, interactive.unwrap_or(true))
+        .await?;
+    let mono = MonochromeProvider::new(None);
+    let (session, expires) = mono
+        .refresh_session(&turnstile_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut config = providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")?
+        .clone();
+    config.monochrome_session = Some(session);
+    *providers
+        .resolver
+        .write()
+        .map_err(|_| "provider state unavailable")? = make_resolver(
+        &config,
+        Arc::clone(&providers.breaker),
+        Arc::clone(&providers.cooldowns),
+    );
+    *providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")? = config;
+    auth.set_monochrome_expires(expires);
+    Ok(auth.status(true))
+}
+
+#[tauri::command]
+fn set_manual_po_token(
+    token: Option<String>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> auth_bridge::AuthBridgeStatus {
+    auth.set_manual_po_token(token);
+    let mono_ready = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    auth.status(mono_ready)
+}
+
+#[tauri::command]
+async fn mint_youtube_po_token(
+    app: AppHandle,
+    visitor_data: Option<String>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+) -> Result<usize, String> {
+    let _ = auth
+        .mint_po_token(&app, visitor_data.as_deref().unwrap_or(""))
+        .await?;
+    Ok(auth.status(false).po_token_cached_count)
+}
+
+#[tauri::command]
+fn clear_auth_bridges(
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> auth_bridge::AuthBridgeStatus {
+    auth.clear_all();
+    if let Ok(mut cfg) = providers.config.write() {
+        cfg.monochrome_session = None;
+    }
+    auth.status(false)
+}
+
+
 
 #[tauri::command]
 async fn fetch_lyrics(
@@ -2276,6 +2402,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .manage(ExitGuard(AtomicBool::new(false)))
+        .manage(auth_bridge::AuthBridgeState::default())
         .invoke_handler(tauri::generate_handler![
             release_main_window,
             log_dev_event,
@@ -2304,6 +2431,13 @@ pub fn run() {
             set_audio_output_mode,
             get_spatial_sound_capabilities,
             is_opus_supported,
+            get_auth_bridge_status,
+            set_spotify_sp_dc,
+            harvest_spotify_token,
+            solve_monochrome_turnstile,
+            set_manual_po_token,
+            mint_youtube_po_token,
+            clear_auth_bridges,
             fetch_lyrics,
             fetch_lyrics_from_source,
             search_tracks,
