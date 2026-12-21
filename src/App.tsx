@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 
 type TrackInfo = {
   sample_rate: number;
@@ -49,7 +50,7 @@ type SavedQueue = {
   repeatMode?: number;
 };
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
-type LibraryTab = "playlists" | "history" | "downloads";
+type LibraryTab = "playlists" | "history" | "downloads" | "lyrics";
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
 
@@ -109,6 +110,7 @@ export default function App() {
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [restoredQueue, setRestoredQueue] = useState<SavedQueue | null>(null);
+  const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
 
   const refreshLibrary = async (targetPlaylistId?: number | null) => {
     try {
@@ -229,6 +231,13 @@ export default function App() {
         thumbnailUrl: candidate.thumbnail_url ?? null,
       }).catch(() => {});
       const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("resolve_and_play", { candidate });
+      setCurrentTrack({
+        videoId: candidate.video_id || candidate.provider_id || candidate.id,
+        title: candidate.title,
+        artist: candidate.artist,
+        album: candidate.album,
+        durationMs: candidate.duration_ms,
+      });
       setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
       logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
       void refreshLibrary();
@@ -530,16 +539,31 @@ export default function App() {
 
         <section className="library-panel">
           <div className="library-tabs">
-            {(["playlists", "history", "downloads"] as const).map((tab) => (
+            {(["playlists", "history", "downloads", "lyrics"] as const).map((tab) => (
               <button
                 key={tab}
                 className={`tab-button${libraryTab === tab ? " active" : ""}`}
-                onClick={() => { setLibraryTab(tab); void refreshLibrary(); }}
+                onClick={() => { setLibraryTab(tab); if (tab !== "lyrics") void refreshLibrary(); }}
               >
-                {tab === "playlists" ? "Playlists" : tab === "history" ? "History" : `Downloads (${downloads.length})`}
+                {tab === "playlists"
+                  ? "Playlists"
+                  : tab === "history"
+                    ? "History"
+                    : tab === "downloads"
+                      ? `Downloads (${downloads.length})`
+                      : "Lyrics"}
               </button>
             ))}
           </div>
+          {libraryTab === "lyrics" && (
+            <LyricsPanel
+              track={currentTrack}
+              positionMs={snapshot.position_ms}
+              durationMs={snapshot.duration_ms}
+              isPlaying={snapshot.state === "playing"}
+              onSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
+            />
+          )}
           {restoredQueue && restoredQueue.entries.length > 0 && (
             <p className="queued-track">Restored queue: {restoredQueue.entries[0].title} ({restoredQueue.entries.length} queued · {formatTime(restoredQueue.positionMs)})</p>
           )}
