@@ -6,7 +6,7 @@
 
 | Document | Role and audit notes |
 | --- | --- |
-| [`HANDOFF.md`](HANDOFF.md) | Updated handoff through M10a, including queue and radio integration, remaining playback resume work, and search/automix follow-ups. |
+| [`HANDOFF.md`](HANDOFF.md) | Updated handoff through M10c, including queue/radio integration, search coverage, and remaining playback resume work. |
 | [`../ARCHITECTURE_REPORT.md`](../ARCHITECTURE_REPORT.md) | Android behavior specification: provider waterfall, DSP, crossfade, DB, lyrics, UI, and Android-to-Windows constraints. Used as the parity target, not as proof of desktop implementation. |
 | [`../PORTING_LEDGER.md`](../PORTING_LEDGER.md) | 328-file Android source ledger. Its Android coverage counts are useful inventory, but its desktop bug list is partly stale: code inspection shows several listed issues fixed and some still open. |
 | `../reference-android/README.md` | Confirms Android app scope, GPL-3.0, and Android-specific build assumptions. |
@@ -27,7 +27,7 @@
 | M7 queue/radio | **BUILD VERIFIED, runtime verification pending** | Queue and recommendation logic portable; playback integration depends on providers/audio | Runtime `QueueManager` and queue IPC are wired to App.tsx. Tauri starts radio, ranks provider search results with `RecommendationProfile`, and refills when fewer than two upcoming entries remain. Dedicated recommendation APIs and startup resume remain open. |
 | M8 automix | **PARTIAL** | Policy/planning portable; audio timing needs runtime verification | Analysis models, transition policy and planner exist. AnalysisStore and automatic transition scheduling are not wired. |
 | M9 lyrics | **IMPLEMENTED, provider behavior service-dependent** | Parsers/UI portable; remote providers unstable | Unified parsers/models, provider repository and IPC, plus React lyrics view, clock and seeking are present. |
-| M10 search | **PARTIAL** | Ranking portable; provider metadata depends on endpoints | M10a ranking, deduplication and YouTube metadata extraction are implemented. Typeahead, full catalog filters and pagination remain open. |
+| M10 search | **IMPLEMENTED, entity browsing partial** | Search logic portable; YouTube Music endpoints remain service-dependent | M10a ranking/dedup and YouTube metadata; M10b stale guards, 12-entry LRU, suggestions, spell correction/top match and history removal; M10c six filters and continuation pagination. Album/artist/playlist items render but do not open yet. |
 
 ## Desktop source tree, file by file / slice by slice
 
@@ -88,21 +88,21 @@
 - **Portable with OS backend differences:** Tauri shell/window/tray, CPAL audio output, filesystem locations, installer/icon packaging. Test each OS and audio backend rather than inferring portability from compilation.
 - **Windows-only today:** Windows System Media Transport Controls (`smtc-tokio`) and its global media key/session integration. It is behind `cfg(windows)`; other OS media-session support is absent.
 - **Not portable as product behavior:** provider endpoints and anti-bot checks rely on external services, account/session state and network access. They may fail even when the desktop binary is portable.
-- **Not implemented:** Opus decode; full Android PoToken/session WebView bridge; Spotify metadata/Canvas; persisted current-track resume; automix analysis cache/automatic scheduling; search typeahead/filters/pagination; full glass UI/shaders; cross-platform media controls.
+- **Not implemented:** Opus decode; full Android PoToken/session WebView bridge; Spotify metadata/Canvas; persisted current-track resume; automix analysis cache/automatic scheduling; album/artist/playlist browse actions and richer typeahead entity previews; full glass UI/shaders; cross-platform media controls.
 
 ## Current integration work
 
-The current queue/radio integration modifies `crates/obsidian-db/src/queue_manager.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, and `src/styles.css`. Queue commands are exposed in the UI and the UI subscribes to `queue-updated`. Tauri radio startup and continuation use `RecommendationProfile` over provider search results. `cargo test -p obsidian-db` (29 passed), `cargo check -p obsidian-desktop`, and `npm run build` passed. Interactive runtime checks remain:
+Search integration modifies `crates/obsidian-providers/src/lib.rs`, `crates/obsidian-providers/src/providers/youtube.rs`, `crates/obsidian-db/src/repo.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, and `src/styles.css`. The UI now has cache/stale guards, suggestions, filters, top match, history removal and page loading. The API uses continuation tokens and Android filter params; `cargo test -p obsidian-providers` (27 passed), `cargo test -p obsidian-db` (30 passed), `cargo check -p obsidian-desktop`, and `npm run build` passed. Interactive runtime checks remain:
 
 - Queue integration changes are in `crates/obsidian-db/src/queue_manager.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, and `src/styles.css`.
 - The queue UI supports collection playback, navigation, repeat/shuffle, jump, reorder, remove, add and play-next. Tauri radio startup/refill uses `RecommendationProfile` and provider search results.
 
 ## Exact next steps
 
-1. Exercise navigation, repeat/shuffle, manual insertion, radio refill, and provider failure behavior in the running app. `cargo fmt --check` currently reports formatting differences across workspace files.
+1. Exercise search suggestions, cache hits, stale response ordering, all category filters, pagination deduplication and provider failure behavior in the running app. `cargo fmt --check` currently reports formatting differences across workspace files.
 2. **Resume playback from checkpoint at startup:** resolve/open the saved current entry and apply its saved position after audio readiness.
 3. **Finish playback defect verification:** test the two user-provided remote MP3 streams through queue, preload and every fade mode; record ring underruns and compare against local-file fades. The reported “all crackles” issue stays open until listening confirms it is fixed.
 4. **Close concrete parity bugs:** wire loudness normalization data; decide and fixture-test Android EQ shelf/default formulas; confirm spatial multichannel behavior; reconcile `ECHO_RIDE` and filter curves with Android; make session challenge acquisition a real, secure WebView flow if Monochrome auth remains in scope.
 5. **Harden persistence/network release behavior:** add numbered schema migrations and migration fixtures; validate remote download content before persistence; audit provider redirect/auth handling and token storage; define CSP and package/install behavior.
-6. Add search typeahead, catalog filters and pagination; continue analysis-backed automix and remaining UI work as separate slices.
+6. Continue analysis-backed automix and add browse actions for album/artist/playlist search results if needed.
 

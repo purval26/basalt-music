@@ -130,6 +130,18 @@ mod tests {
     }
 
     #[test]
+    fn removes_one_search_history_item() {
+        let db = Database::open_in_memory().expect("open db");
+        db.add_search_history("one", "First", "Artist", "").unwrap();
+        db.add_search_history("two", "Second", "Artist", "").unwrap();
+        assert!(db.remove_search_history("one").unwrap());
+        assert!(!db.remove_search_history("one").unwrap());
+        let remaining = db.get_search_history(10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].video_id, "two");
+    }
+
+    #[test]
     fn atomic_queue_checkpoint_round_trips() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("playback-queue-v1.json");

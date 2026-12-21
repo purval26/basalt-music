@@ -21,7 +21,9 @@ type PlaybackSnapshot = {
   volume: number;
   error: string | null;
 };
-type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null; thumbnail_url?: string | null };
+type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null; thumbnail_url?: string | null; item_type?: string | null; views?: number; album_id?: string | null; artist_id?: string | null };
+type SearchFilter = "ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS";
+type SearchPage = { results: Candidate[]; continuationToken: string | null; spellCorrection: string | null };
 type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
 type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
 type HistoryEntry = { video_id: string; title: string; uploader: string; play_count: number; last_source: string; timestamp_ms: number };
@@ -83,6 +85,10 @@ function formatTime(milliseconds: number) {
 
 export default function App() {
   const scrollLogTimer = useRef<number | null>(null);
+  const searchRequestId = useRef(0);
+  const suggestionRequestId = useRef(0);
+  const lastSubmittedQuery = useRef("");
+  const searchCache = useRef(new Map<string, SearchPage & { results: Candidate[] }>());
   const [path, setPath] = useState("");
   const [nextPath, setNextPath] = useState("");
   const [crossfadeStyle, setCrossfadeStyle] = useState("equal_power");
@@ -100,6 +106,11 @@ export default function App() {
   const [commandError, setCommandError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Candidate[]>([]);
+  const [searchFilter, setSearchFilter] = useState<SearchFilter>("ALL");
+  const [continuationToken, setContinuationToken] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [spellCorrection, setSpellCorrection] = useState<string | null>(null);
   const [providerBadge, setProviderBadge] = useState("");
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
@@ -196,6 +207,33 @@ export default function App() {
   }, [providerToggles]);
 
   useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed !== lastSubmittedQuery.current) {
+      searchRequestId.current += 1;
+      setResults([]);
+      setContinuationToken(null);
+      setSpellCorrection(null);
+    }
+    const requestId = ++suggestionRequestId.current;
+    if (trimmed.length < 2 || trimmed === lastSubmittedQuery.current) {
+      setSearchSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void invoke<string[]>("get_search_suggestions", { query: trimmed })
+        .then((suggestions) => {
+          if (suggestionRequestId.current === requestId && query.trim() === trimmed) {
+            setSearchSuggestions([trimmed, ...suggestions.filter((item) => item.toLowerCase() !== trimmed.toLowerCase())].slice(0, 6));
+          }
+        })
+        .catch(() => {
+          if (suggestionRequestId.current === requestId) setSearchSuggestions([]);
+        });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
     let active = true;
     const refresh = async () => {
       try {
@@ -235,14 +273,85 @@ export default function App() {
     }
   };
   const logUi = (event: string) => { void invoke("log_dev_event", { event }); };
-  const search = async () => {
+  const search = async (searchQuery = query, filter = searchFilter) => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    const requestId = ++searchRequestId.current;
+    lastSubmittedQuery.current = trimmed;
     setCommandError(null);
-    logUi(`search-submit:query-chars=${query.trim().length}`);
+    setQuery(trimmed);
+    setSearchFilter(filter);
+    setSearchSuggestions([]);
+    setLoadingMore(false);
+    setContinuationToken(null);
+    setSpellCorrection(null);
+    logUi(`search-submit:query-chars=${trimmed.length}:filter=${filter}`);
+    const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}:${providerToggles.enable_monochrome}:${providerToggles.enable_jiosaavn}:${providerToggles.enable_youtube}:${providerToggles.addon_url ?? ""}`;
+    const cached = searchCache.current.get(cacheKey);
+    if (cached) {
+      searchCache.current.delete(cacheKey);
+      searchCache.current.set(cacheKey, cached);
+      if (searchRequestId.current === requestId) {
+        setResults(cached.results);
+        setContinuationToken(cached.continuationToken);
+        setSpellCorrection(cached.spellCorrection);
+      }
+      return;
+    }
     try {
-      const found = await invoke<Candidate[]>("search_tracks", { query });
-      setResults(found);
-      logUi(`search-results:count=${found.length}`);
-    } catch (error) { logUi("search-failed"); setCommandError(String(error)); }
+      const page = await invoke<SearchPage>("search_tracks", {
+        query: trimmed,
+        filter: filter === "ALL" ? null : filter.toLowerCase(),
+        continuationToken: null,
+      });
+      if (searchRequestId.current !== requestId) return;
+      setResults(page.results);
+      setContinuationToken(page.continuationToken);
+      setSpellCorrection(page.spellCorrection);
+      searchCache.current.set(cacheKey, page);
+      while (searchCache.current.size > 12) {
+        const oldest = searchCache.current.keys().next().value;
+        if (oldest === undefined) break;
+        searchCache.current.delete(oldest);
+      }
+      logUi(`search-results:count=${page.results.length}`);
+    } catch (error) {
+      if (searchRequestId.current === requestId) {
+        logUi("search-failed");
+        setCommandError(String(error));
+      }
+    }
+  };
+
+  const loadMoreSearchResults = async () => {
+    if (!continuationToken || loadingMore) return;
+    const requestId = searchRequestId.current;
+    const token = continuationToken;
+    const trimmed = lastSubmittedQuery.current;
+    const filter = searchFilter;
+    setLoadingMore(true);
+    try {
+      const page = await invoke<SearchPage>("search_tracks", {
+        query: trimmed,
+        filter: filter === "ALL" ? null : filter.toLowerCase(),
+        continuationToken: token,
+      });
+      if (searchRequestId.current !== requestId || lastSubmittedQuery.current !== trimmed) return;
+      setResults((current) => {
+        const known = new Set(current.map((item) => `${item.source_kind}:${item.provider_id}`));
+        const appended = page.results.filter((item) => !known.has(`${item.source_kind}:${item.provider_id}`));
+        const merged = [...current, ...appended];
+        const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}:${providerToggles.enable_monochrome}:${providerToggles.enable_jiosaavn}:${providerToggles.enable_youtube}:${providerToggles.addon_url ?? ""}`;
+        const cached = searchCache.current.get(cacheKey);
+        if (cached) searchCache.current.set(cacheKey, { ...cached, results: merged, continuationToken: page.continuationToken });
+        return merged;
+      });
+      setContinuationToken(page.continuationToken);
+    } catch (error) {
+      if (searchRequestId.current === requestId) setCommandError(String(error));
+    } finally {
+      if (searchRequestId.current === requestId) setLoadingMore(false);
+    }
   };
   const playCandidate = async (candidate: Candidate) => {
     logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
@@ -282,6 +391,15 @@ export default function App() {
     setCommandError(null);
     try {
       setQueueSnapshot(await invoke<SavedQueue>("start_radio", { candidate }));
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const removeSearchHistoryItem = async (videoId: string) => {
+    try {
+      await invoke("remove_search_history", { videoId });
+      setSearchHistory((current) => current.filter((item) => item.video_id !== videoId));
     } catch (error) {
       setCommandError(String(error));
     }
@@ -583,24 +701,30 @@ export default function App() {
         <section className="provider-search">
           <label htmlFor="provider-query">Search catalogs</label>
           <div className="path-row"><input id="provider-query" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void search(); }} placeholder="Track, artist, or album" /><button className="primary-button" onClick={() => void search()} disabled={!query.trim()}>Search</button></div>
+          {searchSuggestions.length > 0 && <div className="search-suggestions" aria-label="Search suggestions">{searchSuggestions.map((suggestion) => <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>{suggestion}</button>)}</div>}
           <div className="provider-toggles">
             {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => <label className="toggle-control" key={key}><input type="checkbox" checked={providerToggles[key]} onChange={e => { const enabled = e.target.checked; void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` }); setProviderToggles(v => ({ ...v, [key]: enabled })); }} />{key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}<small>{providerToggles[key] ? "ON" : "OFF"}</small></label>)}
           </div>
           <div className="path-row"><input aria-label="Self-hosted addon URL" value={providerToggles.addon_url ?? ""} onChange={e => setProviderToggles(v => ({ ...v, addon_url: e.target.value || null }))} placeholder="Optional self-hosted addon URL" /><button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>Apply providers</button></div>
+          <div className="search-filter-row" role="group" aria-label="Search category">
+            {(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((filter) => <button key={filter} className={`search-filter${searchFilter === filter ? " active" : ""}`} onClick={() => { setSearchFilter(filter); if (query.trim()) void search(query, filter); }}>{filter[0] + filter.slice(1).toLowerCase()}</button>)}
+          </div>
+          {spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && <button className="spell-correction" onClick={() => void search(spellCorrection)}>Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”</button>}
           {searchHistory.length > 0 && (
             <div className="playlist-pills search-history-pills">
               {searchHistory.slice(0, 6).map((sh) => (
-                <button
-                  key={sh.video_id}
-                  className="secondary-button"
-                  onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}
-                >
-                  {sh.title}
-                </button>
+                <span className="search-history-pill" key={sh.video_id}>
+                  <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>{sh.title}</button>
+                  <button className="remove-history-button" title={`Remove ${sh.title} from search history`} onClick={() => void removeSearchHistoryItem(sh.video_id)}>×</button>
+                </span>
               ))}
             </div>
           )}
-          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
+          {results.length > 0 && <>
+            <div className="top-match-card"><small>TOP MATCH</small><button onClick={() => void playCandidate(results[0])} disabled={results[0].item_type === "album" || results[0].item_type === "artist" || results[0].item_type === "playlist"}><strong>{results[0].title}</strong><span>{results[0].artist} · {results[0].source_kind.replace("_", " ")}</span></button></div>
+            <div className="search-results">{results.slice(1).map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" disabled={candidate.item_type === "album" || candidate.item_type === "artist" || candidate.item_type === "playlist"} onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small></span><span>{candidate.item_type === "album" || candidate.item_type === "artist" || candidate.item_type === "playlist" ? candidate.item_type.toUpperCase() : "PLAY →"}</span></button>{candidate.item_type !== "album" && candidate.item_type !== "artist" && candidate.item_type !== "playlist" && <><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></>}</div>)}</div>
+            {continuationToken && <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>{loadingMore ? "Loading more…" : "Load more results"}</button>}
+          </>}
         </section>
 
         <section className="library-panel">

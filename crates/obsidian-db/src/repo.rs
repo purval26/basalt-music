@@ -225,6 +225,15 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn remove_search_history(&self, video_id: &str) -> DbResult<bool> {
+        let conn = self.lock()?;
+        let removed = conn.execute(
+            "DELETE FROM search_history WHERE videoId = ?1",
+            [video_id],
+        )?;
+        Ok(removed > 0)
+    }
+
     // --- Playlists & Liked Songs ---
 
     pub fn create_playlist(&self, name: &str) -> DbResult<Playlist> {

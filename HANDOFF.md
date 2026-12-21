@@ -16,13 +16,15 @@
 - **M8a:** Automix analysis models, transition policy and planner are present. `ECHO_RIDE` remains disabled. Analysis persistence and automatic transition scheduling are not implemented.
 - **M9a–M9c:** Unified lyrics models/parsers, provider repository and Tauri IPC, plus React lyrics UI with `AnchorClock`, line lookup, word progress, seek and source selection.
 - **M10a:** Query-intent ranking, cross-provider deduplication and richer YouTube search metadata.
+- **M10b:** Added stale-response guards, a 12-query LRU result cache, debounced search suggestions, spell correction/top match presentation, and individual search-history removal.
+- **M10c:** Added All/Songs/Videos/Albums/Artists/Playlists filters and continuation-token pagination through YouTube Music. Album/artist/playlist result rows are identified and shown; opening those catalog entities is still future work. Other providers contribute to All and Songs results.
 
 ## Remaining work
 
 - Queue checkpoints restore the queue state, but startup does not automatically resolve and resume the current track at its saved position.
 - Radio currently uses provider search as its candidate pool. There is no dedicated recommendation endpoint or persisted affinity history.
 - Automix analysis caching, beat/key analysis and automatic transition scheduling remain open.
-- Search typeahead, catalog filters and pagination remain open.
+- Opening album/artist/playlist browse results and adding richer suggestion entity previews remain open.
 - Opus decode, Spotify metadata/Canvas, Home shelves, the full glass UI, release CSP hardening and cross-platform media controls remain open.
 - External provider endpoints and anti-bot/session behavior can change independently of the desktop code.
 
@@ -39,5 +41,5 @@
 
 1. Build and exercise the queue/radio UI and verify radio refill, manual insertion, repeat and shuffle in the running app.
 2. Implement startup playback resume using the saved queue and progress checkpoint.
-3. Continue M8b (analysis cache and automatic transition scheduling) and M10b/M10c (typeahead, filters and pagination).
+3. Continue M8b (analysis cache and automatic transition scheduling), then add browse actions for search entities if needed.
 4. Keep provider portability, audio-device behavior and release hardening as separate verification tracks.

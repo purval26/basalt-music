@@ -95,6 +95,14 @@ pub struct TrackCandidate {
     pub artist_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    pub results: Vec<TrackCandidate>,
+    pub continuation_token: Option<String>,
+    pub spell_correction: Option<String>,
+}
+
 impl Default for TrackCandidate {
     fn default() -> Self {
         Self {
@@ -195,6 +203,23 @@ impl From<reqwest::Error> for ProviderError {
 pub trait MusicProvider: Send + Sync {
     fn kind(&self) -> SourceKind;
     async fn search(&self, query: &str) -> Result<Vec<TrackCandidate>, ProviderError>;
+    async fn search_page(
+        &self,
+        query: &str,
+        _filter_params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> Result<SearchPage, ProviderError> {
+        if continuation.is_some() {
+            return Ok(SearchPage::default());
+        }
+        Ok(SearchPage {
+            results: self.search(query).await?,
+            ..SearchPage::default()
+        })
+    }
+    async fn suggestions(&self, _query: &str) -> Result<Vec<String>, ProviderError> {
+        Ok(Vec::new())
+    }
     async fn resolve(
         &self,
         candidate: &TrackCandidate,
@@ -466,9 +491,37 @@ impl SourceResolver {
         }
     }
     pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
+        self.search_page(query, None, None).await.results
+    }
+
+    pub async fn search_page(
+        &self,
+        query: &str,
+        filter_params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> SearchPage {
         let trimmed = query.trim();
         if trimmed.is_empty() {
-            return Vec::new();
+            return SearchPage::default();
+        }
+        if continuation.is_some() {
+            let Some(provider) = self.providers.iter().find(|provider| provider.kind() == SourceKind::YouTube) else {
+                return SearchPage::default();
+            };
+            return match provider.search_page(trimmed, filter_params, continuation).await {
+                Ok(mut page) => {
+                    page.results = crate::ranking::rank_results(
+                        page.results,
+                        trimmed,
+                        &std::collections::HashSet::new(),
+                    );
+                    page
+                }
+                Err(error) => {
+                    crate::dev_log!("search continuation failed: source=YouTube error={error}");
+                    SearchPage::default()
+                }
+            };
         }
         crate::dev_log!(
             "search started: providers={} query_chars={}",
@@ -477,22 +530,39 @@ impl SourceResolver {
         );
         let jobs = self.providers.iter().map(|p| {
             crate::dev_log!("search request: source={:?}", p.kind());
-            p.search(trimmed)
+            async move {
+                if p.kind() == SourceKind::YouTube {
+                    p.search_page(trimmed, filter_params, None).await
+                } else if filter_params.is_none() || filter_params == Some("SONGS") {
+                    Ok(SearchPage {
+                        results: p.search(trimmed).await?,
+                        ..SearchPage::default()
+                    })
+                } else {
+                    Ok(SearchPage::default())
+                }
+            }
         });
         let mut result = Vec::new();
+        let mut continuation_token = None;
+        let mut spell_correction = None;
         for (provider, job) in self
             .providers
             .iter()
             .zip(futures_util::future::join_all(jobs).await)
         {
             match job {
-                Ok(items) => {
+                Ok(page) => {
                     crate::dev_log!(
                         "search completed: source={:?} results={}",
                         provider.kind(),
-                        items.len()
+                        page.results.len()
                     );
-                    result.extend(items);
+                    result.extend(page.results);
+                    if provider.kind() == SourceKind::YouTube {
+                        continuation_token = page.continuation_token;
+                        spell_correction = page.spell_correction;
+                    }
                 }
                 Err(error) => {
                     crate::dev_log!("search failed: source={:?} error={error}", provider.kind())
@@ -501,7 +571,31 @@ impl SourceResolver {
         }
         let ranked = crate::ranking::rank_results(result, trimmed, &std::collections::HashSet::new());
         crate::dev_log!("search finished: total_results={}", ranked.len());
-        ranked
+        SearchPage {
+            results: ranked,
+            continuation_token,
+            spell_correction,
+        }
+    }
+
+    pub async fn search_suggestions(&self, query: &str) -> Vec<String> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let jobs = self.providers.iter().map(|provider| provider.suggestions(query));
+        let mut suggestions = Vec::new();
+        for result in futures_util::future::join_all(jobs).await {
+            if let Ok(items) = result {
+                for item in items {
+                    if !suggestions.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&item)) {
+                        suggestions.push(item);
+                    }
+                }
+            }
+        }
+        suggestions.truncate(8);
+        suggestions
     }
     pub async fn resolve(
         &self,

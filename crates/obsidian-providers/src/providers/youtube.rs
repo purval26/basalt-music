@@ -1,6 +1,6 @@
 use crate::{
     AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderError, ResolvedStream, SourceKind,
-    StreamHealthProber, TrackCandidate,
+    SearchPage, StreamHealthProber, TrackCandidate,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -349,6 +349,19 @@ fn text_of(v: Option<&Value>) -> Option<String> {
     None
 }
 
+fn find_string(value: &Value, key: &str) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(found) = map.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                return Some(found.to_owned());
+            }
+            map.values().find_map(|child| find_string(child, key))
+        }
+        Value::Array(items) => items.iter().find_map(|child| find_string(child, key)),
+        _ => None,
+    }
+}
+
 fn parse_duration_ms(raw: &str) -> u64 {
     let parts: Vec<u64> = raw
         .trim()
@@ -404,6 +417,69 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
     ) {
         match v {
             Value::Object(map) => {
+                for renderer_key in ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"] {
+                    let Some(renderer) = map.get(renderer_key) else { continue };
+                    if find_string(renderer, "videoId").is_some() {
+                        continue;
+                    }
+                    let Some(browse_id) = renderer["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| find_string(renderer, "browseId"))
+                    else {
+                        continue;
+                    };
+                    let page_type = find_string(renderer, "pageType")
+                        .unwrap_or_default()
+                        .to_ascii_uppercase();
+                    let browse_upper = browse_id.to_ascii_uppercase();
+                    let item_type = if page_type.contains("ARTIST") || browse_upper.starts_with("UC") {
+                        Some("artist")
+                    } else if page_type.contains("ALBUM")
+                        || browse_upper.starts_with("MPRE")
+                        || browse_upper.starts_with("OLAK")
+                    {
+                        Some("album")
+                    } else if page_type.contains("PLAYLIST")
+                        || browse_upper.starts_with("VL")
+                        || browse_upper.starts_with("PL")
+                        || browse_upper.starts_with("RDCLAK")
+                    {
+                        Some("playlist")
+                    } else {
+                        None
+                    };
+                    let Some(item_type) = item_type else { continue };
+                    let title = text_of(renderer.get("title")).or_else(|| {
+                        text_of(renderer["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"].get("text"))
+                    });
+                    let Some(title) = title else { continue };
+                    let artist = text_of(
+                        renderer["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]
+                            .get("text"),
+                    )
+                    .unwrap_or_default();
+                    let thumbnail_url = renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+                        .as_array()
+                        .and_then(|items| items.last())
+                        .and_then(|item| item["url"].as_str())
+                        .map(str::to_owned);
+                    if !out.iter().any(|candidate| candidate.provider_id == browse_id) {
+                        out.push(TrackCandidate {
+                            id: browse_id.clone(),
+                            title,
+                            artist,
+                            album: String::new(),
+                            duration_ms: 0,
+                            source_kind: SourceKind::YouTube,
+                            provider_id: browse_id,
+                            video_id: None,
+                            thumbnail_url,
+                            item_type: Some(item_type.into()),
+                            ..Default::default()
+                        });
+                    }
+                }
                 let local_title = map
                     .get("videoTitle")
                     .and_then(Value::as_str)
@@ -498,27 +574,99 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
     walk(value, None, None, 0, 0, &mut candidates);
     candidates
 }
+
+fn continuation_token(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(token) = map
+                .get("nextContinuationData")
+                .and_then(|data| data["continuation"].as_str())
+                .filter(|token| !token.trim().is_empty())
+            {
+                return Some(token.to_owned());
+            }
+            map.values().find_map(continuation_token)
+        }
+        Value::Array(items) => items.iter().find_map(continuation_token),
+        _ => None,
+    }
+}
+
+fn spell_correction(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for key in ["didYouMeanRenderer", "showingResultsForRenderer"] {
+                if let Some(corrected) = map
+                    .get(key)
+                    .and_then(|renderer| text_of(renderer.get("correctedQuery")))
+                {
+                    if !corrected.trim().is_empty() {
+                        return Some(corrected.trim().to_owned());
+                    }
+                }
+            }
+            map.values().find_map(spell_correction)
+        }
+        Value::Array(items) => items.iter().find_map(spell_correction),
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl MusicProvider for YouTubeProvider {
     fn kind(&self) -> SourceKind {
         SourceKind::YouTube
     }
     async fn search(&self, q: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
-        let (name, version, client_id) = CLIENTS[0];
-        let v = self
-            .call(
-                "search",
-                serde_json::json!({"query":q}),
-                name,
-                version,
-                client_id,
-                "",
-            )
+        Ok(self.search_page(q, None, None).await?.results)
+    }
+    async fn search_page(
+        &self,
+        q: &str,
+        filter_params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> Result<SearchPage, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let mut body = if let Some(token) = continuation {
+            serde_json::json!({"continuation": token})
+        } else {
+            serde_json::json!({"query": q})
+        };
+        if continuation.is_none() {
+            if let Some(params) = filter_params {
+                body["params"] = Value::String(params.to_owned());
+            }
+        }
+        let response = self
+            .call("search", body, name, version, client_id, "")
             .await?;
-        let mut out = parse_search_candidates(&v);
-        crate::dev_log!("YouTube search parsed candidates={}", out.len());
-        out.truncate(20);
-        Ok(out)
+        let mut results = parse_search_candidates(&response);
+        results.truncate(25);
+        let next = continuation_token(&response)
+            .filter(|token| continuation != Some(token.as_str()));
+        Ok(SearchPage {
+            results,
+            continuation_token: next,
+            spell_correction: spell_correction(&response),
+        })
+    }
+    async fn suggestions(&self, query: &str) -> Result<Vec<String>, ProviderError> {
+        let value: Value = self
+            .client
+            .get("https://suggestqueries.google.com/complete/search")
+            .query(&[("client", "youtube"), ("ds", "yt"), ("hl", "en"), ("q", query)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(value[1]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect())
     }
     async fn resolve(&self, c: &TrackCandidate) -> Result<Option<ResolvedStream>, ProviderError> {
         if c.source_kind != SourceKind::YouTube {
@@ -695,5 +843,33 @@ mod tests {
         assert_eq!(results[1].duration_ms, 263_000);
         assert_eq!(results[1].views, 890_000_000);
         assert_eq!(results[1].item_type.as_deref(), Some("video"));
+    }
+
+    #[test]
+    fn search_parses_browse_entities_and_continuation_metadata() {
+        let response = serde_json::json!({
+            "contents": [{
+                "musicResponsiveListItemRenderer": {
+                    "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Album Name" }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist Name" }] } } }
+                    ],
+                    "navigationEndpoint": { "browseEndpoint": {
+                        "browseId": "MPREb_album",
+                        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" } }
+                    } },
+                    "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://example.com/album.jpg" }] } } }
+                }
+            }],
+            "continuations": [{ "nextContinuationData": { "continuation": "next-page-token" } }],
+            "didYouMeanRenderer": { "correctedQuery": { "simpleText": "Correct spelling" } }
+        });
+        let results = parse_search_candidates(&response);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].item_type.as_deref(), Some("album"));
+        assert_eq!(results[0].title, "Album Name");
+        assert_eq!(results[0].artist, "Artist Name");
+        assert_eq!(continuation_token(&response).as_deref(), Some("next-page-token"));
+        assert_eq!(spell_correction(&response).as_deref(), Some("Correct spelling"));
     }
 }

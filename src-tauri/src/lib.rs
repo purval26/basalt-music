@@ -11,7 +11,7 @@ use obsidian_providers::providers::{
 };
 use obsidian_providers::{
     shared_http_client, AudioQualityTier, Cooldowns, GlobalBotBreaker, MusicProvider,
-    ProviderConfig, ResolvedStream, SourceKind, SourceResolver, TrackCandidate,
+    ProviderConfig, ResolvedStream, SearchPage, SourceKind, SourceResolver, TrackCandidate,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -739,11 +739,13 @@ fn make_resolver(
 #[tauri::command]
 async fn search_tracks(
     query: String,
+    filter: Option<String>,
+    continuation_token: Option<String>,
     providers: State<'_, ProviderState>,
-) -> Result<Vec<TrackCandidate>, String> {
+) -> Result<SearchPage, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SearchPage::default());
     }
     dev_log!("IPC search_tracks query_chars={}", trimmed.chars().count());
     let resolver = Arc::clone(
@@ -752,9 +754,37 @@ async fn search_tracks(
             .read()
             .map_err(|_| "provider state unavailable")?,
     );
-    let results = resolver.search(trimmed).await;
-    dev_log!("IPC search_tracks completed results={}", results.len());
-    Ok(results)
+    let filter_params = match filter.as_deref().map(str::to_ascii_uppercase).as_deref() {
+        Some("SONGS") => Some("EgWKAQIIAWoKEAkQChAFEAMQBA=="),
+        Some("VIDEOS") => Some("EgWKAQIQAWoKEAkQChAFEAMQBA=="),
+        Some("ALBUMS") => Some("EgWKAQIYAWoKEAkQChAFEAMQBA=="),
+        Some("ARTISTS") => Some("EgWKAQIgAWoKEAkQChAFEAMQBA=="),
+        Some("PLAYLISTS") => Some("EgWKAQIoAWoKEAkQChAFEAMQBA=="),
+        _ => None,
+    };
+    let page = resolver
+        .search_page(trimmed, filter_params, continuation_token.as_deref())
+        .await;
+    dev_log!("IPC search_tracks completed results={}", page.results.len());
+    Ok(page)
+}
+
+#[tauri::command]
+async fn get_search_suggestions(
+    query: String,
+    providers: State<'_, ProviderState>,
+) -> Result<Vec<String>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    Ok(resolver.search_suggestions(trimmed).await)
 }
 
 #[tauri::command]
@@ -1032,6 +1062,12 @@ fn get_search_history(
 ) -> Result<Vec<SearchHistoryEntry>, String> {
     db.get_search_history(limit.unwrap_or(20))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_search_history(video_id: String, db: State<'_, Database>) -> Result<bool, String> {
+    db.remove_search_history(&video_id)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1899,6 +1935,7 @@ pub fn run() {
             fetch_lyrics,
             fetch_lyrics_from_source,
             search_tracks,
+            get_search_suggestions,
             resolve_and_play,
             queue_remote_next,
             set_provider_config,
@@ -1913,6 +1950,7 @@ pub fn run() {
             get_history,
             add_search_history,
             get_search_history,
+            remove_search_history,
             start_download,
             cancel_download,
             list_downloads,
