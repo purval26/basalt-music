@@ -107,6 +107,22 @@ pub struct SearchPage {
     pub spell_correction: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseEntityDetail {
+    pub browse_id: String,
+    pub item_type: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub tracks: Vec<TrackCandidate>,
+}
+
 impl Default for TrackCandidate {
     fn default() -> Self {
         Self {
@@ -223,6 +239,15 @@ pub trait MusicProvider: Send + Sync {
     }
     async fn suggestions(&self, _query: &str) -> Result<Vec<String>, ProviderError> {
         Ok(Vec::new())
+    }
+    async fn browse_entity(
+        &self,
+        _browse_id: &str,
+        _item_type: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        Err(ProviderError::Unavailable(
+            "Browse details not supported by this provider".into(),
+        ))
     }
     async fn resolve(
         &self,
@@ -601,6 +626,28 @@ impl SourceResolver {
         suggestions.truncate(8);
         suggestions
     }
+
+    pub async fn browse_entity(
+        &self,
+        browse_id: &str,
+        item_type: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        let trimmed = browse_id.trim();
+        if trimmed.is_empty() {
+            return Err(ProviderError::Response("Empty browse ID".into()));
+        }
+        let Some(provider) = self
+            .providers
+            .iter()
+            .find(|p| p.kind() == SourceKind::YouTube)
+        else {
+            return Err(ProviderError::Unavailable(
+                "YouTube provider is disabled".into(),
+            ));
+        };
+        provider.browse_entity(trimmed, item_type).await
+    }
+
     pub async fn resolve(
         &self,
         candidate: &TrackCandidate,

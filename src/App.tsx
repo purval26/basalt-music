@@ -6,6 +6,7 @@ import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { AudioDspPanel } from "./AudioDspPanel";
 import { AuthBridgePanel } from "./AuthBridgePanel";
 import { SourcesPanel } from "./SourcesPanel";
+import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel";
 
 type TrackInfo = {
   sample_rate: number;
@@ -140,6 +141,10 @@ export default function App() {
   const [commandError, setCommandError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Candidate[]>([]);
+  const [selectedEntity, setSelectedEntity] = useState<Candidate | null>(null);
+  const [entityDetail, setEntityDetail] = useState<BrowseEntityDetail | null>(null);
+  const [entityLoading, setEntityLoading] = useState(false);
+  const [entityError, setEntityError] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState<SearchFilter>("ALL");
   const [continuationToken, setContinuationToken] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -391,6 +396,57 @@ export default function App() {
       if (searchRequestId.current === requestId) setLoadingMore(false);
     }
   };
+  function isBrowseEntity(candidate: Candidate) {
+    return (
+      candidate.item_type === "album" ||
+      candidate.item_type === "artist" ||
+      candidate.item_type === "playlist"
+    );
+  }
+
+  async function openEntityDetail(candidate: Candidate) {
+    const browseId = candidate.provider_id || candidate.id;
+    setSelectedEntity(candidate);
+    setEntityDetail(null);
+    setEntityError(null);
+    setEntityLoading(true);
+    try {
+      const detail = await invoke<BrowseEntityDetail>("browse_entity", {
+        browseId,
+        itemType: candidate.item_type ?? null,
+      });
+      setEntityDetail(detail);
+    } catch (e) {
+      setEntityError(String(e));
+    } finally {
+      setEntityLoading(false);
+    }
+  }
+
+  async function playEntityAll(detail: BrowseEntityDetail) {
+    if (detail.tracks.length === 0) return;
+    try {
+      const updated = await invoke<SavedQueue>("play_queue", {
+        candidates: detail.tracks,
+        startIndex: 0,
+        sourceType: detail.itemType.toUpperCase(),
+        sourceId: detail.browseId,
+        shuffle: false,
+        selectedRow: true,
+      });
+      setQueueSnapshot(updated);
+      setEntityError(null);
+    } catch (e) {
+      setEntityError(String(e));
+    }
+  }
+
+  async function queueEntityAll(detail: BrowseEntityDetail) {
+    for (const track of detail.tracks) {
+      await mutateQueue("add_to_queue", { candidate: track });
+    }
+  }
+
   const playCandidate = async (candidate: Candidate) => {
     logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
     try {
@@ -836,9 +892,27 @@ export default function App() {
             </div>
           )}
           {results.length > 0 && <>
-            <div className="top-match-card"><small>TOP MATCH</small><button onClick={() => void playCandidate(results[0])} disabled={results[0].item_type === "album" || results[0].item_type === "artist" || results[0].item_type === "playlist"}><strong>{results[0].title}</strong><span>{results[0].artist} · {results[0].source_kind.replace("_", " ")}</span></button></div>
-            <div className="search-results">{results.slice(1).map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" disabled={candidate.item_type === "album" || candidate.item_type === "artist" || candidate.item_type === "playlist"} onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small></span><span>{candidate.item_type === "album" || candidate.item_type === "artist" || candidate.item_type === "playlist" ? candidate.item_type.toUpperCase() : "PLAY →"}</span></button>{candidate.item_type !== "album" && candidate.item_type !== "artist" && candidate.item_type !== "playlist" && <><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></>}</div>)}</div>
+            <div className="top-match-card"><small>TOP MATCH</small><button onClick={() => { if (isBrowseEntity(results[0])) void openEntityDetail(results[0]); else void playCandidate(results[0]); }}><strong>{results[0].title}</strong><span>{results[0].artist} · {isBrowseEntity(results[0]) ? `VIEW ${results[0].item_type?.toUpperCase()} →` : results[0].source_kind.replace("_", " ")}</span></button></div>
+            <div className="search-results">{results.slice(1).map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => { if (isBrowseEntity(candidate)) void openEntityDetail(candidate); else void playCandidate(candidate); }}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small></span><span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span></button>{!isBrowseEntity(candidate) && <><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></>}</div>)}</div>
             {continuationToken && <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>{loadingMore ? "Loading more…" : "Load more results"}</button>}
+            {selectedEntity && (
+              <EntityDetailPanel
+                fallbackTitle={selectedEntity.title}
+                fallbackSubtitle={selectedEntity.artist}
+                fallbackType={selectedEntity.item_type ?? "playlist"}
+                fallbackThumbnail={selectedEntity.thumbnail_url}
+                detail={entityDetail}
+                loading={entityLoading}
+                error={entityError}
+                onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
+                onPlayTrack={(track) => void playCandidate(track)}
+                onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
+                onLikeTrack={(track) => void toggleLikeCandidate(track)}
+                onDownloadTrack={(track) => void startDownloadCandidate(track)}
+                onPlayAll={(detail) => void playEntityAll(detail)}
+                onQueueAll={(detail) => void queueEntityAll(detail)}
+              />
+            )}
           </>}
         </section>
 

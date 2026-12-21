@@ -16,6 +16,7 @@ use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
     AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
 };
+use obsidian_providers::BrowseEntityDetail;
 use obsidian_providers::{
     shared_http_client, AudioQualityTier, Cooldowns, GlobalBotBreaker, MusicProvider,
     ProviderConfig, ResolvedStream, SearchPage, SourceKind, SourceResolver, TrackCandidate,
@@ -828,6 +829,24 @@ async fn search_tracks(
         .await;
     dev_log!("IPC search_tracks completed results={}", page.results.len());
     Ok(page)
+}
+
+#[tauri::command]
+async fn browse_entity(
+    browse_id: String,
+    item_type: Option<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<BrowseEntityDetail, String> {
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    resolver
+        .browse_entity(&browse_id, item_type.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2860,6 +2879,7 @@ pub fn run() {
             fetch_lyrics,
             fetch_lyrics_from_source,
             search_tracks,
+            browse_entity,
             get_search_suggestions,
             resolve_and_play,
             queue_remote_next,

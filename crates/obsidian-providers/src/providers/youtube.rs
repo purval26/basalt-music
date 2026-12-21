@@ -43,7 +43,7 @@ fn is_supported_audio_mime(mime: &str) -> bool {
 
 use crate::{
     AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderError, ResolvedStream, SourceKind,
-    SearchPage, StreamHealthProber, TrackCandidate,
+    BrowseEntityDetail, SearchPage, StreamHealthProber, TrackCandidate,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -655,6 +655,314 @@ fn spell_correction(value: &Value) -> Option<String> {
     }
 }
 
+
+fn largest_thumbnail(node: &Value) -> Option<String> {
+    node.get("thumbnails")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.last())
+        .and_then(|item| item.get("url"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            node.get("musicThumbnailRenderer")
+                .and_then(|r| r.get("thumbnail"))
+                .and_then(largest_thumbnail)
+        })
+        .or_else(|| {
+            node.get("croppedSquareThumbnailRenderer")
+                .and_then(|r| r.get("thumbnail"))
+                .and_then(largest_thumbnail)
+        })
+}
+
+fn join_runs_text(node: Option<&Value>) -> Option<String> {
+    let n = node?;
+    if let Some(s) = n.get("simpleText").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Some(runs) = n.get("runs").and_then(Value::as_array) {
+        let joined: String = runs
+            .iter()
+            .filter_map(|r| r.get("text").and_then(Value::as_str))
+            .collect();
+        let trimmed = joined.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    text_of(Some(n))
+}
+
+fn looks_like_duration(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() || !t.contains(':') {
+        return false;
+    }
+    t.split(':').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub fn normalize_browse_id(browse_id: &str, item_type: Option<&str>) -> String {
+    let trimmed = browse_id.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let is_playlist = matches!(
+        item_type.map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("playlist")
+    ) || upper.starts_with("PL")
+        || upper.starts_with("RDCLAK");
+    if is_playlist && !upper.starts_with("VL") && !upper.starts_with("MPRE") && !upper.starts_with("UC") {
+        format!("VL{trimmed}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn parse_browse_response(
+    value: &Value,
+    browse_id: &str,
+    item_type: &str,
+) -> BrowseEntityDetail {
+    let normalized_type = match item_type.to_ascii_lowercase().as_str() {
+        "album" | "artist" | "playlist" => item_type.to_ascii_lowercase(),
+        _ => {
+            let upper = browse_id.to_ascii_uppercase();
+            if upper.starts_with("UC") {
+                "artist".to_owned()
+            } else if upper.starts_with("MPRE") || upper.starts_with("OLAK") {
+                "album".to_owned()
+            } else {
+                "playlist".to_owned()
+            }
+        }
+    };
+
+    let header = value.get("header");
+    let detail_header = header
+        .and_then(|h| h.get("musicDetailHeaderRenderer"))
+        .or_else(|| {
+            header
+                .and_then(|h| h.get("musicEditablePlaylistDetailHeaderRenderer"))
+                .and_then(|e| e.get("header"))
+                .and_then(|h| h.get("musicDetailHeaderRenderer"))
+        })
+        .or_else(|| header.and_then(|h| h.get("musicResponsiveHeaderRenderer")))
+        .or_else(|| header.and_then(|h| h.get("musicImmersiveHeaderRenderer")))
+        .or_else(|| header.and_then(|h| h.get("musicVisualHeaderRenderer")));
+
+    let title = detail_header
+        .and_then(|h| join_runs_text(h.get("title")))
+        .unwrap_or_else(|| browse_id.to_owned());
+
+    let subtitle = detail_header
+        .and_then(|h| {
+            join_runs_text(h.get("subtitle"))
+                .or_else(|| join_runs_text(h.get("straplineTextOne")))
+        })
+        .unwrap_or_default();
+
+    let description = detail_header
+        .and_then(|h| {
+            join_runs_text(h.get("description")).or_else(|| {
+                h.get("description")
+                    .and_then(|d| d.get("musicDescriptionShelfRenderer"))
+                    .and_then(|s| join_runs_text(s.get("description")))
+            })
+        })
+        .or_else(|| {
+            fn find_desc(v: &Value) -> Option<String> {
+                match v {
+                    Value::Object(map) => {
+                        if let Some(shelf) = map.get("musicDescriptionShelfRenderer") {
+                            if let Some(t) = join_runs_text(shelf.get("description")) {
+                                return Some(t);
+                            }
+                        }
+                        map.values().find_map(find_desc)
+                    }
+                    Value::Array(items) => items.iter().find_map(find_desc),
+                    _ => None,
+                }
+            }
+            find_desc(value)
+        })
+        .unwrap_or_default();
+
+    let thumbnail_url = detail_header
+        .and_then(|h| h.get("thumbnail"))
+        .and_then(largest_thumbnail);
+
+    let default_artist = if normalized_type == "artist" {
+        title.clone()
+    } else {
+        subtitle
+            .split('\u{2022}')
+            .map(str::trim)
+            .find(|part| {
+                let low = part.to_ascii_lowercase();
+                !part.is_empty()
+                    && !matches!(low.as_str(), "album" | "ep" | "single" | "playlist")
+                    && !part.chars().all(|c| c.is_ascii_digit())
+            })
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let default_album = if normalized_type == "album" {
+        title.clone()
+    } else {
+        String::new()
+    };
+
+    fn walk_tracks(
+        v: &Value,
+        default_artist: &str,
+        default_album: &str,
+        out: &mut Vec<TrackCandidate>,
+    ) {
+        if out.len() >= 100 {
+            return;
+        }
+        match v {
+            Value::Object(map) => {
+                if let Some(item) = map.get("musicResponsiveListItemRenderer") {
+                    let video_id = item
+                        .get("playlistItemData")
+                        .and_then(|d| d.get("videoId"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            item.get("overlay")
+                                .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
+                                .and_then(|o| o.get("content"))
+                                .and_then(|c| c.get("musicPlayButtonRenderer"))
+                                .and_then(|b| b.get("playNavigationEndpoint"))
+                                .and_then(|e| e.get("watchEndpoint"))
+                                .and_then(|w| w.get("videoId"))
+                                .and_then(Value::as_str)
+                        })
+                        .or_else(|| {
+                            item.get("flexColumns")
+                                .and_then(|fc| fc.get(0))
+                                .and_then(|c| c.get("musicResponsiveListItemFlexColumnRenderer"))
+                                .and_then(|r| r.get("text"))
+                                .and_then(|t| t.get("runs"))
+                                .and_then(|r| r.get(0))
+                                .and_then(|r| r.get("navigationEndpoint"))
+                                .and_then(|e| e.get("watchEndpoint"))
+                                .and_then(|w| w.get("videoId"))
+                                .and_then(Value::as_str)
+                        });
+
+                    if let Some(id) = video_id.filter(|id| id.len() == 11) {
+                        if !out.iter().any(|t| t.provider_id == id) {
+                            let flex = item.get("flexColumns").and_then(Value::as_array);
+                            let col_text = |idx: usize| -> Option<String> {
+                                flex?.get(idx)
+                                    .and_then(|c| c.get("musicResponsiveListItemFlexColumnRenderer"))
+                                    .and_then(|r| join_runs_text(r.get("text")))
+                            };
+                            let track_title = col_text(0)
+                                .or_else(|| join_runs_text(item.get("title")))
+                                .unwrap_or_else(|| "Unknown Track".to_owned());
+
+                            let mut track_artist = default_artist.to_owned();
+                            let mut track_album = default_album.to_owned();
+                            let mut duration_ms = 0u64;
+
+                            if let Some(fixed) = item.get("fixedColumns").and_then(Value::as_array) {
+                                for fc in fixed {
+                                    if let Some(txt) = fc
+                                        .get("musicResponsiveListItemFixedColumnRenderer")
+                                        .and_then(|r| join_runs_text(r.get("text")))
+                                    {
+                                        if looks_like_duration(&txt) {
+                                            duration_ms = parse_duration_ms(&txt);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Some(cols) = flex {
+                                for (i, col) in cols.iter().enumerate().skip(1) {
+                                    let Some(txt) = col
+                                        .get("musicResponsiveListItemFlexColumnRenderer")
+                                        .and_then(|r| join_runs_text(r.get("text")))
+                                    else {
+                                        continue;
+                                    };
+                                    if looks_like_duration(&txt) && duration_ms == 0 {
+                                        duration_ms = parse_duration_ms(&txt);
+                                    } else if i == 1 && !txt.is_empty() {
+                                        let first_part = txt
+                                            .split('\u{2022}')
+                                            .map(str::trim)
+                                            .find(|p| !p.is_empty())
+                                            .unwrap_or(&txt);
+                                        if !first_part.to_ascii_lowercase().contains("play")
+                                            && !first_part.to_ascii_lowercase().contains("view")
+                                        {
+                                            track_artist = first_part.to_owned();
+                                        }
+                                    } else if i == 2 && track_album.is_empty() && !txt.is_empty() {
+                                        track_album = txt;
+                                    }
+                                }
+                            }
+
+                            if track_artist.is_empty() {
+                                track_artist = "YouTube Music".to_owned();
+                            }
+
+                            let thumb = item
+                                .get("thumbnail")
+                                .and_then(largest_thumbnail)
+                                .or_else(|| Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")));
+
+                            out.push(TrackCandidate {
+                                id: id.to_owned(),
+                                title: track_title,
+                                artist: track_artist,
+                                album: track_album,
+                                duration_ms,
+                                source_kind: SourceKind::YouTube,
+                                provider_id: id.to_owned(),
+                                video_id: Some(id.to_owned()),
+                                thumbnail_url: thumb,
+                                item_type: Some("song".to_owned()),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    return;
+                }
+                for child in map.values() {
+                    walk_tracks(child, default_artist, default_album, out);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    walk_tracks(child, default_artist, default_album, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut tracks = Vec::new();
+    walk_tracks(value, &default_artist, &default_album, &mut tracks);
+
+    BrowseEntityDetail {
+        browse_id: browse_id.to_owned(),
+        item_type: normalized_type,
+        title,
+        subtitle,
+        description,
+        thumbnail_url,
+        tracks,
+    }
+}
+
 #[async_trait]
 impl MusicProvider for YouTubeProvider {
     fn kind(&self) -> SourceKind {
@@ -711,6 +1019,30 @@ impl MusicProvider for YouTubeProvider {
             .map(str::to_owned)
             .collect())
     }
+    async fn browse_entity(
+        &self,
+        browse_id: &str,
+        item_type: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let normalized_id = normalize_browse_id(browse_id, item_type);
+        let inferred_type = item_type.unwrap_or_else(|| {
+            let upper = normalized_id.to_ascii_uppercase();
+            if upper.starts_with("UC") {
+                "artist"
+            } else if upper.starts_with("MPRE") || upper.starts_with("OLAK") {
+                "album"
+            } else {
+                "playlist"
+            }
+        });
+        let body = serde_json::json!({ "browseId": normalized_id });
+        let response = self
+            .call("browse", body, name, version, client_id, "")
+            .await?;
+        Ok(parse_browse_response(&response, browse_id, inferred_type))
+    }
+
     async fn resolve(&self, c: &TrackCandidate) -> Result<Option<ResolvedStream>, ProviderError> {
         if c.source_kind != SourceKind::YouTube {
             return Ok(None);
@@ -912,5 +1244,74 @@ mod tests {
         assert_eq!(results[0].artist, "Artist Name");
         assert_eq!(continuation_token(&response).as_deref(), Some("next-page-token"));
         assert_eq!(spell_correction(&response).as_deref(), Some("Correct spelling"));
+    }
+
+    #[test]
+    fn browse_normalizes_playlist_and_parses_album_artist_playlist() {
+        assert_eq!(
+            normalize_browse_id("PL12345", Some("playlist")),
+            "VLPL12345"
+        );
+        assert_eq!(
+            normalize_browse_id("VLPL12345", Some("playlist")),
+            "VLPL12345"
+        );
+        assert_eq!(
+            normalize_browse_id("MPREb_test", Some("album")),
+            "MPREb_test"
+        );
+        assert_eq!(
+            normalize_browse_id("UC_artist", Some("artist")),
+            "UC_artist"
+        );
+
+        let album_json = serde_json::json!({
+            "header": {
+                "musicDetailHeaderRenderer": {
+                    "title": { "runs": [{ "text": "After Hours" }] },
+                    "subtitle": { "runs": [{ "text": "Album \u{2022} The Weeknd \u{2022} 2020" }] },
+                    "description": { "runs": [{ "text": "Fourth studio album." }] },
+                    "thumbnail": { "croppedSquareThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg" }] } } }
+                }
+            },
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": { "videoId": "4NRXx6U8ABQ" },
+                                                    "flexColumns": [
+                                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Blinding Lights" }] } } },
+                                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "The Weeknd" }] } } }
+                                                    ],
+                                                    "fixedColumns": [
+                                                        { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:20" }] } } }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let detail = parse_browse_response(&album_json, "MPREb_ah", "album");
+        assert_eq!(detail.item_type, "album");
+        assert_eq!(detail.title, "After Hours");
+        assert_eq!(detail.description, "Fourth studio album.");
+        assert_eq!(detail.tracks.len(), 1);
+        assert_eq!(detail.tracks[0].title, "Blinding Lights");
+        assert_eq!(detail.tracks[0].artist, "The Weeknd");
+        assert_eq!(detail.tracks[0].album, "After Hours");
+        assert_eq!(detail.tracks[0].duration_ms, 200_000);
+        assert_eq!(detail.tracks[0].video_id.as_deref(), Some("4NRXx6U8ABQ"));
     }
 }
