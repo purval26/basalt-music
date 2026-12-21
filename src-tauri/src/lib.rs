@@ -2,7 +2,8 @@ use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, sanitize_art_url, save_checkpoint,
     save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry, Playlist, PlaylistTrack,
-    QueueSourceType, SavedProgress, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
+    PreviousAction, QueueManager, QueueSourceType, SavedQueue, SavedQueueEntry, SearchHistoryEntry,
+    TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
@@ -41,6 +42,7 @@ mod media_controls {
     use obsidian_audio::{AudioEngine, PlaybackState};
     use smtc_tokio::{WindowsMediaEvent, WindowsMediaManager};
     use std::{path::Path, sync::mpsc, thread, time::Duration};
+    use tauri::AppHandle;
 
     struct TrackMeta {
         title: String,
@@ -59,7 +61,7 @@ mod media_controls {
     pub struct MediaControls(mpsc::Sender<Update>);
 
     impl MediaControls {
-        pub fn start(audio: AudioEngine) -> Result<Self, String> {
+        pub fn start(audio: AudioEngine, app: AppHandle) -> Result<Self, String> {
             let (updates, update_rx) = mpsc::channel();
             thread::Builder::new()
                 .name("obsidian-windows-media".into())
@@ -96,7 +98,24 @@ mod media_controls {
                                     Some(WindowsMediaEvent::Pause) => { dev_log!("Windows media pause action"); let _ = audio.pause(); }
                                     Some(WindowsMediaEvent::Stop) => { dev_log!("Windows media stop action"); let _ = audio.stop(); }
                                     Some(WindowsMediaEvent::SetPosition(ms)) => { dev_log!("Windows media seek action: position_ms={ms}"); let _ = audio.seek(ms); }
-                                    Some(WindowsMediaEvent::Next | WindowsMediaEvent::Previous) => {}
+                                    Some(WindowsMediaEvent::Next) => {
+                                        dev_log!("Windows media next action");
+                                        let handle = app.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            if let Err(err) = crate::navigate_next(&handle, false).await {
+                                                dev_log!("Windows media next failed: {err}");
+                                            }
+                                        });
+                                    }
+                                    Some(WindowsMediaEvent::Previous) => {
+                                        dev_log!("Windows media previous action");
+                                        let handle = app.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            if let Err(err) = crate::navigate_previous(&handle).await {
+                                                dev_log!("Windows media previous failed: {err}");
+                                            }
+                                        });
+                                    }
                                     None => break,
                                 },
                                 _ = ticker.tick() => {
@@ -180,9 +199,10 @@ mod media_controls {
 #[cfg(not(windows))]
 mod media_controls {
     use obsidian_audio::{AudioEngine, PlaybackState};
+    use tauri::AppHandle;
     pub struct MediaControls;
     impl MediaControls {
-        pub fn start(_: AudioEngine) -> Result<Self, String> {
+        pub fn start(_: AudioEngine, _: AppHandle) -> Result<Self, String> {
             Ok(Self)
         }
         pub fn loaded(&self, _: &str) {}
@@ -196,7 +216,19 @@ use media_controls::MediaControls;
 
 struct ExitGuard(AtomicBool);
 
-struct QueueState(RwLock<SavedQueue>);
+struct QueueState {
+    manager: RwLock<QueueManager>,
+    last_prev_click: Mutex<Option<std::time::Instant>>,
+}
+
+impl QueueState {
+    fn new(manager: QueueManager) -> Self {
+        Self {
+            manager: RwLock::new(manager),
+            last_prev_click: Mutex::new(None),
+        }
+    }
+}
 
 #[derive(Default)]
 struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
@@ -304,24 +336,19 @@ fn source_kind_label(kind: SourceKind) -> &'static str {
 }
 
 fn persist_queue_snapshot(db: &Database, queue_state: &QueueState, position_ms: Option<u64>) {
-    let snapshot = {
-        let Ok(mut guard) = queue_state.0.write() else {
+    let (snapshot, progress) = {
+        let Ok(mut guard) = queue_state.manager.write() else {
             return;
         };
         if let Some(pos) = position_ms {
-            guard.position_ms = pos;
+            guard.set_position_ms(pos);
         }
-        guard.clone()
+        (guard.snapshot(), guard.progress())
     };
     if let Err(error) = save_checkpoint(db.queue_checkpoint_path(), &snapshot) {
         dev_log!("failed to save queue checkpoint: {error}");
     }
-    if let Some(entry) = snapshot.current_entry.as_deref() {
-        let progress = SavedProgress {
-            entry: entry.to_owned(),
-            position_ms: snapshot.position_ms,
-            repeat_mode: snapshot.repeat_mode.min(2),
-        };
+    if let Some(progress) = progress {
         if let Err(error) = save_progress(db.queue_progress_path(), &progress) {
             dev_log!("failed to save queue progress: {error}");
         }
@@ -330,21 +357,182 @@ fn persist_queue_snapshot(db: &Database, queue_state: &QueueState, position_ms: 
 
 fn persist_queue_progress(db: &Database, queue_state: &QueueState, position_ms: u64) {
     let progress = {
-        let Ok(mut guard) = queue_state.0.write() else {
+        let Ok(mut guard) = queue_state.manager.write() else {
             return;
         };
-        guard.position_ms = position_ms;
-        guard.current_entry.clone().map(|entry| SavedProgress {
-            entry,
-            position_ms,
-            repeat_mode: guard.repeat_mode.min(2),
-        })
+        guard.set_position_ms(position_ms);
+        guard.progress()
     };
     if let Some(progress) = progress {
         if let Err(error) = save_progress(db.queue_progress_path(), &progress) {
             dev_log!("failed to save queue progress: {error}");
         }
     }
+}
+
+fn parse_source_kind(raw: &str) -> SourceKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "addon" => SourceKind::Addon,
+        "monochrome" => SourceKind::Monochrome,
+        "jio_saavn" | "jiosaavn" => SourceKind::JioSaavn,
+        _ => SourceKind::YouTube,
+    }
+}
+
+fn entry_to_candidate(entry: &SavedQueueEntry) -> TrackCandidate {
+    TrackCandidate {
+        id: entry.id.clone(),
+        title: entry.title.clone(),
+        artist: entry.artist.clone(),
+        album: entry.album.clone().unwrap_or_default(),
+        duration_ms: entry.duration_seconds.max(0) as u64 * 1_000,
+        source_kind: parse_source_kind(&entry.source_kind),
+        provider_id: if entry.provider_id.is_empty() {
+            entry.id.clone()
+        } else {
+            entry.provider_id.clone()
+        },
+        video_id: entry.video_id.clone().or_else(|| Some(entry.id.clone())),
+        thumbnail_url: (!entry.art.is_empty()).then(|| entry.art.clone()),
+    }
+}
+
+fn emit_queue_updated(app: &AppHandle, snapshot: &SavedQueue) {
+    let _ = app.emit("queue-updated", snapshot);
+}
+
+async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
+    let audio = app.state::<AudioEngine>();
+    let media = app.state::<MediaControls>();
+    let db = app.state::<Database>();
+    let queue = app.state::<QueueState>();
+
+    if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
+        audio.play_file(entry.provider_id.clone())?;
+        media.loaded_meta(
+            &entry.title,
+            if entry.artist.is_empty() { "Local" } else { &entry.artist },
+            entry.album.as_deref().unwrap_or("Local Files"),
+            (!entry.art.is_empty()).then(|| entry.art.clone()),
+        );
+        let _ = db.record_play(&entry.provider_id, &entry.title, &entry.artist, &entry.art, "local");
+        persist_queue_snapshot(&db, &queue, Some(0));
+        return Ok(());
+    }
+
+    let candidate = entry_to_candidate(entry);
+    let video_id = candidate_video_id(&candidate);
+    if let Ok(Some(record)) = db.get_completed_download(&video_id) {
+        if let Some(local_path) = record.local_file_path {
+            if Path::new(&local_path).is_file() {
+                let art_url = record
+                    .local_artwork_path
+                    .filter(|p| Path::new(p).is_file())
+                    .or_else(|| candidate.thumbnail_url.clone());
+                audio.play_file(local_path)?;
+                media.loaded_meta(
+                    &candidate.title,
+                    &candidate.artist,
+                    if candidate.album.is_empty() {
+                        "Offline Library"
+                    } else {
+                        &candidate.album
+                    },
+                    art_url,
+                );
+                let _ = db.record_play(
+                    &video_id,
+                    &candidate.title,
+                    &candidate.artist,
+                    &entry.art,
+                    source_kind_label(candidate.source_kind),
+                );
+                persist_queue_snapshot(&db, &queue, Some(0));
+                return Ok(());
+            }
+        }
+    }
+
+    let resolver = {
+        let providers = app.state::<ProviderState>();
+        let guard = providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?;
+        Arc::clone(&*guard)
+    };
+    let stream = resolver
+        .resolve(&candidate)
+        .await
+        .map_err(|e| e.to_string())?;
+    audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    media.loaded_meta(
+        &candidate.title,
+        &candidate.artist,
+        if candidate.album.is_empty() {
+            source_kind_label(stream.source_kind)
+        } else {
+            &candidate.album
+        },
+        candidate.thumbnail_url.clone(),
+    );
+    let _ = db.record_play(
+        &video_id,
+        &candidate.title,
+        &candidate.artist,
+        &entry.art,
+        source_kind_label(stream.source_kind),
+    );
+    persist_queue_snapshot(&db, &queue, Some(0));
+    Ok(())
+}
+
+async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<SavedQueueEntry>, String> {
+    let (next, snapshot) = {
+        let queue = app.state::<QueueState>();
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        let next = guard.advance_next(auto_transition);
+        (next, guard.snapshot())
+    };
+    if let Some(ref entry) = next {
+        play_queue_entry(app, entry).await?;
+    }
+    emit_queue_updated(app, &snapshot);
+    Ok(next)
+}
+
+async fn navigate_previous(app: &AppHandle) -> Result<Option<SavedQueueEntry>, String> {
+    let queue = app.state::<QueueState>();
+    let rapid = {
+        let now = std::time::Instant::now();
+        let mut last = queue
+            .last_prev_click
+            .lock()
+            .map_err(|_| "queue state unavailable")?;
+        let rapid = last.is_some_and(|prev| now.duration_since(prev) < std::time::Duration::from_millis(1200));
+        *last = Some(now);
+        rapid
+    };
+    let pos_ms = app.state::<AudioEngine>().snapshot().position_ms;
+    let (action, snapshot) = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        let action = guard.advance_previous(pos_ms, rapid);
+        (action, guard.snapshot())
+    };
+    let result = match action {
+        PreviousAction::Restart => {
+            app.state::<AudioEngine>().seek(0)?;
+            persist_queue_progress(&app.state::<Database>(), &queue, 0);
+            None
+        }
+        PreviousAction::Play(entry) => {
+            play_queue_entry(app, &entry).await?;
+            Some(entry)
+        }
+        PreviousAction::None => None,
+    };
+    emit_queue_updated(app, &snapshot);
+    Ok(result)
 }
 
 fn make_saved_entry(
@@ -473,7 +661,7 @@ async fn resolve_and_play(
                     &thumb,
                     source_kind_label(candidate.source_kind),
                 );
-                if let Ok(mut guard) = queue.0.write() {
+                if let Ok(mut guard) = queue.manager.write() {
                     let entry = make_saved_entry(
                         &candidate,
                         source_kind_label(candidate.source_kind),
@@ -482,11 +670,7 @@ async fn resolve_and_play(
                         true,
                         false,
                     );
-                    guard.queue_type = QueueSourceType::SingleTrack.as_str().to_owned();
-                    guard.current_entry = Some(entry.entry.clone());
-                    guard.entries = vec![entry];
-                    guard.selected_row = true;
-                    guard.position_ms = 0;
+                    guard.play_single(entry);
                 }
                 persist_queue_snapshot(&db, &queue, Some(0));
                 return Ok(ResolvedStream {
@@ -531,7 +715,7 @@ async fn resolve_and_play(
         &thumb,
         source_kind_label(stream.source_kind),
     );
-    if let Ok(mut guard) = queue.0.write() {
+    if let Ok(mut guard) = queue.manager.write() {
         let entry = make_saved_entry(
             &candidate,
             source_kind_label(stream.source_kind),
@@ -540,11 +724,7 @@ async fn resolve_and_play(
             false,
             false,
         );
-        guard.queue_type = QueueSourceType::SingleTrack.as_str().to_owned();
-        guard.current_entry = Some(entry.entry.clone());
-        guard.entries = vec![entry];
-        guard.selected_row = true;
-        guard.position_ms = 0;
+        guard.play_single(entry);
     }
     persist_queue_snapshot(&db, &queue, Some(0));
     dev_log!(
@@ -580,7 +760,7 @@ async fn queue_remote_next(
         .await
         .map_err(|e| e.to_string())?;
     audio.queue_next_url(stream.url.clone(), stream.headers.clone())?;
-    if let Ok(mut guard) = queue.0.write() {
+    if let Ok(mut guard) = queue.manager.write() {
         let entry = make_saved_entry(
             &candidate,
             source_kind_label(stream.source_kind),
@@ -589,10 +769,7 @@ async fn queue_remote_next(
             false,
             true,
         );
-        if guard.current_entry.is_none() {
-            guard.current_entry = Some(entry.entry.clone());
-        }
-        guard.entries.push(entry);
+        guard.add_to_queue_next(entry);
     }
     persist_queue_snapshot(&db, &queue, Some(audio.snapshot().position_ms));
     dev_log!(
@@ -715,10 +892,207 @@ fn get_search_history(
 #[tauri::command]
 fn get_saved_queue(queue: State<'_, QueueState>) -> Result<SavedQueue, String> {
     Ok(queue
-        .0
+        .manager
         .read()
         .map_err(|_| "queue state unavailable")?
-        .clone())
+        .snapshot())
+}
+
+#[tauri::command]
+async fn play_queue(
+    app: AppHandle,
+    candidates: Vec<TrackCandidate>,
+    start_index: usize,
+    source_type: Option<String>,
+    source_id: Option<String>,
+    shuffle: Option<bool>,
+    selected_row: Option<bool>,
+) -> Result<SavedQueue, String> {
+    let entries: Vec<SavedQueueEntry> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            make_saved_entry(
+                c,
+                source_kind_label(c.source_kind),
+                Some(candidate_video_id(c)),
+                i as i32,
+                false,
+                false,
+            )
+        })
+        .collect();
+    let kind = source_type
+        .as_deref()
+        .map(QueueSourceType::parse_loose)
+        .unwrap_or(QueueSourceType::Playlist);
+    let (head, snapshot) = {
+        let queue = app.state::<QueueState>();
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        let head = guard.play_collection(
+            entries,
+            start_index,
+            kind,
+            source_id,
+            shuffle.unwrap_or(false),
+            selected_row.unwrap_or(false),
+        );
+        (head, guard.snapshot())
+    };
+    if let Some(entry) = head {
+        play_queue_entry(&app, &entry).await?;
+    }
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn skip_next(app: AppHandle) -> Result<Option<SavedQueueEntry>, String> {
+    navigate_next(&app, false).await
+}
+
+#[tauri::command]
+async fn skip_previous(app: AppHandle) -> Result<Option<SavedQueueEntry>, String> {
+    navigate_previous(&app).await
+}
+
+#[tauri::command]
+fn add_to_queue(
+    app: AppHandle,
+    candidate: TrackCandidate,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let entry = make_saved_entry(
+        &candidate,
+        source_kind_label(candidate.source_kind),
+        Some(candidate_video_id(&candidate)),
+        -1,
+        false,
+        true,
+    );
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.add_to_queue(entry);
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn add_to_queue_next(
+    app: AppHandle,
+    candidate: TrackCandidate,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let entry = make_saved_entry(
+        &candidate,
+        source_kind_label(candidate.source_kind),
+        Some(candidate_video_id(&candidate)),
+        -1,
+        false,
+        true,
+    );
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.add_to_queue_next(entry);
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn remove_queue_item(
+    app: AppHandle,
+    index: usize,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.remove_item(index);
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn move_queue_item(
+    app: AppHandle,
+    from_index: usize,
+    to_index: usize,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.move_item(from_index, to_index);
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn jump_to_queue_item(
+    app: AppHandle,
+    index: usize,
+) -> Result<Option<SavedQueueEntry>, String> {
+    let (target, snapshot) = {
+        let queue = app.state::<QueueState>();
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        let target = guard.jump_to(index);
+        (target, guard.snapshot())
+    };
+    if let Some(ref entry) = target {
+        play_queue_entry(&app, entry).await?;
+    }
+    emit_queue_updated(&app, &snapshot);
+    Ok(target)
+}
+
+#[tauri::command]
+fn toggle_shuffle(
+    app: AppHandle,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(1);
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.shuffle_upcoming(seed);
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn toggle_repeat(
+    app: AppHandle,
+    db: State<'_, Database>,
+    queue: State<'_, QueueState>,
+) -> Result<SavedQueue, String> {
+    let snapshot = {
+        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+        guard.toggle_repeat_mode();
+        guard.snapshot()
+    };
+    persist_queue_snapshot(&db, &queue, None);
+    emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1162,7 +1536,7 @@ fn play_file(
         .unwrap_or("Local audio")
         .to_owned();
     let _ = db.record_play(&path, &title, "Local", "", "local");
-    if let Ok(mut guard) = queue.0.write() {
+    if let Ok(mut guard) = queue.manager.write() {
         let entry = SavedQueueEntry {
             entry: generate_entry_id(),
             id: path.clone(),
@@ -1182,11 +1556,14 @@ fn play_file(
             provider_id: path,
             video_id: None,
         };
-        guard.queue_type = QueueSourceType::Folder.as_str().to_owned();
-        guard.current_entry = Some(entry.entry.clone());
-        guard.entries = vec![entry];
-        guard.selected_row = true;
-        guard.position_ms = 0;
+        guard.play_collection(
+            vec![entry],
+            0,
+            QueueSourceType::Folder,
+            None,
+            false,
+            true,
+        );
     }
     persist_queue_snapshot(&db, &queue, Some(0));
     Ok(())
@@ -1331,7 +1708,17 @@ pub fn run() {
             cancel_download,
             list_downloads,
             delete_download,
-            get_saved_queue
+            get_saved_queue,
+            play_queue,
+            skip_next,
+            skip_previous,
+            add_to_queue,
+            add_to_queue_next,
+            remove_queue_item,
+            move_queue_item,
+            jump_to_queue_item,
+            toggle_shuffle,
+            toggle_repeat
         ])
         .setup(|app| {
             dev_log!("application setup started");
@@ -1358,10 +1745,11 @@ pub fn run() {
                 saved_queue.entries.len()
             );
             let audio = AudioEngine::new().map_err(std::io::Error::other)?;
-            let media = MediaControls::start(audio.clone()).map_err(std::io::Error::other)?;
+            let media = MediaControls::start(audio.clone(), app.handle().clone())
+                .map_err(std::io::Error::other)?;
             dev_log!("audio engine and Windows media controls ready");
             app.manage(db);
-            app.manage(QueueState(RwLock::new(saved_queue)));
+            app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());
             app.manage(audio);
             app.manage(media);

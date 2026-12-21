@@ -1,6 +1,7 @@
 pub mod checkpoint;
 pub mod db;
 pub mod queue;
+pub mod queue_manager;
 pub mod repo;
 pub mod schema;
 
@@ -10,6 +11,7 @@ pub use checkpoint::{
 };
 pub use db::{default_data_dir, Database};
 pub use queue::{generate_entry_id, QueueContext, QueueSession, QueueSourceType};
+pub use queue_manager::{ListeningOutcome, PreviousAction, QueueManager, RepeatMode};
 pub use repo::{
     DownloadRecord, DownloadStatus, HistoryEntry, Playlist, PlaylistTrack, SearchHistoryEntry,
     TrackInput,
