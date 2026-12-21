@@ -80,6 +80,27 @@ impl AudioDecoder {
         }
     }
 
+    pub fn open_progressive(
+        path: impl AsRef<Path>,
+        state: std::sync::Arc<crate::download::ProgressiveState>,
+        extension_hint: Option<&str>,
+    ) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let file = File::open(&path).map_err(|e| format!("Unable to open progressive stream: {e}"))?;
+        let mut hint = Hint::new();
+        if let Some(ext) = extension_hint.filter(|e| !e.is_empty() && e.len() <= 5) {
+            hint.with_extension(ext);
+        } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+            hint.with_extension(ext);
+        }
+        let source = ProgressiveFileSource {
+            file,
+            state,
+            position: 0,
+        };
+        Self::open_source(Box::new(source), hint, None)
+    }
+
     pub fn open_url(
         url: &str,
         headers: &std::collections::HashMap<String, String>,
@@ -274,6 +295,70 @@ impl AudioDecoder {
                 Err(error) => return Err(format!("Error decoding audio packet: {error}")),
             }
         }
+    }
+}
+
+struct ProgressiveFileSource {
+    file: File,
+    state: std::sync::Arc<crate::download::ProgressiveState>,
+    position: u64,
+}
+
+impl Drop for ProgressiveFileSource {
+    fn drop(&mut self) {
+        self.state.cancel();
+    }
+}
+
+impl Read for ProgressiveFileSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let available = self
+            .state
+            .wait_for_read(self.position)
+            .map_err(io::Error::other)?;
+        if self.position >= available {
+            return Ok(0);
+        }
+        let max_len = buf
+            .len()
+            .min(available.saturating_sub(self.position) as usize);
+        self.file.seek(SeekFrom::Start(self.position))?;
+        let n = self.file.read(&mut buf[..max_len])?;
+        self.position = self.position.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for ProgressiveFileSource {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let next = match from {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(n) => self.position as i128 + n as i128,
+            SeekFrom::End(n) => {
+                self.state
+                    .byte_len()
+                    .ok_or_else(|| io::Error::other("progressive stream length unavailable"))?
+                    as i128
+                    + n as i128
+            }
+        };
+        if next < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.position = next as u64;
+        Ok(self.position)
+    }
+}
+
+impl MediaSource for ProgressiveFileSource {
+    fn is_seekable(&self) -> bool {
+        self.state.byte_len().is_some()
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.state.byte_len()
     }
 }
 

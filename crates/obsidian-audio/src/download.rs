@@ -2,10 +2,10 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread,
     time::Duration,
@@ -21,6 +21,8 @@ macro_rules! dl_log {
 }
 
 pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
+    2 * 1024 * 1024,
+    1024 * 1024,
     512 * 1024,
     256 * 1024,
     128 * 1024,
@@ -30,8 +32,130 @@ pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
     1024,
 ];
 
+/// Minimum buffered bytes before progressive playback starts decoding.
+pub const PROGRESSIVE_INITIAL_BYTES: u64 = 512 * 1024;
+
 const RETRY_BACKOFF_MS: u64 = 150;
 const COPY_BUF_BYTES: usize = 32 * 1024;
+
+/// Deletes a temporary file only once the last reader/writer drops its handle.
+pub struct TempFileCleanup(PathBuf);
+
+impl TempFileCleanup {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct ProgressiveInner {
+    written: u64,
+    total_len: Option<u64>,
+    done: bool,
+    error: Option<String>,
+}
+
+/// Shared state synchronizing a progressive background download with a Symphonia reader.
+pub struct ProgressiveState {
+    inner: Mutex<ProgressiveInner>,
+    condvar: Condvar,
+    cancelled: AtomicBool,
+    cleanup: Arc<TempFileCleanup>,
+}
+
+impl ProgressiveState {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            inner: Mutex::new(ProgressiveInner::default()),
+            condvar: Condvar::new(),
+            cancelled: AtomicBool::new(false),
+            cleanup: Arc::new(TempFileCleanup::new(path)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.condvar.notify_all();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
+    pub fn cleanup(&self) -> Arc<TempFileCleanup> {
+        Arc::clone(&self.cleanup)
+    }
+
+    pub fn update_progress(&self, written: u64, total_len: Option<u64>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if written > guard.written {
+                guard.written = written;
+            }
+            if guard.total_len.is_none() && total_len.is_some() {
+                guard.total_len = total_len;
+            }
+            self.condvar.notify_all();
+        }
+    }
+
+    pub fn finish(&self, result: Result<u64, String>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            match result {
+                Ok(bytes) => {
+                    guard.written = bytes.max(guard.written);
+                    if guard.total_len.is_none() {
+                        guard.total_len = Some(guard.written);
+                    }
+                }
+                Err(error) => {
+                    guard.error = Some(error);
+                }
+            }
+            guard.done = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    pub fn byte_len(&self) -> Option<u64> {
+        self.inner.lock().ok().and_then(|g| g.total_len)
+    }
+
+    /// Blocks until at least 1 byte past `position` is available, or EOF/error/cancel occurs.
+    pub fn wait_for_read(&self, position: u64) -> Result<u64, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Progressive stream state unavailable".to_owned())?;
+        loop {
+            if position < guard.written {
+                return Ok(guard.written);
+            }
+            if let Some(error) = &guard.error {
+                return Err(error.clone());
+            }
+            if guard.done {
+                return Ok(guard.written);
+            }
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err("Stream cancelled".to_owned());
+            }
+            guard = self
+                .condvar
+                .wait(guard)
+                .map_err(|_| "Progressive stream wait failed".to_owned())?;
+        }
+    }
+}
 
 /// Shared pooled blocking HTTP client used by audio prefetch and offline downloads.
 pub fn shared_blocking_client() -> reqwest::blocking::Client {
@@ -141,6 +265,52 @@ pub fn download_remote_bounded_with(
     headers: &HashMap<String, String>,
     path: &Path,
     cancel: Option<&AtomicBool>,
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    download_remote_inner(url, headers, path, cancel, true, on_progress)
+}
+
+/// Streams a remote track into `path` while updating `state` after every write
+/// so playback can start immediately after the initial buffer fills.
+pub fn download_remote_progressive(
+    url: &str,
+    headers: &HashMap<String, String>,
+    path: &Path,
+    state: Arc<ProgressiveState>,
+    mut on_ready: impl FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    let mut notified = false;
+    let state_for_progress = Arc::clone(&state);
+    let result = download_remote_inner(
+        url,
+        headers,
+        path,
+        Some(state.cancel_flag()),
+        false,
+        |written, total| {
+            state_for_progress.update_progress(written, total);
+            if !notified && written >= PROGRESSIVE_INITIAL_BYTES {
+                notified = true;
+                on_ready(written, total);
+            }
+        },
+    );
+    let total_known = state.byte_len();
+    state.finish(result.clone());
+    if let Ok(bytes) = &result {
+        if !notified {
+            on_ready(*bytes, total_known.or(Some(*bytes)));
+        }
+    }
+    result
+}
+
+fn download_remote_inner(
+    url: &str,
+    headers: &HashMap<String, String>,
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    remove_on_error: bool,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -320,7 +490,7 @@ pub fn download_remote_bounded_with(
         Ok(offset)
     })();
 
-    if result.is_err() {
+    if result.is_err() && remove_on_error {
         drop(file);
         let _ = std::fs::remove_file(path);
     }
@@ -340,7 +510,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         let addr = listener.local_addr().expect("local addr");
         let server = thread::spawn(move || {
-            for stream in listener.incoming().take(16) {
+            for stream in listener.incoming().take(20) {
                 let mut stream = stream.expect("accept");
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut request_line = String::new();
@@ -359,24 +529,29 @@ mod tests {
                         }
                     }
                 }
-                let Some(range_val) = range.and_then(|r| r.strip_prefix("bytes=").map(str::to_owned))
+                let Some(range_val) =
+                    range.and_then(|r| r.strip_prefix("bytes=").map(str::to_owned))
                 else {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 };
                 let Some((s, e)) = range_val.split_once('-') else {
-                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 };
                 if e.is_empty() {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 }
                 let start: usize = s.parse().unwrap();
                 let end: usize = e.parse::<usize>().unwrap().min(server_payload.len() - 1);
                 let len = end - start + 1;
                 if len > 64 * 1024 {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 }
                 let header = format!(
