@@ -142,11 +142,14 @@ impl YouTubeProvider {
             body["racyCheckOk"] = Value::Bool(true);
         }
         let headers = media_headers(client);
+        let host = if client == "WEB_REMIX" {
+            "https://music.youtube.com"
+        } else {
+            "https://www.youtube.com"
+        };
         let mut request = self
             .client
-            .post(format!(
-                "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
-            ))
+            .post(format!("{host}/youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("User-Agent", &headers["User-Agent"])
             .header("X-YouTube-Client-Name", client_id)
             .header("X-YouTube-Client-Version", version)
@@ -420,6 +423,7 @@ impl MusicProvider for YouTubeProvider {
             crate::dev_log!("YouTube skipped non-video ID: {id}");
             return Ok(None);
         }
+        let mut saw_bot_or_limit = false;
         for (name, ver, client_id) in CLIENTS {
             let v = match self
                 .call("player", Value::Null, name, ver, client_id, id)
@@ -427,12 +431,22 @@ impl MusicProvider for YouTubeProvider {
             {
                 Ok(value) => value,
                 Err(error) => {
+                    let msg = error.to_string();
+                    if msg.contains("403")
+                        || msg.contains("429")
+                        || msg.to_ascii_lowercase().contains("bot")
+                    {
+                        saw_bot_or_limit = true;
+                    }
                     crate::dev_log!(
-                        "YouTube player client failed: video_id={id} client={name} error={error}"
+                        "YouTube player client failed: video_id={id} client={name} error={msg}"
                     );
                     continue;
                 }
             };
+            if v["playabilityStatus"]["status"].as_str() == Some("LOGIN_REQUIRED") {
+                saw_bot_or_limit = true;
+            }
             if let Some(fmts) = v["streamingData"]["adaptiveFormats"].as_array() {
                 let mut candidates: Vec<&Value> = fmts
                     .iter()
@@ -461,28 +475,48 @@ impl MusicProvider for YouTubeProvider {
                     };
                     match self.prober.probe(&stream.url, &stream.headers).await {
                         Ok(()) => match self.android_style_probe(&stream, &actual_client).await {
-                            Ok(()) => return Ok(Some(stream)),
-                            Err(error) => crate::dev_log!(
-                                "YouTube deep range refused: video_id={id} client={actual_client} error={error}"
-                            ),
+                            Ok(()) => {
+                                self.breaker.record_success().await;
+                                return Ok(Some(stream));
+                            }
+                            Err(error) => {
+                                if error.to_string().contains("403") {
+                                    saw_bot_or_limit = true;
+                                }
+                                crate::dev_log!(
+                                    "YouTube deep range refused: video_id={id} client={actual_client} error={error}"
+                                );
+                            }
                         },
-                        Err(error) => crate::dev_log!(
-                            "YouTube candidate refused: video_id={id} client={actual_client} error={error}"
-                        ),
+                        Err(error) => {
+                            if error.to_string().contains("403")
+                                || error.to_string().contains("429")
+                            {
+                                saw_bot_or_limit = true;
+                            }
+                            crate::dev_log!(
+                                "YouTube candidate refused: video_id={id} client={actual_client} error={error}"
+                            );
+                        }
                     }
                 }
             }
         }
         match self.resolve_deciphered(c, id).await {
-            Ok(Some(stream)) => return Ok(Some(stream)),
+            Ok(Some(stream)) => {
+                self.breaker.record_success().await;
+                return Ok(Some(stream));
+            }
             Ok(None) => {}
             Err(error) => crate::dev_log!(
                 "YouTube decipher fallback unavailable: video_id={id} error={error}"
             ),
         }
-        self.breaker
-            .record_failure(c.video_id.as_deref().unwrap_or(id))
-            .await;
+        if saw_bot_or_limit {
+            self.breaker
+                .record_failure(c.video_id.as_deref().unwrap_or(id))
+                .await;
+        }
         Ok(None)
     }
 }

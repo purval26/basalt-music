@@ -1,12 +1,119 @@
 use crate::{
-    shared_http_client, AudioQualityTier, MusicProvider, ProviderError, ResolvedStream, SourceKind,
-    TrackCandidate,
+    providers::addon::classify_container_magic, shared_http_client, AudioQualityTier,
+    MusicProvider, ProviderError, ResolvedStream, SourceKind, TrackCandidate,
 };
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::time::Duration;
 
 const UA: &str = "ObsidianMusic/3.5.3 (Android)";
+const LISTEN_BASE: &str = "https://apiv2.monochrome.st/listen/";
+const PROBE_TIMEOUT_MS: u64 = 5_000;
+
+fn encode_part(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+pub fn is_numeric_snowflake_id(id: &str) -> bool {
+    (17..=20).contains(&id.len()) && id.chars().all(|ch| ch.is_ascii_digit())
+}
+
+pub fn build_listen_url(track_id: &str, quality: &str, session: Option<&str>, attempt: u8) -> String {
+    let mut url = format!("{LISTEN_BASE}{}?q={}", encode_part(track_id), encode_part(quality));
+    if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str("&s=");
+        url.push_str(&encode_part(s));
+    }
+    if attempt > 0 {
+        url.push_str("&n=1");
+    }
+    url
+}
+
+fn build_default_track_url(track_id: &str, session: Option<&str>) -> String {
+    let mut url = format!(
+        "https://apiv2.monochrome.st/default/track/{}",
+        encode_part(track_id)
+    );
+    if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str("?s=");
+        url.push_str(&encode_part(s));
+    }
+    url
+}
+
+/// Classifies a direct `/listen` binary response from magic bytes and headers,
+/// rejecting HTML/JSON payloads. Mirrors `MonochromeSource.parseStreamFormat`.
+pub fn parse_listen_stream_format(
+    head: &[u8],
+    content_type: &str,
+    requested_quality: &str,
+    header_bitrate_kbps: Option<u32>,
+) -> Option<(AudioQualityTier, String, String, u32)> {
+    let ct = content_type.trim().to_ascii_lowercase();
+    if ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain") {
+        return None;
+    }
+    if let Some(trimmed) = head.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &head[i..]) {
+        if trimmed.starts_with(b"{") || trimmed.starts_with(b"<") {
+            return None;
+        }
+    }
+    if let Some((tier, mime, codec)) = classify_container_magic(head) {
+        let bitrate = if codec == "flac" {
+            header_bitrate_kbps.unwrap_or(0) * 1000
+        } else {
+            header_bitrate_kbps.unwrap_or(320) * 1000
+        };
+        return Some((tier, mime.into(), codec.into(), bitrate));
+    }
+    if ct.contains("flac") {
+        return Some((AudioQualityTier::Lossless, "audio/flac".into(), "flac".into(), 0));
+    }
+    if ct.contains("mp4") || ct.contains("aac") {
+        let kbps = header_bitrate_kbps.unwrap_or(if requested_quality == "low" { 96 } else { 320 });
+        return Some((AudioQualityTier::High, "audio/mp4".into(), "aac".into(), kbps * 1000));
+    }
+    if ct.contains("mpeg") {
+        return Some((
+            AudioQualityTier::High,
+            "audio/mpeg".into(),
+            "mp3".into(),
+            header_bitrate_kbps.unwrap_or(320) * 1000,
+        ));
+    }
+    if ct.contains("ogg") || ct.contains("opus") {
+        return Some((
+            AudioQualityTier::Standard,
+            "audio/ogg".into(),
+            "ogg".into(),
+            header_bitrate_kbps.unwrap_or(160) * 1000,
+        ));
+    }
+    match requested_quality {
+        "lossless" => Some((AudioQualityTier::Lossless, "audio/flac".into(), "flac".into(), 0)),
+        "high" => Some((
+            AudioQualityTier::High,
+            "audio/mp4".into(),
+            "aac".into(),
+            header_bitrate_kbps.unwrap_or(320) * 1000,
+        )),
+        _ => Some((
+            AudioQualityTier::Standard,
+            "audio/mp4".into(),
+            "aac".into(),
+            header_bitrate_kbps.unwrap_or(96) * 1000,
+        )),
+    }
+}
+
+enum ProbeOutcome {
+    Found(ResolvedStream),
+    SessionRequired(String),
+    NotFoundOnListen,
+    RetryNext,
+}
 
 #[derive(Clone)]
 pub struct MonochromeProvider {
@@ -152,26 +259,90 @@ impl MonochromeProvider {
             v["expires"].as_str().map(str::to_owned),
         ))
     }
-    async fn get(&self, url: &str) -> Result<Value, ProviderError> {
+    async fn probe_stream(
+        &self,
+        candidate: &TrackCandidate,
+        probe_url: &str,
+        requested_quality: &str,
+    ) -> ProbeOutcome {
         crate::dev_log!(
-            "Monochrome API request: endpoint={}",
-            url.split('?').next().unwrap_or(url)
+            "Monochrome stream probe: endpoint={}",
+            probe_url.split('?').next().unwrap_or(probe_url)
         );
-        let response = self
+        let response = match self
             .client
-            .get(url)
+            .get(probe_url)
+            .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
             .header("User-Agent", UA)
+            .header("Accept", "audio/*, */*")
+            .header(reqwest::header::RANGE, "bytes=0-63")
             .send()
-            .await?;
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED
-            || status == reqwest::StatusCode::FORBIDDEN
+            .await
         {
-            return Err(ProviderError::Unavailable(format!(
-                "Monochrome session required (HTTP {status})"
-            )));
+            Ok(resp) => resp,
+            Err(error) => {
+                crate::dev_log!("Monochrome probe error: {error}");
+                return ProbeOutcome::RetryNext;
+            }
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            let body = response.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || body.to_ascii_uppercase().contains("SESSION_REQUIRED")
+            {
+                return ProbeOutcome::SessionRequired(format!(
+                    "Monochrome session required (HTTP {status})"
+                ));
+            }
+            return ProbeOutcome::RetryNext;
         }
-        Ok(response.error_for_status()?.json().await?)
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return if probe_url.starts_with(LISTEN_BASE) {
+                ProbeOutcome::NotFoundOnListen
+            } else {
+                ProbeOutcome::RetryNext
+            };
+        }
+        if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+            crate::dev_log!("Monochrome probe returned HTTP {status}");
+            return ProbeOutcome::RetryNext;
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let header_bitrate = response
+            .headers()
+            .get("X-Bitrate")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|b| *b > 0);
+        let head = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                crate::dev_log!("Monochrome probe body read error: {error}");
+                return ProbeOutcome::RetryNext;
+            }
+        };
+        let Some((quality, mime_type, codec, bitrate)) =
+            parse_listen_stream_format(&head, &content_type, requested_quality, header_bitrate)
+        else {
+            crate::dev_log!("Monochrome rejected non-audio payload (ct={content_type})");
+            return ProbeOutcome::RetryNext;
+        };
+        ProbeOutcome::Found(ResolvedStream {
+            candidate: candidate.clone(),
+            source_kind: SourceKind::Monochrome,
+            quality,
+            url: probe_url.to_owned(),
+            mime_type,
+            codec,
+            bitrate,
+            headers: HashMap::from([("User-Agent".into(), UA.into())]),
+        })
     }
 }
 
@@ -202,49 +373,30 @@ impl MusicProvider for MonochromeProvider {
         } else {
             &c.provider_id
         };
-        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-        let mut url = format!("https://apiv2.monochrome.st/listen/{encoded_id}?q=lossless");
-        if let Some(s) = &self.session {
-            url.push_str("&s=");
-            url.push_str(&url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>())
+        let session = self.session.as_deref();
+        let is_snowflake = is_numeric_snowflake_id(id);
+        let mut candidates = vec![build_listen_url(id, "lossless", session, 0)];
+        if is_snowflake {
+            candidates.push(build_default_track_url(id, session));
         }
-        let v = self.get(&url).await?;
-        let mut stream = v["url"]
-            .as_str()
-            .or(v["streamUrl"].as_str())
-            .map(str::to_owned);
-        if stream.is_none()
-            && id.len() >= 17
-            && id.len() <= 20
-            && id.chars().all(|ch| ch.is_ascii_digit())
-        {
-            let mut fallback = format!("https://apiv2.monochrome.st/default/track/{encoded_id}");
-            if let Some(s) = &self.session {
-                fallback.push_str("?s=");
-                fallback.push_str(
-                    &url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>(),
-                );
+        candidates.push(build_listen_url(id, "lossless", session, 1));
+        let mut skip_listen_retries = false;
+        for probe_url in candidates {
+            if skip_listen_retries && probe_url.starts_with(LISTEN_BASE) {
+                continue;
             }
-            let f = self.get(&fallback).await?;
-            stream = f["url"].as_str().map(str::to_owned);
+            match self.probe_stream(c, &probe_url, "lossless").await {
+                ProbeOutcome::Found(stream) => return Ok(Some(stream)),
+                ProbeOutcome::SessionRequired(msg) => {
+                    return Err(ProviderError::Unavailable(msg));
+                }
+                ProbeOutcome::NotFoundOnListen => {
+                    skip_listen_retries = true;
+                }
+                ProbeOutcome::RetryNext => {}
+            }
         }
-        let Some(url) = stream else { return Ok(None) };
-        let quality = match v["quality"].as_str().unwrap_or("lossless") {
-            "hi_res_lossless" | "hires_lossless" => AudioQualityTier::HiResLossless,
-            "high" => AudioQualityTier::High,
-            "low" => AudioQualityTier::Standard,
-            _ => AudioQualityTier::Lossless,
-        };
-        Ok(Some(ResolvedStream {
-            candidate: c.clone(),
-            source_kind: SourceKind::Monochrome,
-            quality,
-            url,
-            mime_type: v["mimeType"].as_str().unwrap_or("audio/flac").into(),
-            codec: v["codec"].as_str().unwrap_or("flac").into(),
-            bitrate: v["bitrate"].as_u64().unwrap_or(0) as u32,
-            headers: HashMap::from([("User-Agent".into(), UA.into())]),
-        }))
+        Ok(None)
     }
 }
 
@@ -320,5 +472,20 @@ mod tests {
         assert_eq!(items[0].id, "mono_abc");
         assert_eq!(items[0].artist, "Badshah");
         assert_eq!(items[0].duration_ms, 190_000);
+    }
+
+    #[test]
+    fn classifies_direct_listen_binary_and_rejects_json_html() {
+        let flac = parse_listen_stream_format(b"fLaC\x00\x00\x00\x22", "audio/flac", "lossless", Some(1411))
+            .expect("flac accepted");
+        assert_eq!(flac.0, AudioQualityTier::Lossless);
+        assert_eq!(flac.2, "flac");
+        assert!(parse_listen_stream_format(br#"{"url":"x"}"#, "application/json", "lossless", None).is_none());
+        assert!(parse_listen_stream_format(b"<html>err</html>", "text/html", "lossless", None).is_none());
+        assert!(parse_listen_stream_format(br#"{"error":"SESSION_REQUIRED"}"#, "application/octet-stream", "lossless", None).is_none());
+        assert_eq!(
+            build_listen_url("x:abc", "lossless", Some("tok 1"), 1),
+            "https://apiv2.monochrome.st/listen/x%3Aabc?q=lossless&s=tok+1&n=1"
+        );
     }
 }

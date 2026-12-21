@@ -73,10 +73,26 @@ pub fn rewrite_320(url: &str, enabled: bool) -> String {
     if !enabled {
         return url.to_owned();
     }
-    let lower = url.to_ascii_lowercase();
-    for suffix in ["_48.", "_96.", "_160.", "_320."] {
-        if let Some(index) = lower.rfind(suffix) {
-            return format!("{}_320{}", &url[..index], &url[index + suffix.len() - 1..]);
+    let (path, query) = match url.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (url, None),
+    };
+    let Some(dot) = path.rfind('.') else {
+        return url.to_owned();
+    };
+    let stem = &path[..dot];
+    let ext = &path[dot..];
+    let ext_lower = ext.to_ascii_lowercase();
+    if !matches!(ext_lower.as_str(), ".mp4" | ".m4a" | ".aac" | ".mp3") {
+        return url.to_owned();
+    }
+    for suffix in ["_48", "_96", "_160", "_320"] {
+        if stem.ends_with(suffix) {
+            let rewritten = format!("{}_320{ext}", &stem[..stem.len() - suffix.len()]);
+            return match query {
+                Some(q) => format!("{rewritten}?{q}"),
+                None => rewritten,
+            };
         }
     }
     url.to_owned()
@@ -128,20 +144,33 @@ impl JioSaavnProvider {
             .header("Accept", "application/json")
             .header("X-Forwarded-For", "49.36.0.1")
             .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        let result = match response {
-            Ok(response) => response.json().await.map_err(ProviderError::from),
-            Err(error) => Err(ProviderError::from(error)),
+            .await;
+        let (result, count_failure) = match response {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    match resp.json().await {
+                        Ok(v) => (Ok(v), false),
+                        Err(e) => (Err(ProviderError::from(e)), true),
+                    }
+                } else {
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    (
+                        Err(ProviderError::Network(format!("JioSaavn HTTP {status}"))),
+                        retryable,
+                    )
+                }
+            }
+            Err(error) => (Err(ProviderError::from(error)), true),
         };
-        if result.is_err() {
+        if count_failure {
             if self.failures.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
                 self.failures.store(0, Ordering::Relaxed);
                 if let Ok(mut slot) = self.cooldown_until.lock() {
                     *slot = Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
                 }
             }
-        } else {
+        } else if result.is_ok() {
             self.failures.store(0, Ordering::Relaxed);
         }
         if let Err(error) = &result {
@@ -296,5 +325,17 @@ mod tests {
             "Rock & Roll '26 \"Live\" →"
         );
         assert_eq!(decode_html_entities("Clean Title"), "Clean Title");
+    }
+
+    #[test]
+    fn rewrite_320_is_anchored_to_audio_extension() {
+        assert_eq!(
+            rewrite_320("https://aac.saavncdn.com/123/abc_96.mp4?token=x_96.foo", true),
+            "https://aac.saavncdn.com/123/abc_320.mp4?token=x_96.foo"
+        );
+        assert_eq!(
+            rewrite_320("https://aac.saavncdn.com/123/abc_96.jpg", true),
+            "https://aac.saavncdn.com/123/abc_96.jpg"
+        );
     }
 }

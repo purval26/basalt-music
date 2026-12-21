@@ -39,6 +39,7 @@ pub fn shared_http_client() -> reqwest::Client {
                 .pool_max_idle_per_host(12)
                 .pool_idle_timeout(Duration::from_secs(120))
                 .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
                 .build()
                 .expect("valid shared HTTP client")
         })
@@ -172,17 +173,41 @@ pub trait MusicProvider: Send + Sync {
 pub struct GlobalBotBreaker {
     failures: Mutex<VecDeque<(Instant, String)>>,
     until: Mutex<Option<Instant>>,
+    half_open_probe: Mutex<bool>,
     epoch: Mutex<u32>,
 }
 impl GlobalBotBreaker {
     pub async fn allow(&self) -> bool {
-        self.until
-            .lock()
-            .await
-            .map_or(true, |until| Instant::now() >= until)
+        let mut probe = self.half_open_probe.lock().await;
+        if *probe {
+            return false;
+        }
+        let mut until = self.until.lock().await;
+        match *until {
+            None => true,
+            Some(deadline) if Instant::now() < deadline => false,
+            Some(_) => {
+                // Cooldown elapsed: allow a single HALF_OPEN probe request.
+                *probe = true;
+                *until = None;
+                true
+            }
+        }
+    }
+    pub async fn record_success(&self) {
+        *self.half_open_probe.lock().await = false;
+        *self.until.lock().await = None;
+        *self.epoch.lock().await = 0;
+        self.failures.lock().await.clear();
     }
     pub async fn record_failure(&self, video_id: &str) {
         let now = Instant::now();
+        let was_half_open = {
+            let mut probe = self.half_open_probe.lock().await;
+            let was = *probe;
+            *probe = false;
+            was
+        };
         let mut failures = self.failures.lock().await;
         while failures
             .front()
@@ -190,11 +215,13 @@ impl GlobalBotBreaker {
         {
             failures.pop_front();
         }
-        if failures.iter().any(|(_, id)| id == video_id) {
-            return;
+        if !was_half_open {
+            if failures.iter().any(|(_, id)| id == video_id) {
+                return;
+            }
+            failures.push_back((now, video_id.to_owned()));
         }
-        failures.push_back((now, video_id.to_owned()));
-        if failures.len() >= 2 {
+        if was_half_open || failures.len() >= 2 {
             let mut epoch = self.epoch.lock().await;
             let backoff = [30, 120, 600][(*epoch as usize).min(2)];
             *epoch += 1;
@@ -276,6 +303,14 @@ impl StreamHealthProber {
         url: &str,
         headers: &HashMap<String, String>,
     ) -> Result<(), ProviderError> {
+        self.probe_with_cooldowns(url, headers, None).await
+    }
+    pub async fn probe_with_cooldowns(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        cooldowns: Option<&Cooldowns>,
+    ) -> Result<(), ProviderError> {
         let mut request = self
             .client
             .get(url)
@@ -285,14 +320,31 @@ impl StreamHealthProber {
             request = request.header(name, value);
         }
         let mut response = request.send().await?;
-        if !response.status().is_success()
-            && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-        {
-            crate::dev_log!("stream probe failed: status={}", response.status());
+        let status = response.status();
+        if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Some(cd) = cooldowns {
+                cd.record_http(url, status.as_u16()).await;
+            }
+            crate::dev_log!("stream probe failed: status={status}");
             return Err(ProviderError::Response(format!(
-                "stream probe returned {}",
-                response.status()
+                "stream probe returned {status}"
             )));
+        }
+        if let Some(ct) = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase())
+        {
+            if ct.contains("text/html")
+                || ct.contains("application/json")
+                || ct.contains("text/plain")
+            {
+                crate::dev_log!("stream probe rejected non-audio content-type: {ct}");
+                return Err(ProviderError::Response(format!(
+                    "stream probe returned non-audio content-type: {ct}"
+                )));
+            }
         }
         let _ = response.chunk().await?;
         Ok(())
@@ -367,11 +419,18 @@ impl SourceResolver {
         providers: Vec<Arc<dyn MusicProvider>>,
         breaker: Arc<GlobalBotBreaker>,
     ) -> Self {
+        Self::with_state(providers, breaker, Arc::new(Cooldowns::default()))
+    }
+    pub fn with_state(
+        providers: Vec<Arc<dyn MusicProvider>>,
+        breaker: Arc<GlobalBotBreaker>,
+        cooldowns: Arc<Cooldowns>,
+    ) -> Self {
         Self {
             providers,
             breaker,
             prober: StreamHealthProber::default(),
-            cooldowns: Arc::new(Cooldowns::default()),
+            cooldowns,
         }
     }
     pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
@@ -465,11 +524,20 @@ impl SourceResolver {
             if auth_blocked.contains(&sibling.source_kind) {
                 continue;
             }
-            // Once we have a verified stream from a provider (e.g. JioSaavn High),
-            // stop trying more siblings of the same or lower-ranked provider so we
-            // don't waste seconds or unnecessarily trip the YouTube bot breaker.
+            // Once we have a verified lossless stream, skip same/lower ranks.
+            // If we only have a lossy High stream from a rank-0 Addon, still allow
+            // Monochrome (rank 1) to upgrade to Lossless while skipping JioSaavn/YouTube.
             if let Some(current) = best.as_ref() {
-                if source_rank(sibling.source_kind) >= source_rank(current.source_kind) {
+                let sib_rank = source_rank(sibling.source_kind);
+                if current.quality >= AudioQualityTier::Lossless
+                    && sib_rank >= source_rank(current.source_kind)
+                {
+                    continue;
+                }
+                if current.quality >= AudioQualityTier::High
+                    && sib_rank >= source_rank(current.source_kind)
+                    && sib_rank > source_rank(SourceKind::Monochrome)
+                {
                     continue;
                 }
             }
@@ -491,7 +559,11 @@ impl SourceResolver {
                             );
                             continue;
                         }
-                        if let Err(error) = self.prober.probe(&stream.url, &stream.headers).await {
+                        if let Err(error) = self
+                            .prober
+                            .probe_with_cooldowns(&stream.url, &stream.headers, Some(&self.cooldowns))
+                            .await
+                        {
                             self.cooldowns.record_url_failure(&stream.url).await;
                             crate::dev_log!("stream rejected before selection: source={:?} quality={:?} error={error}", stream.source_kind, stream.quality);
                             continue;
@@ -591,6 +663,21 @@ mod tests {
         breaker.record_failure("e").await;
         breaker.record_failure("f").await;
         assert!((599_000..=600_000).contains(&breaker.remaining_ms().await));
+        breaker.record_success().await;
+        assert_eq!(breaker.remaining_ms().await, 0);
+        assert!(breaker.allow().await);
+    }
+    #[tokio::test]
+    async fn breaker_half_open_allows_single_probe() {
+        let breaker = GlobalBotBreaker::default();
+        breaker.record_failure("x").await;
+        breaker.record_failure("y").await;
+        assert!(!breaker.allow().await);
+        *breaker.until.lock().await = Some(Instant::now() - Duration::from_millis(1));
+        assert!(breaker.allow().await);
+        assert!(!breaker.allow().await);
+        breaker.record_success().await;
+        assert!(breaker.allow().await);
     }
     #[test]
     fn folds_diacritics_and_ranks_addon_first() {
