@@ -1,3 +1,4 @@
+pub mod automix;
 mod decoder;
 pub mod download;
 mod dsp;
@@ -5,6 +6,13 @@ mod engine;
 mod mixer;
 mod processor;
 mod state;
+
+pub use automix::{
+    assess_transition_tier, plan_transition, plan_wsola_transition, CrossfadeMode, EnergySample,
+    FilterTransitionVariant, MixCandidate, MixOutAnchor, PlanRequest, PlannedTransitionStyle,
+    RankedMixCandidate, TrackAnalysis, TransitionPlan, TransitionPolicyVerdict, TransitionTier,
+    TransitionTrackInfo, WsolaPlanResult,
+};
 
 pub use decoder::{AudioDecoder, TrackInfo};
 pub use download::{
