@@ -5,6 +5,7 @@ pub mod dsp;
 mod engine;
 pub mod flac;
 pub mod flac_cache;
+pub mod output_policy;
 mod mixer;
 mod processor;
 mod state;
@@ -43,6 +44,11 @@ pub use mixer::{
 };
 pub use processor::FloatAudioProcessor;
 pub use state::{PlaybackSnapshot, PlaybackState};
+pub use output_policy::{
+    classify_route_kind, evaluate_output_policy_status, infer_bluetooth_codec_hint,
+    resolve_bit_perfect_encoding, should_use_float_output, AudioOutputPolicyStatus,
+    AudioRouteKind, OutputPcmMode, PcmEncoding,
+};
 pub use wasapi_exclusive::{
     detect_spatial_capabilities, list_output_devices, AudioOutputDeviceInfo, AudioOutputMode,
     SpatialSoundCapabilities,

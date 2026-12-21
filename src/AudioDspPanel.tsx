@@ -26,6 +26,40 @@ export interface JadooDspSettings {
   hdrMode: HdrMode;
 }
 
+type AudioRouteKind = "speaker" | "wired" | "usb" | "bluetooth" | "hdmi" | "other";
+type PcmEncoding = "pcm16Bit" | "pcm24BitPacked" | "pcm32Bit" | "pcmFloat";
+
+interface AudioOutputPolicyStatus {
+  activeEndpointName: string;
+  routeKind: AudioRouteKind;
+  outputMode: AudioOutputMode;
+  allowFloatOutput: boolean;
+  recommendedEncoding: PcmEncoding;
+  outputExact: boolean;
+  outputExactDetail: string;
+  hardwareBitPerfect: boolean;
+  hardwareBitPerfectDetail: string;
+  dolbyAtmosDecoderAvailable: boolean;
+  bluetoothCodecHint: string | null;
+  dspFormat: string;
+}
+
+const ROUTE_LABELS: Record<AudioRouteKind, string> = {
+  speaker: "Built-in Speaker",
+  wired: "Wired Headphones",
+  usb: "USB DAC",
+  bluetooth: "Bluetooth",
+  hdmi: "HDMI / Display",
+  other: "Audio Output",
+};
+
+const ENCODING_LABELS: Record<PcmEncoding, string> = {
+  pcm16Bit: "PCM16",
+  pcm24BitPacked: "PCM24",
+  pcm32Bit: "PCM32",
+  pcmFloat: "Float32",
+};
+
 interface AudioOutputDeviceInfo {
   name: string;
   isDefault: boolean;
@@ -33,6 +67,7 @@ interface AudioOutputDeviceInfo {
   maxSampleRate: number;
   channels: number;
   supportsExclusive: boolean;
+  routeKind: AudioRouteKind;
 }
 
 interface SpatialSoundCapabilities {
@@ -77,6 +112,7 @@ export function AudioDspPanel({
   const [spatialCaps, setSpatialCaps] = useState<SpatialSoundCapabilities | null>(null);
   const [opusSupported, setOpusSupported] = useState<boolean | null>(null);
   const [normGain, setNormGain] = useState<number>(1.0);
+  const [policy, setPolicy] = useState<AudioOutputPolicyStatus | null>(null);
   const [modeError, setModeError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -102,6 +138,10 @@ export function AudioDspPanel({
     void invoke<boolean>("is_opus_supported")
       .then(setOpusSupported)
       .catch(() => {});
+
+    void invoke<AudioOutputPolicyStatus>("get_audio_output_policy_status")
+      .then(setPolicy)
+      .catch(() => {});
   }, []);
 
   const updateSettings = (patch: Partial<JadooDspSettings>) => {
@@ -120,6 +160,7 @@ export function AudioDspPanel({
     try {
       const active = await invoke<AudioOutputMode>("set_audio_output_mode", { mode });
       setOutputMode(active);
+      void invoke<AudioOutputPolicyStatus>("get_audio_output_policy_status").then(setPolicy).catch(() => {});
     } catch (error) {
       setModeError(String(error));
       void invoke<AudioOutputMode>("get_audio_output_mode")
@@ -160,6 +201,26 @@ export function AudioDspPanel({
         {defaultDevice && (
           <span className="status-chip" title={defaultDevice.name}>
             {shortDeviceName} ({Math.round(defaultDevice.maxSampleRate / 1000)} kHz)
+          </span>
+        )}
+        {policy && (
+          <span className="status-chip" title={policy.hardwareBitPerfectDetail}>
+            Route: {ROUTE_LABELS[policy.routeKind]} · {ENCODING_LABELS[policy.recommendedEncoding]}
+          </span>
+        )}
+        {policy?.bluetoothCodecHint && (
+          <span className="status-chip">{policy.bluetoothCodecHint}</span>
+        )}
+        {policy && (
+          <span
+            className={policy.hardwareBitPerfect ? "status-chip active" : "status-chip"}
+            title={policy.outputExactDetail}
+          >
+            {policy.hardwareBitPerfect
+              ? "Bit-Perfect"
+              : policy.outputExact
+                ? "Rate Exact"
+                : "Shared Mixer"}
           </span>
         )}
         <span className={opusSupported ? "status-chip active" : "status-chip"}>

@@ -1,6 +1,8 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 
+use crate::output_policy::{classify_route_kind, AudioRouteKind};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioOutputMode {
@@ -18,6 +20,7 @@ pub struct AudioOutputDeviceInfo {
     pub max_sample_rate: u32,
     pub channels: u16,
     pub supports_exclusive: bool,
+    pub route_kind: AudioRouteKind,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -69,6 +72,7 @@ pub fn list_output_devices() -> Vec<AudioOutputDeviceInfo> {
             max_sr = cfg.sample_rate().0;
             channels = cfg.channels();
         }
+        let route_kind = classify_route_kind(&name);
         out.push(AudioOutputDeviceInfo {
             name,
             is_default,
@@ -76,6 +80,7 @@ pub fn list_output_devices() -> Vec<AudioOutputDeviceInfo> {
             max_sample_rate: max_sr,
             channels,
             supports_exclusive: cfg!(target_os = "windows"),
+            route_kind,
         });
     }
     out

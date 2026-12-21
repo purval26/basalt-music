@@ -1,9 +1,9 @@
 mod auth_bridge;
 use obsidian_audio::{
-    analyze_file, compute_iso226_contour_db, detect_spatial_capabilities,
+    analyze_file, compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
     download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
     list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
-    AudioOutputMode, CrossfadeMode, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
+    AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
     PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TransitionTrackInfo,
 };
 use obsidian_db::{
@@ -2258,6 +2258,16 @@ fn get_spatial_sound_capabilities() -> SpatialSoundCapabilities {
 }
 
 #[tauri::command]
+fn get_audio_output_policy_status(audio: State<'_, AudioEngine>) -> AudioOutputPolicyStatus {
+    let snap = audio.snapshot();
+    let src_sr = snap.track.as_ref().map(|t| t.sample_rate);
+    let src_bits = snap.track.as_ref().map(|t| t.bits_per_sample as u8);
+    let out_sr = (snap.output_sample_rate > 0).then_some(snap.output_sample_rate);
+    evaluate_output_policy_status(audio.output_mode(), src_sr, src_bits, out_sr)
+}
+
+
+#[tauri::command]
 fn is_opus_supported() -> bool {
     is_opus_decoder_available()
 }
@@ -2475,6 +2485,7 @@ pub fn run() {
             get_audio_output_mode,
             set_audio_output_mode,
             get_spatial_sound_capabilities,
+            get_audio_output_policy_status,
             is_opus_supported,
             get_auth_bridge_status,
             set_spotify_sp_dc,
