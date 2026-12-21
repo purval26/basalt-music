@@ -18,6 +18,7 @@ tauri-plugin-single-instance = "2"
 obsidian-audio = { path = "../crates/obsidian-audio" }
 obsidian-providers = { path = "../crates/obsidian-providers" }
 obsidian-db = { path = "../crates/obsidian-db" }
+obsidian-lyrics = { path = "../crates/obsidian-lyrics" }
 serde = { version = "1", features = ["derive"] }
 reqwest = { version = "0.12", features = ["rustls-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time"] }

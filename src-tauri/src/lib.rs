@@ -1666,6 +1666,44 @@ fn reset_eq(audio: State<'_, AudioEngine>) {
     audio.reset_eq();
 }
 
+#[tauri::command]
+async fn fetch_lyrics(
+    request: obsidian_lyrics::LyricsRequest,
+) -> Result<Option<obsidian_lyrics::LyricsResult>, String> {
+    dev_log!(
+        "IPC fetch_lyrics title={:?} artist={:?} duration_ms={}",
+        request.title,
+        request.artist,
+        request.duration_ms
+    );
+    Ok(obsidian_lyrics::LyricsRepository::lyrics(request).await)
+}
+
+#[tauri::command]
+async fn fetch_lyrics_from_source(
+    source: obsidian_lyrics::LyricsSource,
+    video_id: String,
+    title: String,
+    artist: String,
+    duration_ms: i64,
+    album: Option<String>,
+    isrc: Option<String>,
+) -> Result<Option<obsidian_lyrics::LyricsResult>, String> {
+    dev_log!(
+        "IPC fetch_lyrics_from_source source={source:?} title={title:?} artist={artist:?}"
+    );
+    Ok(obsidian_lyrics::LyricsRepository::fetch_specific(
+        source,
+        &video_id,
+        &title,
+        &artist,
+        duration_ms,
+        album.as_deref(),
+        isrc.as_deref(),
+    )
+    .await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1689,6 +1727,8 @@ pub fn run() {
             set_eq_enabled,
             set_eq_band,
             reset_eq,
+            fetch_lyrics,
+            fetch_lyrics_from_source,
             search_tracks,
             resolve_and_play,
             queue_remote_next,

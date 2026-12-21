@@ -1,4 +1,5 @@
 pub mod clock;
+pub mod fetch;
 pub mod lookup;
 pub mod lrc;
 pub mod models;
@@ -7,6 +8,11 @@ pub mod runs;
 pub mod ttml;
 
 pub use clock::AnchorClock;
+pub use fetch::{
+    artist_for_lyrics_search, for_lyrics_search, BetterLyrics, BiniLyrics, LrcLib, LrcRed,
+    LyricsPlus, LyricsRepository, LyricsRequest, LyricsResult, YouTubeMusicLyrics,
+    YouTubeTranscriptLyrics, SUPPORTED_SOURCES,
+};
 pub use lookup::LyricLineLookup;
 pub use lrc::{decode_entities, karaoke, parse_enhanced_lrc, parse_lrc};
 pub use models::{
