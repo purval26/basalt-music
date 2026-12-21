@@ -12,6 +12,10 @@ const CALLBACK_HOST: &str = "obsidian.auth.local";
 const SPOTIFY_WINDOW: &str = "auth-spotify";
 const MONOCHROME_WINDOW: &str = "auth-monochrome";
 const POTOKEN_WINDOW: &str = "auth-potoken";
+const YOUTUBE_LOGIN_WINDOW: &str = "auth-youtube-login";
+const YOUTUBE_LOGIN_TIMEOUT_SECS: u64 = 180;
+const YOUTUBE_LOGIN_URL: &str =
+    "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 
 const SPOTIFY_DEFAULT_TTL_MS: u64 = 3_600_000;
 const POTOKEN_TTL_MS: u64 = 15 * 60_000;
@@ -59,6 +63,8 @@ pub struct AuthBridgeStatus {
     pub monochrome_session_expires: Option<String>,
     pub po_token_cached_count: usize,
     pub po_token_manual_set: bool,
+    pub youtube_logged_in: bool,
+    pub youtube_visitor_data_set: bool,
 }
 
 #[derive(Clone, Default)]
@@ -68,6 +74,9 @@ pub struct AuthBridgeState {
     spotify_client_token: Arc<RwLock<Option<(String, u64)>>>,
     spotify_pending: Arc<Mutex<Option<oneshot::Sender<Result<CachedSpotifyToken, String>>>>>,
     monochrome_expires: Arc<RwLock<Option<String>>>,
+    youtube_cookie: Arc<RwLock<Option<String>>>,
+    youtube_visitor_data: Arc<RwLock<Option<String>>>,
+    youtube_login_pending: Arc<Mutex<Option<oneshot::Sender<Result<(String, Option<String>), String>>>>>,
     monochrome_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
     po_token_cache: Arc<RwLock<HashMap<String, PoTokenEntry>>>,
     manual_po_token: Arc<RwLock<Option<String>>>,
@@ -81,6 +90,8 @@ pub struct PersistedAuthState {
     pub monochrome_session: Option<String>,
     pub monochrome_expires: Option<String>,
     pub manual_po_token: Option<String>,
+    pub youtube_cookie: Option<String>,
+    pub youtube_visitor_data: Option<String>,
 }
 
 pub fn auth_state_path(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -143,6 +154,8 @@ impl AuthBridgeState {
             .is_some_and(|s| !s.trim().is_empty());
 
         AuthBridgeStatus {
+            youtube_logged_in: self.get_youtube_cookie().as_deref().is_some_and(has_youtube_apisid),
+            youtube_visitor_data_set: self.get_youtube_visitor_data().is_some(),
             spotify_sp_dc_set: sp_dc_set,
             spotify_token_ready: spotify_token.is_some(),
             spotify_token_expires_at_ms: spotify_token.map(|t| t.expires_at_ms),
@@ -200,6 +213,8 @@ impl AuthBridgeState {
             monochrome_session,
             monochrome_expires: self.monochrome_expires.read().ok().and_then(|g| g.clone()),
             manual_po_token: self.manual_po_token.read().ok().and_then(|g| g.clone()),
+            youtube_cookie: self.get_youtube_cookie(),
+            youtube_visitor_data: self.get_youtube_visitor_data(),
         }
     }
 
@@ -208,6 +223,7 @@ impl AuthBridgeState {
         self.set_monochrome_expires(saved.monochrome_expires.clone());
         self.set_manual_po_token(saved.manual_po_token.clone());
         obsidian_providers::set_youtube_po_token(saved.manual_po_token.clone());
+        self.set_youtube_session(saved.youtube_cookie.clone(), saved.youtube_visitor_data.clone());
     }
 
     pub fn active_po_token(&self) -> Option<String> {
@@ -234,6 +250,115 @@ impl AuthBridgeState {
             g.clear();
         }
         obsidian_providers::set_youtube_po_token(None);
+        self.set_youtube_session(None, None);
+    }
+
+
+    pub fn set_youtube_session(&self, cookie: Option<String>, visitor_data: Option<String>) {
+        if let Ok(mut g) = self.youtube_cookie.write() {
+            *g = cookie.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        }
+        if let Ok(mut g) = self.youtube_visitor_data.write() {
+            *g = visitor_data.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty() && v != "null");
+        }
+    }
+
+    pub fn get_youtube_cookie(&self) -> Option<String> {
+        self.youtube_cookie.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_youtube_visitor_data(&self) -> Option<String> {
+        self.youtube_visitor_data.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Opens an isolated WebView2 window for Google / YouTube Music sign-in (mirrors Android
+    /// `YouTubeLoginDialog.kt`). Returns captured `(cookie, visitor_data)` strictly through
+    /// an intercepted `https://obsidian.auth.local/youtube-login?...` navigation.
+    pub async fn login_youtube_music(&self, app: &AppHandle) -> Result<(String, Option<String>), String> {
+        if let Some(existing) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
+            let _ = existing.close();
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut slot = self.youtube_login_pending.lock().await;
+            *slot = Some(tx);
+        }
+
+        let probe_script = r#"
+(function() {
+  if (window.__obsidianYtLoginInstalled) return;
+  window.__obsidianYtLoginInstalled = true;
+  var check = function() {
+    try {
+      if (location.hostname !== 'music.youtube.com') return;
+      var cookie = document.cookie || '';
+      if (!/(?:^|;s*)(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID)=/.test(cookie)) return;
+      var visitor = '';
+      try {
+        if (window.ytcfg && typeof window.ytcfg.get === 'function') {
+          visitor = window.ytcfg.get('VISITOR_DATA') || '';
+        }
+      } catch (_) {}
+      var u = 'https://obsidian.auth.local/youtube-login?cookie=' +
+        encodeURIComponent(cookie) + '&visitor=' + encodeURIComponent(String(visitor));
+      location.href = u;
+    } catch (_) {}
+  };
+  setInterval(check, 1500);
+})();
+"#;
+
+        let url: tauri::Url = YOUTUBE_LOGIN_URL
+            .parse()
+            .map_err(|e| format!("Invalid YouTube login URL: {e}"))?;
+        let pending = Arc::clone(&self.youtube_login_pending);
+        let state_clone = self.clone();
+
+        WebviewWindowBuilder::new(app, YOUTUBE_LOGIN_WINDOW, WebviewUrl::External(url))
+            .title("Sign in to YouTube Music")
+            .inner_size(480.0, 680.0)
+            .initialization_script(probe_script)
+            .on_navigation(move |nav_url| {
+                if nav_url.host_str() == Some("obsidian.auth.local")
+                    && nav_url.path() == "/youtube-login"
+                {
+                    let mut cookie = None;
+                    let mut visitor = None;
+                    for (k, v) in nav_url.query_pairs() {
+                        if k == "cookie" {
+                            cookie = Some(v.into_owned());
+                        } else if k == "visitor" {
+                            visitor = Some(v.into_owned());
+                        }
+                    }
+                    if let Some(c) = cookie.filter(|c| has_youtube_apisid(c)) {
+                        state_clone.set_youtube_session(Some(c.clone()), visitor.clone());
+                        if let Ok(mut guard) = pending.try_lock() {
+                            if let Some(sender) = guard.take() {
+                                let _ = sender.send(Ok((c, visitor)));
+                            }
+                        }
+                    }
+                    return false;
+                }
+                true
+            })
+            .build()
+            .map_err(|e| format!("Failed to open YouTube login WebView2: {e}"))?;
+
+        let result = tokio::time::timeout(Duration::from_secs(YOUTUBE_LOGIN_TIMEOUT_SECS), rx).await;
+        if let Some(w) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
+            let _ = w.close();
+        }
+        match result {
+            Ok(Ok(Ok(pair))) => Ok(pair),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("YouTube login bridge channel closed".to_owned()),
+            Err(_) => {
+                let _ = self.youtube_login_pending.lock().await.take();
+                Err("YouTube login timed out (you can also paste a music.youtube.com Cookie header)".to_owned())
+            }
+        }
     }
 
     pub async fn harvest_spotify_token(&self, app: &AppHandle) -> Result<CachedSpotifyToken, String> {
@@ -663,6 +788,26 @@ fn parse_spotify_payload(payload: &str) -> Result<CachedSpotifyToken, String> {
     })
 }
 
+
+pub fn has_youtube_apisid(cookie: &str) -> bool {
+    extract_youtube_sapisid(cookie).is_some()
+}
+
+pub fn extract_youtube_sapisid(cookie: &str) -> Option<String> {
+    for part in cookie.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let key = k.trim();
+            if matches!(key, "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID") {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,10 +823,23 @@ mod tests {
                 assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
     }
 
+
+    #[test]
+    fn extracts_youtube_sapisid_from_cookie_header() {
+        assert!(!has_youtube_apisid("PREF=tz=UTC; CONSENT=YES+1"));
+        assert_eq!(
+            extract_youtube_sapisid("PREF=tz=UTC; SAPISID=abc123/def; __Secure-3PAPISID=xyz"),
+            Some("abc123/def".to_owned())
+        );
+        assert!(has_youtube_apisid("__Secure-1PAPISID=tok_value"));
+    }
+
     #[test]
     fn persisted_auth_state_round_trips_and_clears() {
         let path = std::env::temp_dir().join("obsidian_test_auth_state.json");
         let sample = PersistedAuthState {
+            youtube_cookie: Some("SAPISID=abc123".to_owned()),
+            youtube_visitor_data: Some("Cgt123".to_owned()),
             spotify_sp_dc: Some("spdc-abc".to_owned()),
             monochrome_session: Some("mono-xyz".to_owned()),
             monochrome_expires: Some("2026-12-31T00:00:00Z".to_owned()),

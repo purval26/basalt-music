@@ -2039,6 +2039,24 @@ async fn start_download(
     Ok(())
 }
 
+
+#[tauri::command]
+async fn test_webdav_library(url: String, username: String, password: String) -> Result<String, String> {
+    obsidian_providers::test_webdav(&url, &username, &password).await
+}
+
+#[tauri::command]
+async fn test_smb_library(host: String, share: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || obsidian_providers::test_smb(&host, &share))
+        .await
+        .map_err(|e| format!("SMB probe worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn test_addon_server_cmd(url: String) -> Result<String, String> {
+    obsidian_providers::test_addon_server(&url).await
+}
+
 #[tauri::command]
 fn set_provider_config(
     config: ProviderConfig,
@@ -2697,6 +2715,37 @@ async fn mint_youtube_po_token(
 }
 
 #[tauri::command]
+async fn login_youtube_music(
+    app: AppHandle,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    auth.login_youtube_music(&app).await?;
+    let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
+    Ok(auth.status(mono.is_some()))
+}
+
+#[tauri::command]
+fn set_youtube_cookie(
+    cookie: String,
+    visitor_data: Option<String>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    if !cookie.trim().is_empty() && !auth_bridge::has_youtube_apisid(&cookie) {
+        return Err("Cookie must include SAPISID, __Secure-3PAPISID, or __Secure-1PAPISID".to_owned());
+    }
+    let c = if cookie.trim().is_empty() { None } else { Some(cookie) };
+    auth.set_youtube_session(c, visitor_data);
+    let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
+    Ok(auth.status(mono.is_some()))
+}
+
+#[tauri::command]
 fn clear_auth_bridges(
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
@@ -2806,6 +2855,8 @@ pub fn run() {
             set_manual_po_token,
             mint_youtube_po_token,
             clear_auth_bridges,
+            login_youtube_music,
+            set_youtube_cookie,
             fetch_lyrics,
             fetch_lyrics_from_source,
             search_tracks,
@@ -2813,6 +2864,9 @@ pub fn run() {
             resolve_and_play,
             queue_remote_next,
             set_provider_config,
+            test_webdav_library,
+            test_smb_library,
+            test_addon_server_cmd,
             refresh_monochrome_session,
             get_playlists,
             create_playlist,

@@ -1,3 +1,5 @@
+pub mod remote_tester;
+pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_server, test_smb, test_webdav};
 pub mod nerd_stats;
 pub use nerd_stats::{NerdStatsSnapshot, NerdStatsState};
 use std::{

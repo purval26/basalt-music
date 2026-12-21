@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { AudioDspPanel } from "./AudioDspPanel";
 import { AuthBridgePanel } from "./AuthBridgePanel";
+import { SourcesPanel } from "./SourcesPanel";
 
 type TrackInfo = {
   sample_rate: number;
@@ -1154,6 +1155,7 @@ export default function App() {
           </div>
           <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
           <AuthBridgePanel />
+      <SourcesPanel />
         </section>
 
         <div className="engine-status">
