@@ -23,6 +23,7 @@
 
 - Queue checkpoints restore the queue state, but startup does not automatically resolve and resume the current track at its saved position.
 - Radio currently uses provider search as its candidate pool. There is no dedicated recommendation endpoint or persisted affinity history.
+- Startup now reopens the checkpointed current queue entry and restores its saved position after the decoder reports duration metadata. Provider/network failures leave the restored queue available and are logged.
 - Automix analysis caching, beat/key analysis and automatic transition scheduling remain open.
 - Opening album/artist/playlist browse results and adding richer suggestion entity previews remain open.
 - Opus decode, Spotify metadata/Canvas, Home shelves, the full glass UI, release CSP hardening and cross-platform media controls remain open.
@@ -40,6 +41,6 @@
 ## Next work
 
 1. Build and exercise the queue/radio UI and verify radio refill, manual insertion, repeat and shuffle in the running app.
-2. Implement startup playback resume using the saved queue and progress checkpoint.
+2. Exercise startup playback resume with local and remote entries, including missing files, provider failures, and positions near track end.
 3. Continue M8b (analysis cache and automatic transition scheduling), then add browse actions for search entities if needed.
 4. Keep provider portability, audio-device behavior and release hardening as separate verification tracks.

@@ -492,6 +492,54 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
     Ok(())
 }
 
+async fn resume_saved_playback(app: AppHandle) {
+    let entry = {
+        let queue = app.state::<QueueState>();
+        let Ok(manager) = queue.manager.read() else {
+            dev_log!("startup resume skipped: queue state unavailable");
+            return;
+        };
+        let snapshot = manager.snapshot();
+        let Some(index) = snapshot.index_of_entry(snapshot.current_entry.as_deref()) else {
+            return;
+        };
+        (snapshot.entries[index].clone(), snapshot.position_ms)
+    };
+
+    let (entry, position_ms) = entry;
+    if let Err(error) = play_queue_entry(&app, &entry).await {
+        dev_log!("startup resume failed to open {:?}: {error}", entry.title);
+        return;
+    }
+    if position_ms == 0 {
+        dev_log!("startup resume opened {:?} at start", entry.title);
+        return;
+    }
+
+    let audio = app.state::<AudioEngine>();
+    // play_url hands decoding to a worker; wait briefly for duration metadata before
+    // applying the saved position so the seek is clamped against the loaded track.
+    for _ in 0..100 {
+        let duration_ms = audio.snapshot().duration_ms;
+        if duration_ms > 0 {
+            let target_ms = position_ms.min(duration_ms.saturating_sub(1_000));
+            if let Err(error) = audio.seek(target_ms) {
+                dev_log!("startup resume seek failed: {error}");
+            } else {
+                persist_queue_progress(
+                    &app.state::<Database>(),
+                    &app.state::<QueueState>(),
+                    target_ms,
+                );
+                dev_log!("startup resume restored position_ms={target_ms}");
+            }
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    dev_log!("startup resume opened {:?} but duration was unavailable; position not restored", entry.title);
+}
+
 async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
     let queue = app.state::<QueueState>();
     if queue
@@ -2050,6 +2098,12 @@ pub fn run() {
                 .build(app)?;
 
             create_main_window(app.handle())?;
+            let resume_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                // Let setup finish registering managed state and the initial window.
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                resume_saved_playback(resume_handle).await;
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
