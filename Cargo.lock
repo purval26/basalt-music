@@ -2886,6 +2886,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-lyrics"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "obsidian-providers"
 version = "0.1.0"
 dependencies = [

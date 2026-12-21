@@ -5,6 +5,7 @@ members = [
   "crates/obsidian-audio",
   "crates/obsidian-providers",
   "crates/obsidian-db",
+  "crates/obsidian-lyrics",
 ]
 
 # Keep audio decoding, resampling, and DSP real-time capable during `tauri dev`
