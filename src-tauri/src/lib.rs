@@ -3,7 +3,7 @@ use obsidian_audio::{
     analyze_file, compute_iso226_contour_db, detect_spatial_capabilities,
     download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
     list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
-    AudioOutputMode, CrossfadeMode, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
+    AudioOutputMode, CrossfadeMode, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
     PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TransitionTrackInfo,
 };
 use obsidian_db::{
@@ -1805,6 +1805,22 @@ async fn start_download(
                 },
             )
             .and_then(|bytes| {
+                if ext == "flac" {
+                    match flac_verify_file(&part_path) {
+                        Ok(report) if report.valid => {
+                            dev_log!("FLAC download verified: frames={} samples={} sr={}Hz {}bit {}ch", report.frames_verified, report.samples_decoded, report.info.sample_rate, report.info.bits_per_sample, report.info.channels);
+                        }
+                        Ok(report) => {
+                            let _ = std::fs::remove_file(&part_path);
+                            let reason = report.error.unwrap_or_else(|| "integrity check failed".to_owned());
+                            return Err(format!("Downloaded FLAC failed verification: {reason}"));
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&part_path);
+                            return Err(format!("Downloaded FLAC probe failed: {e}"));
+                        }
+                    }
+                }
                 std::fs::rename(&part_path, &target)
                     .map(|_| bytes)
                     .map_err(|e| format!("Unable to finalize download: {e}"))
@@ -2203,6 +2219,21 @@ async fn verify_flac_file(path: String) -> Result<FlacVerifyReport, String> {
 }
 
 #[tauri::command]
+fn get_flac_cache_stats(cache: State<'_, FlacCacheManager>) -> FlacCacheStats {
+    cache.stats()
+}
+
+#[tauri::command]
+fn clear_flac_cache(cache: State<'_, FlacCacheManager>) -> usize {
+    cache.clear()
+}
+
+#[tauri::command]
+fn trim_flac_cache(cache: State<'_, FlacCacheManager>) -> usize {
+    cache.trim()
+}
+
+#[tauri::command]
 fn get_audio_output_devices() -> Vec<AudioOutputDeviceInfo> {
     list_output_devices()
 }
@@ -2250,8 +2281,11 @@ fn set_spotify_sp_dc(
     sp_dc: Option<String>,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
 ) -> auth_bridge::AuthBridgeStatus {
     auth.set_spotify_sp_dc(sp_dc);
+    let mono_sess = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono_sess));
     let mono_ready = providers
         .config
         .read()
@@ -2284,6 +2318,7 @@ async fn solve_monochrome_turnstile(
     interactive: Option<bool>,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
 ) -> Result<auth_bridge::AuthBridgeStatus, String> {
     let turnstile_token = auth
         .solve_monochrome_turnstile(&app, interactive.unwrap_or(true))
@@ -2312,6 +2347,8 @@ async fn solve_monochrome_turnstile(
         .write()
         .map_err(|_| "provider config unavailable")? = config;
     auth.set_monochrome_expires(expires);
+    let mono_sess = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono_sess));
     Ok(auth.status(true))
 }
 
@@ -2320,8 +2357,11 @@ fn set_manual_po_token(
     token: Option<String>,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
 ) -> auth_bridge::AuthBridgeStatus {
     auth.set_manual_po_token(token);
+    let mono_sess = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono_sess));
     let mono_ready = providers
         .config
         .read()
@@ -2347,8 +2387,10 @@ async fn mint_youtube_po_token(
 fn clear_auth_bridges(
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
 ) -> auth_bridge::AuthBridgeStatus {
     auth.clear_all();
+    auth_bridge::clear_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()));
     if let Ok(mut cfg) = providers.config.write() {
         cfg.monochrome_session = None;
     }
@@ -2426,6 +2468,9 @@ pub fn run() {
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,
+            get_flac_cache_stats,
+            clear_flac_cache,
+            trim_flac_cache,
             get_audio_output_devices,
             get_audio_output_mode,
             set_audio_output_mode,
@@ -2507,13 +2552,31 @@ pub fn run() {
             let media = MediaControls::start(audio.clone(), app.handle().clone())
                 .map_err(std::io::Error::other)?;
             dev_log!("audio engine and Windows media controls ready");
+            let flac_cache = FlacCacheManager::new(db.data_dir());
+            let purged_flac = flac_cache.purge_legacy_format_if_needed();
+            if purged_flac > 0 {
+                dev_log!("purged {purged_flac} legacy FLAC cache entries");
+            }
+            app.manage(flac_cache);
+            let auth_file = auth_bridge::auth_state_path(db.data_dir());
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());
             app.manage(TransitionScheduler::default());
             app.manage(audio);
             app.manage(media);
-            let config = ProviderConfig::default();
+            let mut config = ProviderConfig::default();
+            let saved_auth = auth_bridge::load_persisted_auth(&auth_file);
+            if let Some(auth_state) = app.try_state::<auth_bridge::AuthBridgeState>() {
+                auth_state.restore_persisted(&saved_auth);
+            }
+            if saved_auth.monochrome_session.is_some() {
+                config.monochrome_session = saved_auth.monochrome_session.clone();
+                dev_log!("restored persisted Monochrome session from auth_state.json");
+            }
+            if saved_auth.manual_po_token.is_some() {
+                dev_log!("restored persisted YouTube PoToken from auth_state.json");
+            }
             let breaker = Arc::new(GlobalBotBreaker::default());
             let cooldowns = Arc::new(Cooldowns::default());
             app.manage(ProviderState {

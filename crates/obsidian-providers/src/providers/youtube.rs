@@ -1,3 +1,22 @@
+use std::sync::{OnceLock, RwLock};
+
+static OVERRIDE_PO_TOKEN: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn po_token_slot() -> &'static RwLock<Option<String>> {
+    OVERRIDE_PO_TOKEN.get_or_init(|| RwLock::new(None))
+}
+
+/// Set or clear an active YouTube BotGuard PoToken used during stream resolution.
+pub fn set_po_token_override(token: Option<String>) {
+    let cleaned = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if let Ok(mut guard) = po_token_slot().write() {
+        *guard = cleaned;
+    }
+}
+
+pub fn po_token_override() -> Option<String> {
+    po_token_slot().read().ok().and_then(|g| g.clone())
+}
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 static OPUS_STREAMS_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -289,7 +308,7 @@ impl YouTubeProvider {
             let url = match innertube_rs::endpoints::player::resolve_stream_url_full(
                 &format,
                 &client.player.decipherer,
-                info.po_token.as_deref(),
+                po_token_override().as_deref().or(info.po_token.as_deref()),
                 None,
             ) {
                 Ok(url) => url,

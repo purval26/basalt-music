@@ -4,6 +4,7 @@ pub mod download;
 pub mod dsp;
 mod engine;
 pub mod flac;
+pub mod flac_cache;
 mod mixer;
 mod processor;
 mod state;
@@ -31,6 +32,10 @@ pub use dsp::{
 pub use engine::AudioEngine;
 pub use flac::{
     flac_encode_pcm, flac_probe_format, flac_verify_file, FlacStreamInfo, FlacVerifyReport,
+};
+pub use flac_cache::{
+    FlacCacheManager, FlacCacheStats, FLAC_CACHE_FORMAT_VERSION, FLAC_CACHE_MAX_AGE_MS,
+    FLAC_CACHE_MAX_BYTES,
 };
 pub use mixer::{
     clamp_fade_ms, equal_power_gains, headroom_trim, TransitionStyle, INCOMING_CUE_MS, MAX_FADE_MS,

@@ -74,6 +74,40 @@ pub struct AuthBridgeState {
     po_token_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedAuthState {
+    pub spotify_sp_dc: Option<String>,
+    pub monochrome_session: Option<String>,
+    pub monochrome_expires: Option<String>,
+    pub manual_po_token: Option<String>,
+}
+
+pub fn auth_state_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("auth_state.json")
+}
+
+pub fn load_persisted_auth(path: &std::path::Path) -> PersistedAuthState {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PersistedAuthState>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_persisted_auth(path: &std::path::Path, state: &PersistedAuthState) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let payload = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, payload).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn clear_persisted_auth(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+}
 impl AuthBridgeState {
     pub fn status(&self, monochrome_session_present: bool) -> AuthBridgeStatus {
         let now = now_ms();
@@ -152,13 +186,46 @@ impl AuthBridgeState {
         }
     }
 
-    pub fn set_manual_po_token(&self, token: Option<String>) {
+        pub fn set_manual_po_token(&self, token: Option<String>) {
         let cleaned = token.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         if let Ok(mut g) = self.manual_po_token.write() {
-            *g = cleaned;
+            *g = cleaned.clone();
+        }
+        obsidian_providers::set_youtube_po_token(cleaned.or_else(|| self.active_po_token()));
+    }
+
+        pub fn export_persisted(&self, monochrome_session: Option<String>) -> PersistedAuthState {
+        PersistedAuthState {
+            spotify_sp_dc: self.get_spotify_sp_dc(),
+            monochrome_session,
+            monochrome_expires: self.monochrome_expires.read().ok().and_then(|g| g.clone()),
+            manual_po_token: self.manual_po_token.read().ok().and_then(|g| g.clone()),
         }
     }
 
+    pub fn restore_persisted(&self, saved: &PersistedAuthState) {
+        self.set_spotify_sp_dc(saved.spotify_sp_dc.clone());
+        self.set_monochrome_expires(saved.monochrome_expires.clone());
+        self.set_manual_po_token(saved.manual_po_token.clone());
+        obsidian_providers::set_youtube_po_token(saved.manual_po_token.clone());
+    }
+
+    pub fn active_po_token(&self) -> Option<String> {
+        if let Some(manual) = self.manual_po_token.read().ok().and_then(|g| g.clone()) {
+            return Some(manual);
+        }
+        let now = now_ms();
+        self.po_token_cache
+            .read()
+            .ok()
+            .and_then(|cache| {
+                cache
+                    .values()
+                    .filter(|v| now.saturating_sub(v.minted_at_ms) < POTOKEN_TTL_MS)
+                    .max_by_key(|v| v.minted_at_ms)
+                    .map(|v| v.token.clone())
+            })
+    }
     pub fn clear_all(&self) {
         self.set_spotify_sp_dc(None);
         self.set_monochrome_expires(None);
@@ -166,6 +233,7 @@ impl AuthBridgeState {
         if let Ok(mut g) = self.po_token_cache.write() {
             g.clear();
         }
+        obsidian_providers::set_youtube_po_token(None);
     }
 
     pub async fn harvest_spotify_token(&self, app: &AppHandle) -> Result<CachedSpotifyToken, String> {
@@ -553,7 +621,10 @@ impl AuthBridgeState {
             let _ = w.close();
         }
         match result {
-            Ok(Ok(Ok(tok))) => Ok(tok),
+            Ok(Ok(Ok(tok))) => {
+                obsidian_providers::set_youtube_po_token(Some(tok.clone()));
+                Ok(tok)
+            }
             Ok(Ok(Err(e))) => Err(e),
             Ok(Err(_)) => Err("PoToken bridge channel closed".to_owned()),
             Err(_) => {
@@ -604,6 +675,22 @@ mod tests {
         .expect("valid payload");
         assert_eq!(ok.access_token, "tok123");
         assert_eq!(ok.client_id.as_deref(), Some("cid99"));
-        assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
+                assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
+    }
+
+    #[test]
+    fn persisted_auth_state_round_trips_and_clears() {
+        let path = std::env::temp_dir().join("obsidian_test_auth_state.json");
+        let sample = PersistedAuthState {
+            spotify_sp_dc: Some("spdc-abc".to_owned()),
+            monochrome_session: Some("mono-xyz".to_owned()),
+            monochrome_expires: Some("2026-12-31T00:00:00Z".to_owned()),
+            manual_po_token: Some("pot-999".to_owned()),
+        };
+        save_persisted_auth(&path, &sample).expect("save auth state");
+        let loaded = load_persisted_auth(&path);
+        assert_eq!(loaded, sample);
+        clear_persisted_auth(&path);
+        assert_eq!(load_persisted_auth(&path), PersistedAuthState::default());
     }
 }

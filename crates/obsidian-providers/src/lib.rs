@@ -824,5 +824,7 @@ mod tests {
 }
 pub use providers::youtube::{
     opus_streams_enabled as youtube_opus_enabled,
+    po_token_override as youtube_po_token,
     set_opus_streams_enabled as set_youtube_opus_enabled,
+    set_po_token_override as set_youtube_po_token,
 };

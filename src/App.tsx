@@ -85,6 +85,37 @@ function formatTime(milliseconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+
+type FlacCacheStats = {
+  entryCount: number;
+  totalBytes: number;
+  maxBytes: number;
+  formatVersion: number;
+  cacheDir: string;
+};
+
+type FlacVerifyReport = {
+  valid: boolean;
+  framesVerified: number;
+  samplesDecoded: number;
+  info: {
+    sampleRate: number;
+    channels: number;
+    bitsPerSample: number;
+    totalSamples: number;
+    durationMs: number;
+    md5Present: boolean;
+  };
+  error: string | null;
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export default function App() {
   const scrollLogTimer = useRef<number | null>(null);
   const searchRequestId = useRef(0);
@@ -124,6 +155,8 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [flacCache, setFlacCache] = useState<FlacCacheStats | null>(null);
+  const [flacChecks, setFlacChecks] = useState<Record<string, { busy?: boolean; label: string; ok: boolean }>>({});
   const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
 
@@ -139,6 +172,7 @@ export default function App() {
       setHistory(hist);
       setSearchHistory(sHist);
       setDownloads(dls);
+      void invoke<FlacCacheStats>("get_flac_cache_stats").then(setFlacCache).catch(() => {});
       const nextId = targetPlaylistId ?? (pls.some((p) => p.id === selectedPlaylistId) ? selectedPlaylistId : pls[0]?.id ?? null);
       setSelectedPlaylistId(nextId);
       if (nextId !== null) {
@@ -682,6 +716,62 @@ export default function App() {
     scrollLogTimer.current = window.setTimeout(() => { scrollLogTimer.current = null; }, 1_000);
   };
 
+  async function refreshFlacCache() {
+    try {
+      setFlacCache(await invoke<FlacCacheStats>("get_flac_cache_stats"));
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleTrimFlacCache() {
+    try {
+      const evicted = await invoke<number>("trim_flac_cache");
+      setCommandError(`FLAC cache trimmed (${evicted} evicted).`);
+      await refreshFlacCache();
+    } catch (e) {
+      setCommandError(String(e));
+    }
+  }
+
+  async function handleClearFlacCache() {
+    try {
+      const removed = await invoke<number>("clear_flac_cache");
+      setCommandError(`FLAC cache cleared (${removed} removed).`);
+      await refreshFlacCache();
+    } catch (e) {
+      setCommandError(String(e));
+    }
+  }
+
+  async function handleVerifyFlac(videoId: string, filePath: string) {
+    setFlacChecks((prev) => ({ ...prev, [videoId]: { busy: true, label: "Verifying…", ok: true } }));
+    try {
+      const report = await invoke<FlacVerifyReport>("verify_flac_file", { path: filePath });
+      if (report.valid) {
+        const khz = (report.info.sampleRate / 1000).toFixed(report.info.sampleRate % 1000 === 0 ? 0 : 1);
+        const md5 = report.info.md5Present ? "MD5" : "no MD5";
+        setFlacChecks((prev) => ({
+          ...prev,
+          [videoId]: {
+            label: `FLAC OK · ${report.info.bitsPerSample}-bit · ${khz} kHz · ${report.info.channels}ch · ${md5}`,
+            ok: true,
+          },
+        }));
+      } else {
+        setFlacChecks((prev) => ({
+          ...prev,
+          [videoId]: { label: `FLAC Invalid: ${report.error ?? "check failed"}`, ok: false },
+        }));
+      }
+    } catch (e) {
+      setFlacChecks((prev) => ({
+        ...prev,
+        [videoId]: { label: `Verify failed: ${String(e)}`, ok: false },
+      }));
+    }
+  }
+
   return (
     <main className="shell" onScroll={logContentScroll}>
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
@@ -844,6 +934,20 @@ export default function App() {
 
           {libraryTab === "downloads" && (
             <div className="library-body">
+              <div className="flac-cache-bar">
+                <div className="flac-cache-meta">
+                  <strong>FLAC Lossless Cache</strong>
+                  <small>
+                    {flacCache
+                      ? `${flacCache.entryCount} files · ${formatBytes(flacCache.totalBytes)} / ${formatBytes(flacCache.maxBytes)} · v${flacCache.formatVersion}`
+                      : "Loading cache stats…"}
+                  </small>
+                </div>
+                <div className="flac-cache-actions">
+                  <button className="secondary-button" onClick={() => void handleTrimFlacCache()}>Trim</button>
+                  <button className="secondary-button" onClick={() => void handleClearFlacCache()} disabled={!flacCache || flacCache.entryCount === 0}>Clear</button>
+                </div>
+              </div>
               {downloads.length === 0 ? (
                 <p className="library-empty">No offline downloads yet. Click ↓ on any search result.</p>
               ) : (
@@ -854,10 +958,22 @@ export default function App() {
                         <strong>{d.title}</strong>
                         <small>{d.artist} · {d.status} · {Math.round(d.progress * 100)}%</small>
                         <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(d.progress * 100)}%` }} /></div>
+                        {flacChecks[d.video_id] && (
+                          <small className={flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"}>{flacChecks[d.video_id].label}</small>
+                        )}
                       </div>
                       <div className="download-actions">
                         {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
                           <button className="secondary-button" onClick={() => void cancelDownloadItem(d.video_id)}>Cancel</button>
+                        )}
+                        {d.status === "COMPLETED" && d.local_file_path && d.local_file_path.toLowerCase().endsWith(".flac") && (
+                          <button
+                            className="secondary-button"
+                            disabled={flacChecks[d.video_id]?.busy}
+                            onClick={() => d.local_file_path && void handleVerifyFlac(d.video_id, d.local_file_path)}
+                          >
+                            {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
+                          </button>
                         )}
                         <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>
                         <button className="secondary-button" onClick={() => void deleteDownloadItem(d.video_id)}>Delete</button>
