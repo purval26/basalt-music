@@ -1,53 +1,43 @@
 # Obsidian Desktop Handoff
 
-## Architecture and decisions
+## Architecture
 
 - Tauri v2 desktop app: React + TypeScript + Vite frontend, Rust backend.
-- Cargo workspace contains `src-tauri` plus `obsidian-audio`, `obsidian-providers`, and `obsidian-db`.
-- Audio uses a CPAL output callback fed by a 49,152-sample SPSC ring. The decode worker handles Symphonia decoding, continuous `rubato::SincFixedIn` resampling (`process` / `process_partial`), stereo-linked `LoudnessProcessor` limiting, Float32 DSP, and whole-frame dual-deck mixing.
-- `[profile.dev.package.*]` compiles `obsidian-audio` at `opt-level = 2` and `rubato`/`realfft`/`rustfft`/`symphonia*` at `opt-level = 3` so crossfades run cleanly in real time during `tauri dev`.
-- All bounded-range remote downloads (active/standby prefetch and offline downloads) share `obsidian_audio::download::download_remote_bounded_with`, which shrinks range windows on `403` with `150 ms` backoff, supports cancellation, and falls back once to a plain `GET` without `Range`.
-- Providers share a single pooled `reqwest::Client` (`obsidian_providers::shared_http_client()`), and audio blocking requests share `obsidian_audio::shared_blocking_client()`.
-- SQLite persistence (`obsidian-db`) uses bundled `rusqlite` at `%LOCALAPPDATA%\ObsidianMusic\obsidian.db` (schema v15, 9 tables, WAL, `foreign_keys = ON`, `'Liked Songs'` auto-seed) plus atomic `playback-queue-v1.json` checkpointing (`NamedTempFile::persist`).
+- Cargo workspace includes `src-tauri`, `obsidian-audio`, `obsidian-providers`, `obsidian-db`, and `obsidian-lyrics`.
+- Audio uses a CPAL callback fed by an SPSC ring; decode/resampling and dual-deck mixing run on worker threads.
+- SQLite uses bundled `rusqlite` and the v15 schema. Queue checkpoint and progress are stored as atomic JSON files.
 
-## Completed
+## Completed slices
 
-- **M1**: OLED dark frameless Tauri shell, tray lifecycle, single-instance guard, dev event logging.
-- **M2**: Local audio decoding, seeking, resampling, playback clock, Windows SMTC controls.
-- **M3**: Float32 DSP chain (`eq`, `spatial`, `transition`, stereo-linked `loudness`), dual-deck crossfade mixer.
-- **M4**: Provider waterfall (`Addon`, `Monochrome`, `JioSaavn`, `YouTube` with `VISIONOS` direct + `innertube-rs` decipher + mid/tail deep probes), bounded range prefetch, and zero-underrun crossfade verification (`tauri dev`).
-- **M5**: `obsidian-db` 9-table v15 schema, CRUD repo, atomic queue checkpoint, offline download worker with `"download-progress"` events, offline-first `resolve_and_play`, automatic play history, minimal Library/History/Downloads tabs.
-- **M6**:
-  - Aligned `Monochrome` search parsing with `reference-android/.../MonochromeSource.kt` (`tracks` / `data.items` / `items`, numeric or string IDs, primary artist, `albumTitle` / `album.title`, `playable`, ms/s duration normalization).
-  - Fixed `AddonProvider` URL encoding across `rest`/`subsonic`/`jellyfin`, configurable `AddonAuth` (`Basic` / `Bearer` / `Subsonic` token+salt or user+password including `stream.view`), and dynamic container magic-byte MIME/codec/quality detection.
-  - Added HTML entity decoding for `JioSaavn` metadata and shared pooled HTTP clients across providers and downloaders.
-  - Consolidated bounded-range downloader into `crates/obsidian-audio/src/download.rs` with `cancel_download`, in-flight duplicate guard, and thumbnail persistence (`localArtworkPath`).
-  - Preserved real downloaded format/tier metadata on offline-first hits, real track sources on playlist playback (`PlaylistTrackView`), and real title/artist/album/artwork on Windows SMTC.
-  - Exposed `delete_playlist`, `remove_from_playlist`, `add_search_history`, and `get_search_history` IPC commands and wired them into the minimal UI.
+- **M1–M6:** Desktop shell, local audio, DSP and dual-deck crossfade, provider waterfall, database/library/downloads, provider and metadata parity fixes.
+- **M7a/b:** Queue context/session/checkpoint models and a runtime `QueueManager` with next/previous, shuffle/repeat, queue insertion, reorder/remove/jump, persistence, and Windows SMTC transport routing.
+- **M7c:** `TrackNormalizer` and `RecommendationProfile` parity in `obsidian-db`.
+- **M7d integration:** Tauri radio startup and continuation use `RecommendationProfile` to rank provider search results. The UI has live queue state, collection playback, add/play-next, jump/reorder/remove, shuffle/repeat, and transport controls. Radio refills when fewer than two upcoming tracks remain. Rust and frontend builds pass; interactive runtime verification is still pending.
+- **M8a:** Automix analysis models, transition policy and planner are present. `ECHO_RIDE` remains disabled. Analysis persistence and automatic transition scheduling are not implemented.
+- **M9a–M9c:** Unified lyrics models/parsers, provider repository and Tauri IPC, plus React lyrics UI with `AnchorClock`, line lookup, word progress, seek and source selection.
+- **M10a:** Query-intent ranking, cross-provider deduplication and richer YouTube search metadata.
 
-## Not implemented yet
+## Remaining work
 
-- Full `QueueManager` (next/prev, shuffle, repeat, reordering) — currently `resolve_and_play`/`play_file` still write the active track into the saved checkpoint.
-- Automatic Radio / `RecommendationEngine` and beat/key-aware `Automix` (`TrackAnalyzer`, `AnalysisStore`, `AutomixPlanner`).
-- Opus codec decoding (Symphonia 0.5.5 does not decode Opus; YouTube uses AAC `itag=140`).
-- Synced Lyrics (16 providers, TTML/eLRC/QRC/KRC parsers, `AnchorClock`), Spotify metadata/Canvas, Home shelves, WebView2 bridges (Turnstile/PoToken/`sp_dc`).
-- Full Obsidian glass UI, spring physics, WGSL shaders, strict release CSP, and real app icons.
+- Queue checkpoints restore the queue state, but startup does not automatically resolve and resume the current track at its saved position.
+- Radio currently uses provider search as its candidate pool. There is no dedicated recommendation endpoint or persisted affinity history.
+- Automix analysis caching, beat/key analysis and automatic transition scheduling remain open.
+- Search typeahead, catalog filters and pagination remain open.
+- Opus decode, Spotify metadata/Canvas, Home shelves, the full glass UI, release CSP hardening and cross-platform media controls remain open.
+- External provider endpoints and anti-bot/session behavior can change independently of the desktop code.
 
 ## Relevant paths
 
-- `Cargo.toml` — workspace members and dev audio `opt-level` overrides.
-- `crates/obsidian-audio/src/download.rs` — shared bounded-range downloader with cancellation and progress callback.
-- `crates/obsidian-audio/src/engine.rs` — playback worker, SPSC whole-frame ring, dual-deck crossfade, dev diagnostics.
-- `crates/obsidian-audio/src/dsp/` — `eq`, `loudness` (stereo-linked, precomputed coeffs), `spatial`, `transition`.
-- `crates/obsidian-providers/src/lib.rs` — shared HTTP client, `AddonAuth`, waterfall resolver.
-- `crates/obsidian-providers/src/providers/` — `addon.rs`, `jiosaavn.rs`, `monochrome.rs`, `youtube.rs`.
-- `crates/obsidian-db/src/` — `schema.rs`, `db.rs`, `repo.rs`, `checkpoint.rs`.
-- `src-tauri/src/lib.rs` — Tauri IPC, offline-first playback, download manager, SMTC, queue checkpointing.
-- `src/App.tsx`, `src/styles.css` — minimal search, DSP, Library, History, and Downloads test UI.
+- `crates/obsidian-audio/src/`: decoder, engine, DSP, downloads and automix planner.
+- `crates/obsidian-providers/src/`: provider models, resolver, ranking and provider implementations.
+- `crates/obsidian-db/src/`: schema, repository, checkpoint, queue manager, normalizer and recommendation profile.
+- `crates/obsidian-lyrics/src/`: lyrics models, parsers, clock, lookup and providers.
+- `src-tauri/src/lib.rs`: Tauri IPC, playback, queue/radio integration, downloads and Windows SMTC.
+- `src/App.tsx`, `src/LyricsPanel.tsx`, `src/styles.css`: search, queue, player, library and lyrics UI.
 
-## Next milestone (M7)
+## Next work
 
-- Port `QueueManager` (next/prev, shuffle, repeat, queue editing synced to `playback-queue-v1.json`).
-- Port `RecommendationEngine` (Radio) separately from manual Queue/Fade.
-- Port `TrackAnalyzer`, `AnalysisStore`, and `AutomixPlanner` for beat/key-aligned transitions.
-- Evaluate Opus decoding support (`audiopus` or `ffmpeg` sidecar) for YouTube ~171 kbps Opus and addon Opus streams.
+1. Build and exercise the queue/radio UI and verify radio refill, manual insertion, repeat and shuffle in the running app.
+2. Implement startup playback resume using the saved queue and progress checkpoint.
+3. Continue M8b (analysis cache and automatic transition scheduling) and M10b/M10c (typeahead, filters and pagination).
+4. Keep provider portability, audio-device behavior and release hardening as separate verification tracks.

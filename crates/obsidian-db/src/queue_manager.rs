@@ -530,6 +530,29 @@ impl QueueManager {
         tagged
     }
 
+    /// Appends generated radio recommendations without marking them as manual entries.
+    /// Returns the number of new entries accepted into the active radio session.
+    pub fn append_radio_entries(&mut self, entries: Vec<SavedQueueEntry>) -> usize {
+        if !self.is_radio_mode || entries.is_empty() {
+            return 0;
+        }
+        let mut added = 0;
+        for mut entry in entries {
+            if entry.id.trim().is_empty()
+                || self.queue.entries.iter().any(|queued| queued.id == entry.id)
+            {
+                continue;
+            }
+            entry.entry = generate_entry_id();
+            entry.rank = self.queue.entries.len() as i32;
+            entry.manual = false;
+            self.source_items.push(entry.clone());
+            self.queue.entries.push(entry);
+            added += 1;
+        }
+        added
+    }
+
     /// Moves an item within the materialized queue; `current_entry` stays pinned by UUID.
     pub fn move_item(&mut self, from_index: usize, to_index: usize) -> bool {
         let count = self.queue.entries.len();
@@ -765,6 +788,26 @@ mod tests {
         let snap = mgr.snapshot();
         let ids: Vec<&str> = snap.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "n0", "m1", "m2", "b", "c"]);
+    }
+
+    #[test]
+    fn radio_recommendations_append_without_manual_flag_or_duplicate_ids() {
+        let mut mgr = QueueManager::new();
+        mgr.play_collection(
+            vec![make_entry("seed", "Seed")],
+            0,
+            QueueSourceType::Search,
+            None,
+            false,
+            true,
+        );
+        let first = make_entry("next", "Next");
+        let duplicate = make_entry("seed", "Duplicate seed");
+        assert_eq!(mgr.append_radio_entries(vec![first.clone(), duplicate]), 1);
+        let snapshot = mgr.snapshot();
+        assert_eq!(snapshot.entries.len(), 2);
+        assert!(!snapshot.entries[1].manual);
+        assert_eq!(snapshot.entries[1].id, "next");
     }
 
     #[test]

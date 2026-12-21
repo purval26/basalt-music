@@ -37,6 +37,8 @@ type SavedQueue = {
     title: string;
     artist: string;
     art?: string;
+    album?: string | null;
+    durationSeconds?: number;
     rank?: number;
     manual?: boolean;
     sourceKind?: string;
@@ -109,7 +111,7 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
-  const [restoredQueue, setRestoredQueue] = useState<SavedQueue | null>(null);
+  const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
 
   const refreshLibrary = async (targetPlaylistId?: number | null) => {
@@ -137,11 +139,17 @@ export default function App() {
     }
   };
 
+  const refreshQueue = async () => {
+    try {
+      setQueueSnapshot(await invoke<SavedQueue>("get_saved_queue"));
+    } catch {
+      // Available only in the Tauri desktop runtime.
+    }
+  };
+
   useEffect(() => {
     void refreshLibrary();
-    void invoke<SavedQueue>("get_saved_queue").then((q) => {
-      if (q.entries.length > 0) setRestoredQueue(q);
-    }).catch(() => {});
+    void refreshQueue();
     const unlistenPromise = listen<DownloadProgressPayload>("download-progress", (event) => {
       const p = event.payload;
       setDownloads((prev) => {
@@ -161,8 +169,23 @@ export default function App() {
       });
       if (p.error) setCommandError(p.error);
     });
+    const unlistenQueuePromise = listen<SavedQueue>("queue-updated", (event) => {
+      const queue = event.payload;
+      setQueueSnapshot(queue);
+      const active = queue.entries.find((entry) => entry.entry === queue.currentEntry);
+      if (active) {
+        setCurrentTrack({
+          videoId: active.videoId || active.providerId || active.id,
+          title: active.title,
+          artist: active.artist,
+          album: active.album ?? "",
+          durationMs: (active.durationSeconds ?? 0) * 1_000,
+        });
+      }
+    });
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
+      void unlistenQueuePromise.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -240,8 +263,28 @@ export default function App() {
       });
       setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
       logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
+      await refreshQueue();
       void refreshLibrary();
     } catch (error) { logUi("remote-play-failed"); setCommandError(String(error)); }
+  };
+
+  const mutateQueue = async (command: string, args?: Record<string, unknown>) => {
+    setCommandError(null);
+    try {
+      await invoke(command, args);
+      await refreshQueue();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const startRadio = async (candidate: Candidate) => {
+    setCommandError(null);
+    try {
+      setQueueSnapshot(await invoke<SavedQueue>("start_radio", { candidate }));
+    } catch (error) {
+      setCommandError(String(error));
+    }
   };
 
   const toTrackInput = (candidate: Candidate) => ({
@@ -348,14 +391,14 @@ export default function App() {
     }
   };
 
-  const playStoredTrack = async (videoId: string, title: string, artist: string, source: string) => {
+  const candidateFromStored = (videoId: string, title: string, artist: string, source: string): Candidate => {
     const sourceKind: Candidate["source_kind"] =
       source === "monochrome" || source === "jio_saavn" || source === "addon"
         ? source
         : videoId.startsWith("x:")
           ? "monochrome"
           : "you_tube";
-    await playCandidate({
+    return {
       id: videoId,
       title,
       artist,
@@ -364,7 +407,30 @@ export default function App() {
       source_kind: sourceKind,
       provider_id: videoId,
       video_id: videoId,
-    });
+    };
+  };
+
+  const playStoredTrack = async (videoId: string, title: string, artist: string, source: string) => {
+    await playCandidate(candidateFromStored(videoId, title, artist, source));
+  };
+
+  const playPlaylistFrom = async (index: number) => {
+    const selected = playlists.find((playlist) => playlist.id === selectedPlaylistId);
+    const candidates = playlistTracks.map((track) => candidateFromStored(track.video_id, track.title, track.artist, track.source));
+    if (candidates.length === 0) return;
+    setCommandError(null);
+    try {
+      setQueueSnapshot(await invoke<SavedQueue>("play_queue", {
+        candidates,
+        startIndex: index,
+        sourceType: selected?.is_liked_songs ? "liked_songs" : "playlist",
+        sourceId: selectedPlaylistId?.toString() ?? null,
+        shuffle: false,
+        selectedRow: true,
+      }));
+    } catch (error) {
+      setCommandError(String(error));
+    }
   };
 
   const queueRemoteCandidate = async (candidate: Candidate, crossfade: boolean) => {
@@ -534,7 +600,7 @@ export default function App() {
               ))}
             </div>
           )}
-          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Queue ${candidate.title} as the next track`} onClick={() => void queueRemoteCandidate(candidate, false)}>QUEUE</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
+          {results.length > 0 && <div className="search-results">{results.map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => void playCandidate(candidate)}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.source_kind.replace("_", " ")}</small></span><span>PLAY →</span></button><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></div>)}</div>}
         </section>
 
         <section className="library-panel">
@@ -564,9 +630,35 @@ export default function App() {
               onSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
             />
           )}
-          {restoredQueue && restoredQueue.entries.length > 0 && (
-            <p className="queued-track">Restored queue: {restoredQueue.entries[0].title} ({restoredQueue.entries.length} queued · {formatTime(restoredQueue.positionMs)})</p>
-          )}
+          {queueSnapshot && queueSnapshot.entries.length > 0 && (() => {
+            const activeIndex = queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry);
+            return (
+              <section className="queue-panel" aria-label="Playback queue">
+                <div className="queue-heading">
+                  <div><strong>Queue</strong><small>{queueSnapshot.entries.length} tracks · {queueSnapshot.type.replace(/_/g, " ")}{queueSnapshot.type === "SEARCH" || queueSnapshot.type === "SINGLE_TRACK" ? " · RADIO" : ""}</small></div>
+                  <div className="queue-actions">
+                    <button className={`secondary-button${queueSnapshot.shuffled ? " active" : ""}`} onClick={() => void mutateQueue("toggle_shuffle")} title="Toggle shuffle">Shuffle</button>
+                    <button className="secondary-button" onClick={() => void mutateQueue("toggle_repeat")} title="Cycle repeat mode">Repeat {(["Off", "One", "All"][queueSnapshot.repeatMode ?? 0] ?? "Off")}</button>
+                    <button className="secondary-button" onClick={() => void mutateQueue("skip_previous")} title="Previous track">‹‹</button>
+                    <button className="secondary-button" onClick={() => void mutateQueue("skip_next")} title="Next track">››</button>
+                  </div>
+                </div>
+                <div className="queue-list">
+                  {queueSnapshot.entries.map((entry, index) => (
+                    <div className={`queue-row${index === activeIndex ? " active" : ""}`} key={entry.entry}>
+                      <button className="queue-entry" onClick={() => void mutateQueue("jump_to_queue_item", { index })}>
+                        <span><strong>{entry.title}</strong><small>{entry.artist}{entry.manual ? " · Added manually" : ""}</small></span>
+                        {index === activeIndex ? <em>PLAYING</em> : <small>{formatTime((entry.durationSeconds ?? 0) * 1_000)}</small>}
+                      </button>
+                      <button className="queue-icon-button" title="Move up" disabled={index === 0} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index - 1 })}>↑</button>
+                      <button className="queue-icon-button" title="Move down" disabled={index === queueSnapshot.entries.length - 1} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index + 1 })}>↓</button>
+                      <button className="queue-icon-button" title="Remove from queue" disabled={index === activeIndex} onClick={() => void mutateQueue("remove_queue_item", { index })}>×</button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
 
           {libraryTab === "playlists" && (
             <div className="library-body">
@@ -593,7 +685,7 @@ export default function App() {
                 <div className="library-list">
                   {playlistTracks.map((t) => (
                     <div className="library-row library-row-actions" key={t.id}>
-                      <button className="result-play" onClick={() => void playStoredTrack(t.video_id, t.title, t.artist, t.source)}>
+                      <button className="result-play" onClick={() => void playPlaylistFrom(playlistTracks.findIndex((track) => track.id === t.id))}>
                         <span><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
                         <span>PLAY →</span>
                       </button>

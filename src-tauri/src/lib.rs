@@ -1,9 +1,9 @@
 use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot};
 use obsidian_db::{
-    generate_entry_id, load_checkpoint, load_progress, sanitize_art_url, save_checkpoint,
-    save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry, Playlist, PlaylistTrack,
-    PreviousAction, QueueManager, QueueSourceType, SavedQueue, SavedQueueEntry, SearchHistoryEntry,
-    TrackInput,
+    generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
+    save_checkpoint, save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry,
+    Playlist, PlaylistTrack, PreviousAction, QueueManager, QueueSourceType, RecommendationProfile,
+    RecommendationTrack, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
@@ -219,6 +219,7 @@ struct ExitGuard(AtomicBool);
 struct QueueState {
     manager: RwLock<QueueManager>,
     last_prev_click: Mutex<Option<std::time::Instant>>,
+    radio_fetching: AtomicBool,
 }
 
 impl QueueState {
@@ -226,6 +227,7 @@ impl QueueState {
         Self {
             manager: RwLock::new(manager),
             last_prev_click: Mutex::new(None),
+            radio_fetching: AtomicBool::new(false),
         }
     }
 }
@@ -490,7 +492,143 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
     Ok(())
 }
 
+async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
+    let queue = app.state::<QueueState>();
+    if queue
+        .radio_fetching
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(0);
+    }
+
+    let result = async {
+        let (snapshot, feedback, needs_more) = {
+            let guard = queue.manager.read().map_err(|_| "queue state unavailable")?;
+            let snapshot = guard.snapshot();
+            let current = guard.current_index().unwrap_or(0);
+            let needs_more = guard.is_radio_mode()
+                && snapshot.entries.len().saturating_sub(current + 1) < 2;
+            (snapshot, guard.feedback_entries(), needs_more)
+        };
+        if !needs_more {
+            return Ok(0);
+        }
+        let Some(seed) = snapshot
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| !entry.artist.trim().is_empty() || !entry.title.trim().is_empty())
+        else {
+            return Ok(0);
+        };
+
+        let resolver = {
+            let providers = app.state::<ProviderState>();
+            let guard = providers
+                .resolver
+                .read()
+                .map_err(|_| "provider state unavailable")?;
+            Arc::clone(&*guard)
+        };
+        let search_query = if seed.artist.trim().is_empty() {
+            seed.title.trim().to_owned()
+        } else {
+            seed.artist.trim().to_owned()
+        };
+        if search_query.is_empty() {
+            return Ok(0);
+        }
+        let candidates = resolver.search(&search_query).await;
+        let source: Vec<RecommendationTrack> = snapshot
+            .entries
+            .iter()
+            .map(|entry| RecommendationTrack {
+                id: entry
+                    .video_id
+                    .clone()
+                    .unwrap_or_else(|| entry.id.clone()),
+                title: entry.title.clone(),
+                artist: entry.artist.clone(),
+                album: entry.album.clone(),
+                language: entry.language.clone(),
+                genre: None,
+            })
+            .collect();
+        let profile = RecommendationProfile::new(&source);
+        let avoid_ids: std::collections::HashSet<String> = snapshot
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                [
+                    Some(entry.id.clone()),
+                    entry.provider_id.clone().into(),
+                    entry.video_id.clone(),
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .collect();
+        let mut affinity = HashMap::new();
+        for (_, artist, score) in feedback {
+            *affinity.entry(normalize_artist(&artist)).or_insert(0) += score;
+        }
+        let recommendation_tracks: Vec<RecommendationTrack> = candidates
+            .iter()
+            .map(|candidate| RecommendationTrack {
+                id: candidate_video_id(candidate),
+                title: candidate.title.clone(),
+                artist: candidate.artist.clone(),
+                album: (!candidate.album.is_empty()).then(|| candidate.album.clone()),
+                language: None,
+                genre: None,
+            })
+            .collect();
+        let ranked_ids = profile.rank(&recommendation_tracks, 12, &affinity, &avoid_ids, 2);
+        let mut seen = std::collections::HashSet::new();
+        let entries: Vec<SavedQueueEntry> = ranked_ids
+            .iter()
+            .filter_map(|id| {
+                let candidate = candidates
+                    .iter()
+                    .find(|candidate| candidate_video_id(candidate) == *id)?;
+                if !seen.insert(id.clone()) {
+                    return None;
+                }
+                Some(make_saved_entry(
+                    candidate,
+                    source_kind_label(candidate.source_kind),
+                    Some(id.clone()),
+                    -1,
+                    false,
+                    false,
+                ))
+            })
+            .collect();
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let (added, updated) = {
+            let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+            let added = guard.append_radio_entries(entries);
+            (added, guard.snapshot())
+        };
+        if added > 0 {
+            let db = app.state::<Database>();
+            persist_queue_snapshot(&db, &queue, None);
+            emit_queue_updated(app, &updated);
+        }
+        Ok(added)
+    }
+    .await;
+    queue.radio_fetching.store(false, Ordering::Release);
+    result
+}
+
 async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<SavedQueueEntry>, String> {
+    if let Err(error) = fill_radio_queue(app).await {
+        dev_log!("radio continuation lookup failed: {error}");
+    }
     let (next, snapshot) = {
         let queue = app.state::<QueueState>();
         let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
@@ -950,6 +1088,30 @@ async fn play_queue(
         play_queue_entry(&app, &entry).await?;
     }
     emit_queue_updated(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn start_radio(app: AppHandle, candidate: TrackCandidate) -> Result<SavedQueue, String> {
+    play_queue(
+        app.clone(),
+        vec![candidate],
+        0,
+        Some("search".to_owned()),
+        None,
+        Some(false),
+        Some(true),
+    )
+    .await?;
+    if let Err(error) = fill_radio_queue(&app).await {
+        dev_log!("initial radio recommendations failed: {error}");
+    }
+    let queue = app.state::<QueueState>();
+    let snapshot = queue
+        .manager
+        .read()
+        .map_err(|_| "queue state unavailable")?
+        .snapshot();
     Ok(snapshot)
 }
 
@@ -1757,6 +1919,7 @@ pub fn run() {
             delete_download,
             get_saved_queue,
             play_queue,
+            start_radio,
             skip_next,
             skip_previous,
             add_to_queue,
