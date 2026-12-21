@@ -46,8 +46,8 @@ pub fn equal_power_gains(progress: f32) -> (f32, f32) {
 
 pub fn headroom_trim(g_out: f32, g_in: f32) -> f32 {
     let sum = g_out.max(0.0) + g_in.max(0.0);
-    if sum <= f32::EPSILON {
-        0.5
+    if sum <= 1.0 {
+        1.0
     } else {
         (1.0 / sum.sqrt()).max(0.5)
     }
@@ -66,6 +66,7 @@ mod tests {
             (headroom_trim(out, incoming) - (1.0 / (out + incoming).sqrt()).max(0.5)).abs() < 1e-6
         );
         assert_eq!(headroom_trim(1.0, 1.0), 0.70710677);
-        assert_eq!(headroom_trim(0.0, 0.0), 0.5);
+        assert_eq!(headroom_trim(0.0, 0.0), 1.0);
+        assert_eq!(headroom_trim(0.5, 0.4), 1.0);
     }
 }

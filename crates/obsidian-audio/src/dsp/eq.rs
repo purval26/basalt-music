@@ -96,7 +96,7 @@ pub struct ParametricEq16 {
     channels: usize,
     bands: [EqBandConfig; BANDS],
     current: [Coeff; BANDS],
-    states: [[BiquadState; 2]; BANDS],
+    states: Vec<BiquadState>,
     ramp_counter: usize,
 }
 
@@ -108,7 +108,7 @@ impl Default for ParametricEq16 {
             channels: 2,
             bands: [EqBandConfig::default(); BANDS],
             current: [Coeff::default(); BANDS],
-            states: [[BiquadState::default(); 2]; BANDS],
+            states: vec![BiquadState::default(); BANDS * 2],
             ramp_counter: 0,
         }
     }
@@ -130,7 +130,7 @@ impl ParametricEq16 {
     }
     pub fn reset_bands(&mut self) {
         self.bands = [EqBandConfig::default(); BANDS];
-        self.states = [[BiquadState::default(); 2]; BANDS];
+        self.states.fill(BiquadState::default());
     }
     fn targets(&self) -> [Coeff; BANDS] {
         std::array::from_fn(|index| {
@@ -146,16 +146,21 @@ impl ParametricEq16 {
 impl FloatAudioProcessor for ParametricEq16 {
     fn prepare(&mut self, sample_rate: u32, channels: usize) {
         self.sample_rate = sample_rate.max(1) as f32;
-        self.channels = channels.clamp(1, 2);
+        self.channels = channels.max(1);
         self.current = self.targets();
-        self.states = [[BiquadState::default(); 2]; BANDS];
+        self.states.resize(BANDS * self.channels, BiquadState::default());
+        self.states.fill(BiquadState::default());
     }
     fn process(&mut self, samples: &mut [f32]) {
         if !self.enabled {
             return;
         }
+        let channels = self.channels.max(1);
+        if self.states.len() != BANDS * channels {
+            self.states.resize(BANDS * channels, BiquadState::default());
+        }
         let targets = self.targets();
-        for frame in samples.chunks_mut(self.channels) {
+        for frame in samples.chunks_mut(channels) {
             self.ramp_counter += 1;
             if self.ramp_counter >= 64 {
                 self.ramp_counter = 0;
@@ -167,18 +172,18 @@ impl FloatAudioProcessor for ParametricEq16 {
                 let mut value = *sample;
                 for band in 0..BANDS {
                     let c = self.current[band];
-                    let state = &mut self.states[band][channel];
+                    let state = &mut self.states[band * channels + channel];
                     let out = c.b0 * value + state.z1;
                     state.z1 = c.b1 * value - c.a1 * out + state.z2;
                     state.z2 = c.b2 * value - c.a2 * out;
                     value = out;
                 }
-                *sample = value;
+                *sample = if value.is_finite() { value } else { 0.0 };
             }
         }
     }
     fn reset(&mut self) {
-        self.states = [[BiquadState::default(); 2]; BANDS];
+        self.states.fill(BiquadState::default());
     }
 }
 
@@ -251,13 +256,26 @@ fn coefficients(band: EqBandConfig, sample_rate: f32) -> Coeff {
             }
         }
     };
+    if a0.abs() < 1e-12 || !a0.is_finite() {
+        return Coeff::default();
+    }
     let norm = 1.0 / a0;
-    Coeff {
+    let coeff = Coeff {
         b0: b0 * norm,
         b1: b1 * norm,
         b2: b2 * norm,
         a1: a1 * norm,
         a2: a2 * norm,
+    };
+    if coeff.b0.is_finite()
+        && coeff.b1.is_finite()
+        && coeff.b2.is_finite()
+        && coeff.a1.is_finite()
+        && coeff.a2.is_finite()
+    {
+        coeff
+    } else {
+        Coeff::default()
     }
 }
 

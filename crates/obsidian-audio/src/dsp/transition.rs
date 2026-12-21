@@ -91,7 +91,7 @@ impl TransitionFilterProcessor {
             }
         }
         match (mode, incoming) {
-            (DjFilterMode::Sweep, false) => self.low_target = log_lerp(20_000.0, 20.0, p),
+            (DjFilterMode::Sweep, false) => self.low_target = log_lerp(7_000.0, 300.0, p),
             // The incoming high-pass starts narrow and opens back to the
             // normal 20 Hz floor by the end of the transition.
             (DjFilterMode::Sweep, true) => self.high_target = log_lerp(2_000.0, 20.0, p),
@@ -148,7 +148,7 @@ impl FloatAudioProcessor for TransitionFilterProcessor {
             0.0,
         );
         self.echo_hp_alpha =
-            (-2.0 * std::f32::consts::PI * ECHO_HIGH_PASS_HZ / self.sample_rate).exp();
+            1.0 - (-2.0 * std::f32::consts::PI * ECHO_HIGH_PASS_HZ / self.sample_rate).exp();
         self.echo_lp_coeff =
             1.0 - (-2.0 * std::f32::consts::PI * ECHO_LOW_PASS_HZ / self.sample_rate).exp();
         self.reset();
@@ -169,8 +169,9 @@ impl FloatAudioProcessor for TransitionFilterProcessor {
             for (ch, sample) in frame.iter_mut().enumerate() {
                 let mut value = *sample;
                 if matches!(self.mode, DjFilterMode::Sweep | DjFilterMode::BassHandoff) {
-                    value = self.cascade(value, ch, self.high_cutoff, true);
+                    // Match Android TransitionFilterProcessor: low-pass first, then high-pass.
                     value = self.cascade(value, ch, self.low_cutoff, false);
+                    value = self.cascade(value, ch, self.high_cutoff, true);
                 }
                 if self.mode == DjFilterMode::EchoRide {
                     let delay_samples = self.echo_delay * self.channels;
@@ -179,20 +180,16 @@ impl FloatAudioProcessor for TransitionFilterProcessor {
                         % self.echo.len()
                         + ch;
                     let delayed = self.echo[index];
-                    let hp = self.echo_hp_alpha
-                        * (self.hp_state[ch] + delayed - self.previous_echo_input[ch]);
-                    self.previous_echo_input[ch] = delayed;
-                    self.hp_state[ch] = hp;
-                    self.lp_state[ch] += self.echo_lp_coeff * (hp - self.lp_state[ch]);
-                    let filtered = self.lp_state[ch];
+                    // Match Android TransitionFilterProcessor: feedback LP(3500) -> HP(250) bandpass.
+                    let darker = self.lp_state[ch] + self.echo_lp_coeff * (delayed - self.lp_state[ch]);
+                    self.lp_state[ch] = darker;
+                    let rumble = self.hp_state[ch] + self.echo_hp_alpha * (darker - self.hp_state[ch]);
+                    self.hp_state[ch] = rumble;
                     let write_index = self.echo_cursor + ch;
-                    self.echo[write_index] = value + filtered * ECHO_FEEDBACK;
-                    let wet = if self.incoming {
-                        0.0
-                    } else {
-                        ECHO_WET * self.progress
-                    };
-                    value = value * (1.0 - wet) + filtered * wet;
+                    let send = if self.incoming { 0.0 } else { self.progress };
+                    let dry = if self.incoming { 1.0 } else { 1.0 - 0.5 * self.progress };
+                    self.echo[write_index] = value * send + (darker - rumble) * ECHO_FEEDBACK;
+                    value = value * dry + delayed * ECHO_WET * send;
                 }
                 *sample = value;
             }

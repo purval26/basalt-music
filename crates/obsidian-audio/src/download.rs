@@ -221,6 +221,19 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+fn is_rejected_content_type(response: &reqwest::blocking::Response) -> Option<String> {
+    let ct = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())?;
+    if ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain") {
+        Some(ct)
+    } else {
+        None
+    }
+}
+
 fn copy_with_progress(
     response: &mut reqwest::blocking::Response,
     file: &mut File,
@@ -231,6 +244,7 @@ fn copy_with_progress(
 ) -> Result<u64, String> {
     let mut buf = [0u8; COPY_BUF_BYTES];
     let mut written = 0u64;
+    let mut checked_head = base_offset > 0;
     loop {
         if is_cancelled(cancel) {
             return Err("Download cancelled".to_owned());
@@ -240,6 +254,20 @@ fn copy_with_progress(
             .map_err(|error| format!("Unable to buffer remote track: {error}"))?;
         if read == 0 {
             break;
+        }
+        if !checked_head {
+            checked_head = true;
+            if let Some(first) = buf[..read]
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .map(|i| buf[i])
+            {
+                if first == b'<' || first == b'{' {
+                    return Err(
+                        "Remote download returned non-audio payload (HTML/JSON)".to_owned(),
+                    );
+                }
+            }
         }
         file.write_all(&buf[..read])
             .map_err(|error| format!("Unable to write remote cache file: {error}"))?;
@@ -378,6 +406,11 @@ fn download_remote_inner(
                             "Remote server ignored range at offset {offset} (HTTP 200)"
                         ));
                     }
+                    if let Some(ct) = is_rejected_content_type(&response) {
+                        return Err(format!(
+                            "Remote download returned non-audio content-type: {ct}"
+                        ));
+                    }
                     if total_len.is_none() {
                         total_len = response.content_length();
                     }
@@ -398,6 +431,13 @@ fn download_remote_inner(
                 }
                 if status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(format!("Remote download returned HTTP {status}"));
+                }
+                if offset == 0 {
+                    if let Some(ct) = is_rejected_content_type(&response) {
+                        return Err(format!(
+                            "Remote download returned non-audio content-type: {ct}"
+                        ));
+                    }
                 }
                 if let Some(range_header) = response
                     .headers()
@@ -456,6 +496,11 @@ fn download_remote_inner(
                     let mut response = request.send().map_err(map_prefetch_error)?;
                     let status = response.status();
                     if status.is_success() {
+                        if let Some(ct) = is_rejected_content_type(&response) {
+                            return Err(format!(
+                                "Remote download returned non-audio content-type: {ct}"
+                            ));
+                        }
                         let total = total_len.or_else(|| response.content_length());
                         let bytes = copy_with_progress(
                             &mut response,

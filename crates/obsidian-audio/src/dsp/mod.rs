@@ -9,9 +9,10 @@ pub use spatial::SpatialAudioProcessor;
 pub use transition::{DjFilterMode, TransitionFilterProcessor};
 
 use crate::FloatAudioProcessor;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 struct AtomicBand {
+    seq: AtomicU64,
     kind: AtomicU8,
     frequency: AtomicU32,
     gain: AtomicU32,
@@ -22,6 +23,7 @@ impl AtomicBand {
     fn new() -> Self {
         let b = EqBandConfig::default();
         Self {
+            seq: AtomicU64::new(0),
             kind: AtomicU8::new(b.filter_type as u8),
             frequency: AtomicU32::new(b.frequency_hz.to_bits()),
             gain: AtomicU32::new(b.gain_db.to_bits()),
@@ -30,21 +32,36 @@ impl AtomicBand {
         }
     }
     fn load(&self) -> EqBandConfig {
-        EqBandConfig {
-            filter_type: EqFilterType::from_u8(self.kind.load(Ordering::Relaxed)),
-            frequency_hz: f32::from_bits(self.frequency.load(Ordering::Relaxed)),
-            gain_db: f32::from_bits(self.gain.load(Ordering::Relaxed)),
-            q: f32::from_bits(self.q.load(Ordering::Relaxed)),
-            enabled: self.enabled.load(Ordering::Acquire),
+        for _ in 0..8 {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let band = EqBandConfig {
+                filter_type: EqFilterType::from_u8(self.kind.load(Ordering::Relaxed)),
+                frequency_hz: f32::from_bits(self.frequency.load(Ordering::Relaxed)),
+                gain_db: f32::from_bits(self.gain.load(Ordering::Relaxed)),
+                q: f32::from_bits(self.q.load(Ordering::Relaxed)),
+                enabled: self.enabled.load(Ordering::Relaxed),
+            };
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return band;
+            }
         }
+        EqBandConfig::default()
     }
     fn store(&self, b: EqBandConfig) {
+        let prev = self.seq.fetch_add(1, Ordering::AcqRel);
+        debug_assert_eq!(prev & 1, 0, "concurrent AtomicBand writers not supported");
         self.kind.store(b.filter_type as u8, Ordering::Relaxed);
         self.frequency
             .store(b.frequency_hz.to_bits(), Ordering::Relaxed);
         self.gain.store(b.gain_db.to_bits(), Ordering::Relaxed);
         self.q.store(b.q.to_bits(), Ordering::Relaxed);
-        self.enabled.store(b.enabled, Ordering::Release);
+        self.enabled.store(b.enabled, Ordering::Relaxed);
+        self.seq.store(prev.wrapping_add(2), Ordering::Release);
     }
 }
 

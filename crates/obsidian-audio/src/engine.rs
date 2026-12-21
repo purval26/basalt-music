@@ -257,7 +257,10 @@ enum Command {
     Play(MediaInput),
     PlayReady(Result<MediaInput, String>),
     QueueNext(MediaInput),
-    QueueNextReady(Result<StandbyDeck, String>),
+    QueueNextReady {
+        generation: u32,
+        result: Result<StandbyDeck, String>,
+    },
     Pause,
     Resume,
     Stop,
@@ -626,7 +629,7 @@ fn fill_output<T>(
             } else {
                 0.0
             };
-            *sample = T::from_sample(value);
+            *sample = T::from_sample(if value.is_finite() { value } else { 0.0 });
         }
         if frame_has_audio {
             rendered_frames += 1;
@@ -815,11 +818,14 @@ fn run_decode_worker(
                         let mode = match current_fade.style {
                             TransitionStyle::DjSweep => DjFilterMode::Sweep,
                             TransitionStyle::DjBassHandoff => DjFilterMode::BassHandoff,
-                            TransitionStyle::DjEchoRide => DjFilterMode::EchoRide,
-                            _ => DjFilterMode::Off,
+                            // Echo ride is disabled to match Android (avoids repeating outgoing lyrics).
+                            TransitionStyle::DjEchoRide | _ => DjFilterMode::Off,
                         };
                         if current_fade.elapsed_frames % 64 == 0 {
                             dsp.set_transition(mode, progress, false);
+                            if let Some(next_dsp) = standby_dsp.as_mut() {
+                                next_dsp.set_transition(mode, progress, true);
+                            }
                         }
                         if !next.processed {
                             if let Some(next_dsp) = standby_dsp.as_mut() {
@@ -952,6 +958,10 @@ fn run_decode_worker(
                     input_frames_total = next.input_frames;
                     output_frames_total = next.output_frames;
                     eof = next.eof;
+                    for processor in processors.iter_mut() {
+                        processor.reset();
+                        processor.prepare(output_sample_rate, output_channels);
+                    }
                     if let Some(incoming_dsp) = standby_dsp.take() {
                         dsp = incoming_dsp;
                     } else {
@@ -959,6 +969,7 @@ fn run_decode_worker(
                         dsp.prepare(output_sample_rate, output_channels);
                         dsp.sync_parameters(&dsp_parameters);
                     }
+                    dsp.set_transition(DjFilterMode::Off, 1.0, true);
                     if let Ok(mut slot) = shared.track.write() {
                         *slot = Some(track.clone());
                     }
@@ -1171,6 +1182,7 @@ fn apply_command(
         }
         Command::QueueNext(input) => {
             let commands = worker_commands.clone();
+            let expected_gen = *generation;
             let is_remote = matches!(input, MediaInput::Remote { .. });
             thread::Builder::new()
                 .name("obsidian-standby-prepare".into())
@@ -1178,7 +1190,10 @@ fn apply_command(
                     let result = input
                         .buffer_remote()
                         .and_then(|ready| StandbyDeck::open(ready, output_sample_rate, output_channels));
-                    if let Err(error) = commands.send(Command::QueueNextReady(result)) {
+                    if let Err(error) = commands.send(Command::QueueNextReady {
+                        generation: expected_gen,
+                        result,
+                    }) {
                         dev_log!("standby deck result was discarded: {error}");
                     }
                 })
@@ -1189,8 +1204,21 @@ fn apply_command(
                 dev_log!("local standby open started in background");
             }
         }
-        Command::QueueNextReady(Err(error)) => return Err(error),
-        Command::QueueNextReady(Ok(deck)) => {
+        Command::QueueNextReady {
+            generation: ready_gen,
+            result: _,
+        } if ready_gen != *generation => {
+            dev_log!(
+                "discarding stale standby deck: ready_gen={ready_gen} current_gen={}",
+                *generation
+            );
+        }
+        Command::QueueNextReady {
+            result: Err(error), ..
+        } => return Err(error),
+        Command::QueueNextReady {
+            result: Ok(deck), ..
+        } => {
             let track = deck.decoder.info();
             dev_log!(
                 "standby deck loaded: rate={} Hz channels={} duration_ms={} cue_ms={}",
