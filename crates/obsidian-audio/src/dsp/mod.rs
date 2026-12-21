@@ -1,10 +1,17 @@
 mod eq;
 mod jadoo;
 mod loudness;
+pub mod profiles;
 mod spatial;
 mod transition;
 
 pub use eq::{EqBandConfig, EqFilterType, ParametricEq16};
+pub use profiles::{
+    decode_dsp_backup, decode_peq_bands, default_peq_band, encode_dsp_backup,
+    encode_peq_bands, sanitize_band_gains, DspBackup, DspDeviceType, DspSessionState,
+    SavedEqPreset, DEFAULT_PEQ_FREQUENCIES_HZ, DSP_BACKUP_FORMAT_VERSION, EQ_BAND_COUNT,
+    PEQ_MAX_BANDS,
+};
 pub use jadoo::{
     compute_iso226_contour_db, sbc_crest_band_cutoff_hz, DbfbMode, HdrMode, JadooDspProcessor,
     JadooDspSettings, MultiBandCompressor4, SurroundMode, ISO_DEFAULT_REFERENCE_PHON,

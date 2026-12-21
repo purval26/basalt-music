@@ -26,6 +26,35 @@ export interface JadooDspSettings {
   hdrMode: HdrMode;
 }
 
+type DspDeviceType = "general" | "iem" | "onEar" | "overEar" | "compactSpeaker" | "homeSpeaker";
+
+interface SavedEqPreset {
+  name: string;
+  gains: number[];
+  preGainDb: number;
+  postGainDb: number;
+}
+
+interface DspBackup {
+  formatVersion: number;
+  sessionState: {
+    deviceType: DspDeviceType;
+    deviceQualityTier: number;
+    selectedPresetName: string;
+    bandGains: number[];
+  };
+  eqPresets: SavedEqPreset[];
+}
+
+const DEVICE_TYPE_LABELS: Record<DspDeviceType, string> = {
+  general: "General (Flat)",
+  iem: "In-Ear Monitor",
+  onEar: "On-Ear Headphones",
+  overEar: "Over-Ear Headphones",
+  compactSpeaker: "Compact Speaker",
+  homeSpeaker: "Home Speaker",
+};
+
 type AudioRouteKind = "speaker" | "wired" | "usb" | "bluetooth" | "hdmi" | "other";
 type PcmEncoding = "pcm16Bit" | "pcm24BitPacked" | "pcm32Bit" | "pcmFloat";
 
@@ -113,6 +142,11 @@ export function AudioDspPanel({
   const [opusSupported, setOpusSupported] = useState<boolean | null>(null);
   const [normGain, setNormGain] = useState<number>(1.0);
   const [policy, setPolicy] = useState<AudioOutputPolicyStatus | null>(null);
+  const [profiles, setProfiles] = useState<DspBackup | null>(null);
+  const [presetName, setPresetName] = useState<string>("");
+  const [backupJson, setBackupJson] = useState<string>("");
+  const [showImport, setShowImport] = useState<boolean>(false);
+  const [profileStatus, setProfileStatus] = useState<string | null>(null);
   const [modeError, setModeError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -141,6 +175,10 @@ export function AudioDspPanel({
 
     void invoke<AudioOutputPolicyStatus>("get_audio_output_policy_status")
       .then(setPolicy)
+      .catch(() => {});
+
+    void invoke<DspBackup>("get_dsp_profiles")
+      .then(setProfiles)
       .catch(() => {});
   }, []);
 
@@ -172,6 +210,67 @@ export function AudioDspPanel({
   const updateNormGain = (value: number) => {
     setNormGain(value);
     void invoke("set_normalization_gain", { gain: value }).catch(() => {});
+  };
+
+
+  const updateDeviceProfile = async (deviceType: DspDeviceType, qualityTier: number) => {
+    try {
+      const next = await invoke<DspBackup>("set_dsp_device_profile", { deviceType, qualityTier });
+      setProfiles(next);
+      setProfileStatus(`Saved profile: ${DEVICE_TYPE_LABELS[deviceType]}`);
+    } catch (e) {
+      setProfileStatus(String(e));
+    }
+  };
+
+  const handleSavePreset = async () => {
+    const name = presetName.trim();
+    if (!name) return;
+    try {
+      const next = await invoke<DspBackup>("save_eq_preset", {
+        name,
+        gains: profiles?.sessionState.bandGains ?? Array(15).fill(0),
+      });
+      setProfiles(next);
+      setPresetName("");
+      setProfileStatus(`Saved preset "${name}"`);
+    } catch (e) {
+      setProfileStatus(String(e));
+    }
+  };
+
+  const handleDeletePreset = async (name: string) => {
+    try {
+      const next = await invoke<DspBackup>("delete_eq_preset", { name });
+      setProfiles(next);
+      setProfileStatus(`Deleted preset "${name}"`);
+    } catch (e) {
+      setProfileStatus(String(e));
+    }
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const json = await invoke<string>("export_dsp_backup_json");
+      setBackupJson(json);
+      await navigator.clipboard?.writeText(json).catch(() => {});
+      setProfileStatus("Exported DSP backup JSON (copied to clipboard).");
+      setShowImport(true);
+    } catch (e) {
+      setProfileStatus(String(e));
+    }
+  };
+
+  const handleImportBackup = async () => {
+    if (!backupJson.trim()) return;
+    try {
+      const next = await invoke<DspBackup>("import_dsp_backup_json", { raw: backupJson });
+      setProfiles(next);
+      setShowImport(false);
+      setProfileStatus(`Imported backup (${next.eqPresets.length} preset(s)).`);
+    } catch (e) {
+      setProfileStatus(String(e));
+    }
   };
 
   const defaultDevice = devices.find((d) => d.isDefault) ?? devices[0] ?? null;
@@ -485,6 +584,97 @@ export function AudioDspPanel({
           </label>
         </div>
       )}
+
+      <div className="jadoo-rack">
+        <div className="jadoo-header">
+          <span className="eyebrow">DEVICE PROFILE · EQ PRESETS · BACKUP</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="secondary-button" onClick={() => void handleExportBackup()}>Export JSON</button>
+            <button className="secondary-button" onClick={() => setShowImport((v) => !v)}>
+              {showImport ? "Hide Import" : "Import JSON"}
+            </button>
+          </div>
+        </div>
+        <div className="jadoo-grid">
+          <label className="jadoo-select">
+            Device type
+            <select
+              value={profiles?.sessionState.deviceType ?? "general"}
+              onChange={(e) =>
+                void updateDeviceProfile(
+                  e.target.value as DspDeviceType,
+                  profiles?.sessionState.deviceQualityTier ?? 0.5
+                )
+              }
+            >
+              {(Object.keys(DEVICE_TYPE_LABELS) as DspDeviceType[]).map((k) => (
+                <option key={k} value={k}>{DEVICE_TYPE_LABELS[k]}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Driver quality {Math.round((profiles?.sessionState.deviceQualityTier ?? 0.5) * 100)}%
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={profiles?.sessionState.deviceQualityTier ?? 0.5}
+              onChange={(e) =>
+                void updateDeviceProfile(
+                  profiles?.sessionState.deviceType ?? "general",
+                  Number(e.target.value)
+                )
+              }
+            />
+          </label>
+        </div>
+        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+          <input
+            placeholder="Preset name (e.g. Warm Bass)"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void handleSavePreset(); }}
+            style={{ flex: 1 }}
+          />
+          <button className="secondary-button" onClick={() => void handleSavePreset()} disabled={!presetName.trim()}>
+            Save Preset
+          </button>
+        </div>
+        {profiles && profiles.eqPresets.length > 0 && (
+          <div className="jadoo-status-row" style={{ marginTop: 8 }}>
+            {profiles.eqPresets.map((p) => (
+              <span key={p.name} className="status-chip">
+                {p.name}{" "}
+                <button
+                  onClick={() => void handleDeletePreset(p.name)}
+                  style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0 }}
+                  aria-label={`Delete ${p.name}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {showImport && (
+          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+            <textarea
+              rows={4}
+              value={backupJson}
+              onChange={(e) => setBackupJson(e.target.value)}
+              placeholder="Paste Android/Desktop DSP backup JSON here…"
+              style={{ width: "100%", fontFamily: "monospace", fontSize: 11 }}
+            />
+            <button className="secondary-button" onClick={() => void handleImportBackup()} disabled={!backupJson.trim()}>
+              Apply Backup
+            </button>
+          </div>
+        )}
+        {profileStatus && (
+          <small style={{ display: "block", marginTop: 6, opacity: 0.8 }}>{profileStatus}</small>
+        )}
+      </div>
     </div>
   );
 }

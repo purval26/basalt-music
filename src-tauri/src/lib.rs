@@ -3,7 +3,7 @@ use obsidian_audio::{
     analyze_file, compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
     download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
     list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
-    AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
+    decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup, DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings, SavedEqPreset,
     PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TransitionTrackInfo,
 };
 use obsidian_db::{
@@ -2266,6 +2266,149 @@ fn get_audio_output_policy_status(audio: State<'_, AudioEngine>) -> AudioOutputP
     evaluate_output_policy_status(audio.output_mode(), src_sr, src_bits, out_sr)
 }
 
+struct DspProfilesState(RwLock<DspBackup>);
+
+fn dsp_profiles_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("dsp_profiles.json")
+}
+
+fn load_dsp_profiles(path: &Path) -> DspBackup {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| decode_dsp_backup(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_dsp_profiles(path: &Path, backup: &DspBackup) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = encode_dsp_backup(&backup.session_state, &backup.eq_presets)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write DSP profiles tmp: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit DSP profiles: {e}"))
+}
+
+#[tauri::command]
+fn get_dsp_profiles(
+    profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
+) -> Result<DspBackup, String> {
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    guard.session_state.apply_jadoo(&audio.jadoo_dsp_settings());
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn set_dsp_device_profile(
+    device_type: DspDeviceType,
+    quality_tier: f32,
+    profiles: State<'_, DspProfilesState>,
+    db: State<'_, Database>,
+) -> Result<DspBackup, String> {
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    guard.session_state.device_type = device_type;
+    guard.session_state.device_quality_tier = quality_tier.clamp(0.0, 1.0);
+    save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn save_eq_preset(
+    name: String,
+    gains: Vec<f32>,
+    profiles: State<'_, DspProfilesState>,
+    db: State<'_, Database>,
+) -> Result<DspBackup, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Preset name cannot be empty".to_owned());
+    }
+    let preset = SavedEqPreset {
+        name: trimmed.to_owned(),
+        gains,
+        pre_gain_db: 0.0,
+        post_gain_db: 0.0,
+    }
+    .sanitized();
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    if let Some(existing) = guard
+        .eq_presets
+        .iter_mut()
+        .find(|p| p.name.eq_ignore_ascii_case(trimmed))
+    {
+        *existing = preset;
+    } else {
+        guard.eq_presets.push(preset);
+    }
+    guard.session_state.selected_preset_name = trimmed.to_owned();
+    save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn delete_eq_preset(
+    name: String,
+    profiles: State<'_, DspProfilesState>,
+    db: State<'_, Database>,
+) -> Result<DspBackup, String> {
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    guard
+        .eq_presets
+        .retain(|p| !p.name.eq_ignore_ascii_case(name.trim()));
+    if guard
+        .session_state
+        .selected_preset_name
+        .eq_ignore_ascii_case(name.trim())
+    {
+        guard.session_state.selected_preset_name.clear();
+    }
+    save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn export_dsp_backup_json(
+    profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
+) -> Result<String, String> {
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    guard.session_state.apply_jadoo(&audio.jadoo_dsp_settings());
+    encode_dsp_backup(&guard.session_state, &guard.eq_presets)
+}
+
+#[tauri::command]
+fn import_dsp_backup_json(
+    raw: String,
+    profiles: State<'_, DspProfilesState>,
+    db: State<'_, Database>,
+) -> Result<DspBackup, String> {
+    let decoded = decode_dsp_backup(&raw)?;
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    *guard = decoded.clone();
+    save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
+    Ok(decoded)
+}
+
+
 
 #[tauri::command]
 fn is_opus_supported() -> bool {
@@ -2486,6 +2629,12 @@ pub fn run() {
             set_audio_output_mode,
             get_spatial_sound_capabilities,
             get_audio_output_policy_status,
+            get_dsp_profiles,
+            set_dsp_device_profile,
+            save_eq_preset,
+            delete_eq_preset,
+            export_dsp_backup_json,
+            import_dsp_backup_json,
             is_opus_supported,
             get_auth_bridge_status,
             set_spotify_sp_dc,
@@ -2569,6 +2718,8 @@ pub fn run() {
                 dev_log!("purged {purged_flac} legacy FLAC cache entries");
             }
             app.manage(flac_cache);
+            let dsp_profiles = load_dsp_profiles(&dsp_profiles_path(db.data_dir()));
+            app.manage(DspProfilesState(RwLock::new(dsp_profiles)));
             let auth_file = auth_bridge::auth_state_path(db.data_dir());
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));

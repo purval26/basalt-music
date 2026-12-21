@@ -25,6 +25,10 @@ pub use download::{
     ProgressiveState, TempFileCleanup, PROGRESSIVE_INITIAL_BYTES,
 };
 pub use dsp::{
+    decode_dsp_backup, decode_peq_bands, default_peq_band, encode_dsp_backup,
+    encode_peq_bands, sanitize_band_gains, DspBackup, DspDeviceType, DspSessionState,
+    SavedEqPreset, DEFAULT_PEQ_FREQUENCIES_HZ, DSP_BACKUP_FORMAT_VERSION, EQ_BAND_COUNT,
+    PEQ_MAX_BANDS,
     compute_iso226_contour_db, sbc_crest_band_cutoff_hz, DbfbMode, DjFilterMode, DspParameters,
     EqBandConfig, EqFilterType, HdrMode, JadooDspProcessor, JadooDspSettings, LoudnessProcessor,
     MultiBandCompressor4, ParametricEq16, SpatialAudioProcessor, SurroundMode,
