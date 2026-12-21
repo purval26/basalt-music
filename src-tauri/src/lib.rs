@@ -1161,6 +1161,51 @@ fn get_cached_track_analysis(
     Ok(Some(analysis))
 }
 
+fn spawn_background_analysis(
+    db: Database,
+    audio: AudioEngine,
+    track_id: String,
+    file_path: String,
+    apply_normalization: bool,
+) {
+    let tid = track_id.trim().to_owned();
+    if tid.is_empty() || file_path.trim().is_empty() {
+        return;
+    }
+    // Check if real DSP analysis (has integrated_lufs) is already cached.
+    if let Ok(Some(raw)) = db.get_track_analysis(&tid) {
+        if let Ok(existing) = serde_json::from_str::<TrackAnalysis>(&raw) {
+            if existing.integrated_lufs.is_some() {
+                if apply_normalization {
+                    audio.set_normalization_gain(existing.effective_normalization_gain());
+                }
+                return;
+            }
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match analyze_file(&tid, &file_path) {
+            Ok(analysis) => {
+                if let Ok(payload) = serde_json::to_string(&analysis) {
+                    let _ = db.save_track_analysis(&tid, &payload);
+                }
+                let gain = analysis.effective_normalization_gain();
+                if apply_normalization {
+                    audio.set_normalization_gain(gain);
+                }
+                dev_log!(
+                    "background TrackAnalyzer complete: id={tid} bpm={:.1} lufs={:?} gain={gain:.3}",
+                    analysis.bpm,
+                    analysis.integrated_lufs
+                );
+            }
+            Err(e) => {
+                dev_log!("background TrackAnalyzer skipped: id={tid} err={e}");
+            }
+        }
+    });
+}
+
 fn load_or_synthesize_analysis(db: &Database, track_id: &str, duration_ms: i64) -> Option<TrackAnalysis> {
     let id = track_id.trim();
     if id.is_empty() {
@@ -1860,6 +1905,13 @@ async fn start_download(
                     DownloadStatus::Completed,
                     Some(&path_str),
                 );
+                spawn_background_analysis(
+                    db.clone(),
+                    app.state::<AudioEngine>().inner().clone(),
+                    video_id.clone(),
+                    path_str.clone(),
+                    false,
+                );
                 emit_download_progress(
                     &app,
                     &video_id,
@@ -2017,6 +2069,13 @@ fn play_file(
     dev_log!("IPC play_file path={path}");
     audio.play_file(path.clone())?;
     media.loaded(&path);
+    spawn_background_analysis(
+        db.inner().clone(),
+        audio.inner().clone(),
+        path.clone(),
+        path.clone(),
+        true,
+    );
     let title = Path::new(&path)
         .file_stem()
         .and_then(|s| s.to_str())
