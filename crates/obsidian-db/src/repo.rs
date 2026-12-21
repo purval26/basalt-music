@@ -118,6 +118,26 @@ pub struct DownloadRecord {
 }
 
 impl Database {
+    pub fn save_track_analysis(&self, track_id: &str, payload: &str) -> DbResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO analysis_cache (trackId, payload, updatedAt) VALUES (?1, ?2, ?3) ON CONFLICT(trackId) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt",
+            params![track_id, payload, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_track_analysis(&self, track_id: &str) -> DbResult<Option<String>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT payload FROM analysis_cache WHERE trackId = ?1",
+            [track_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     // --- History & Search History ---
 
     pub fn record_play(

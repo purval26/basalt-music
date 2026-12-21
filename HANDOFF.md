@@ -13,7 +13,8 @@
 - **M7a/b:** Queue context/session/checkpoint models and a runtime `QueueManager` with next/previous, shuffle/repeat, queue insertion, reorder/remove/jump, persistence, and Windows SMTC transport routing.
 - **M7c:** `TrackNormalizer` and `RecommendationProfile` parity in `obsidian-db`.
 - **M7d integration:** Tauri radio startup and continuation use `RecommendationProfile` to rank provider search results. The UI has live queue state, collection playback, add/play-next, jump/reorder/remove, shuffle/repeat, and transport controls. Radio refills when fewer than two upcoming tracks remain. Rust and frontend builds pass; interactive runtime verification is still pending.
-- **M8a:** Automix analysis models, transition policy and planner are present. `ECHO_RIDE` remains disabled. Analysis persistence and automatic transition scheduling are not implemented.
+- **M8a:** Automix analysis models, transition policy and planner are present. `ECHO_RIDE` remains disabled.
+- **M8b (analysis cache):** Added SQLite-backed per-track `TrackAnalysis` persistence and Tauri cache/get commands, with validation for ready analysis and matching track IDs. Automatic scheduling still needs an analysis producer and cached pairs; no production analysis data is currently available in the app.
 - **M9a–M9c:** Unified lyrics models/parsers, provider repository and Tauri IPC, plus React lyrics UI with `AnchorClock`, line lookup, word progress, seek and source selection.
 - **M10a:** Query-intent ranking, cross-provider deduplication and richer YouTube search metadata.
 - **M10b:** Added stale-response guards, a 12-query LRU result cache, debounced search suggestions, spell correction/top match presentation, and individual search-history removal.
@@ -24,7 +25,7 @@
 - Queue checkpoints restore the queue state, but startup does not automatically resolve and resume the current track at its saved position.
 - Radio currently uses provider search as its candidate pool. There is no dedicated recommendation endpoint or persisted affinity history.
 - Startup now reopens the checkpointed current queue entry and restores its saved position after the decoder reports duration metadata. Provider/network failures leave the restored queue available and are logged.
-- Automix analysis caching, beat/key analysis and automatic transition scheduling remain open.
+- Beat/key analysis production and automatic transition scheduling remain open; the cache IPC is ready for analysis providers.
 - Opening album/artist/playlist browse results and adding richer suggestion entity previews remain open.
 - Opus decode, Spotify metadata/Canvas, Home shelves, the full glass UI, release CSP hardening and cross-platform media controls remain open.
 - External provider endpoints and anti-bot/session behavior can change independently of the desktop code.

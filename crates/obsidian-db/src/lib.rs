@@ -47,7 +47,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn initializes_all_nine_tables_and_seeds_liked_songs() {
+    fn initializes_all_ten_tables_and_seeds_liked_songs() {
         let db = Database::open_in_memory().expect("open in-memory db");
         let conn = db.lock().expect("lock db");
         let mut stmt = conn
@@ -61,7 +61,7 @@ mod tests {
         for expected in TABLE_NAMES {
             assert!(tables.contains(*expected), "missing table: {expected}");
         }
-        assert_eq!(tables.len(), 9);
+        assert_eq!(tables.len(), 10);
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("read user_version");

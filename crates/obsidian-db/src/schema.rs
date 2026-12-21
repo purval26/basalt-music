@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::DbResult;
 
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 pub const TABLE_NAMES: &[&str] = &[
     "history",
@@ -14,6 +14,7 @@ pub const TABLE_NAMES: &[&str] = &[
     "search_history",
     "home_shelves",
     "home_tracks",
+    "analysis_cache",
 ];
 
 const SCHEMA_SQL: &str = r#"
@@ -124,6 +125,12 @@ CREATE TABLE IF NOT EXISTS home_tracks (
     browseId TEXT,
     displayOrder INTEGER NOT NULL,
     PRIMARY KEY(videoId, shelfId)
+);
+
+CREATE TABLE IF NOT EXISTS analysis_cache (
+    trackId TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updatedAt INTEGER NOT NULL
 );
 "#;
 

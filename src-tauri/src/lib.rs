@@ -1,4 +1,4 @@
-use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot};
+use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot, TrackAnalysis};
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
     save_checkpoint, save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry,
@@ -1119,6 +1119,36 @@ fn remove_search_history(video_id: String, db: State<'_, Database>) -> Result<bo
 }
 
 #[tauri::command]
+fn cache_track_analysis(analysis: TrackAnalysis, db: State<'_, Database>) -> Result<(), String> {
+    let track_id = analysis.track_id.trim();
+    if track_id.is_empty() || !analysis.is_usable() {
+        return Err("analysis must have a track id and usable BPM data".to_owned());
+    }
+    let payload = serde_json::to_string(&analysis).map_err(|error| error.to_string())?;
+    db.save_track_analysis(track_id, &payload)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn get_cached_track_analysis(
+    track_id: String,
+    db: State<'_, Database>,
+) -> Result<Option<TrackAnalysis>, String> {
+    let Some(payload) = db
+        .get_track_analysis(track_id.trim())
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let analysis: TrackAnalysis =
+        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+    if analysis.track_id != track_id.trim() || !analysis.is_usable() {
+        return Ok(None);
+    }
+    Ok(Some(analysis))
+}
+
+#[tauri::command]
 fn get_saved_queue(queue: State<'_, QueueState>) -> Result<SavedQueue, String> {
     Ok(queue
         .manager
@@ -1999,6 +2029,8 @@ pub fn run() {
             add_search_history,
             get_search_history,
             remove_search_history,
+            cache_track_analysis,
+            get_cached_track_analysis,
             start_download,
             cancel_download,
             list_downloads,
