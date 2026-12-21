@@ -1161,6 +1161,89 @@ fn get_cached_track_analysis(
     Ok(Some(analysis))
 }
 
+
+#[derive(Default)]
+struct SleepTimerState {
+    generation: std::sync::atomic::AtomicU64,
+    ends_at_ms: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SleepTimerStatus {
+    active: bool,
+    remaining_seconds: u64,
+    ends_at_ms: Option<u64>,
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+fn get_sleep_timer_status(timer: State<'_, SleepTimerState>) -> SleepTimerStatus {
+    let end = timer.ends_at_ms.load(Ordering::Acquire);
+    let now = unix_now_ms();
+    if end > now {
+        SleepTimerStatus {
+            active: true,
+            remaining_seconds: (end - now).div_ceil(1000),
+            ends_at_ms: Some(end),
+        }
+    } else {
+        SleepTimerStatus {
+            active: false,
+            remaining_seconds: 0,
+            ends_at_ms: None,
+        }
+    }
+}
+
+#[tauri::command]
+fn set_sleep_timer(
+    minutes: u32,
+    app: AppHandle,
+    timer: State<'_, SleepTimerState>,
+) -> SleepTimerStatus {
+    let gen = timer.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    if minutes == 0 {
+        timer.ends_at_ms.store(0, Ordering::Release);
+        dev_log!("sleep timer cancelled");
+        return SleepTimerStatus {
+            active: false,
+            remaining_seconds: 0,
+            ends_at_ms: None,
+        };
+    }
+    let clamped = minutes.min(720);
+    let duration = std::time::Duration::from_secs(u64::from(clamped) * 60);
+    let end_ms = unix_now_ms().saturating_add(duration.as_millis() as u64);
+    timer.ends_at_ms.store(end_ms, Ordering::Release);
+    dev_log!("sleep timer set: minutes={clamped} gen={gen}");
+
+    tokio::spawn(async move {
+        tokio::time::sleep(duration).await;
+        let state = app.state::<SleepTimerState>();
+        if state.generation.load(Ordering::Acquire) != gen {
+            return;
+        }
+        state.ends_at_ms.store(0, Ordering::Release);
+        let audio = app.state::<AudioEngine>();
+        let _ = audio.pause();
+        dev_log!("sleep timer expired: pausing playback");
+        let _ = app.emit("sleep-timer-expired", ());
+    });
+
+    SleepTimerStatus {
+        active: true,
+        remaining_seconds: duration.as_secs(),
+        ends_at_ms: Some(end_ms),
+    }
+}
+
 fn spawn_background_analysis(
     db: Database,
     audio: AudioEngine,
@@ -2694,6 +2777,8 @@ pub fn run() {
             delete_eq_preset,
             export_dsp_backup_json,
             import_dsp_backup_json,
+            get_sleep_timer_status,
+            set_sleep_timer,
             is_opus_supported,
             get_auth_bridge_status,
             set_spotify_sp_dc,
@@ -2779,6 +2864,7 @@ pub fn run() {
             app.manage(flac_cache);
             let dsp_profiles = load_dsp_profiles(&dsp_profiles_path(db.data_dir()));
             app.manage(DspProfilesState(RwLock::new(dsp_profiles)));
+            app.manage(SleepTimerState::default());
             let auth_file = auth_bridge::auth_state_path(db.data_dir());
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));

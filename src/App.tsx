@@ -156,6 +156,7 @@ export default function App() {
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [flacCache, setFlacCache] = useState<FlacCacheStats | null>(null);
+  const [sleepRemaining, setSleepRemaining] = useState<number>(0);
   const [flacChecks, setFlacChecks] = useState<Record<string, { busy?: boolean; label: string; ok: boolean }>>({});
   const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
@@ -716,6 +717,27 @@ export default function App() {
     scrollLogTimer.current = window.setTimeout(() => { scrollLogTimer.current = null; }, 1_000);
   };
 
+
+  useEffect(() => {
+    const sync = () => {
+      void invoke<{ active: boolean; remainingSeconds: number }>("get_sleep_timer_status")
+        .then((s) => setSleepRemaining(s.active ? s.remainingSeconds : 0))
+        .catch(() => {});
+    };
+    sync();
+    const id = window.setInterval(sync, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  async function applySleepTimer(minutes: number) {
+    try {
+      const status = await invoke<{ active: boolean; remainingSeconds: number }>("set_sleep_timer", { minutes });
+      setSleepRemaining(status.active ? status.remainingSeconds : 0);
+    } catch (e) {
+      setCommandError(String(e));
+    }
+  }
+
   async function refreshFlacCache() {
     try {
       setFlacCache(await invoke<FlacCacheStats>("get_flac_cache_stats"));
@@ -1057,6 +1079,21 @@ export default function App() {
               )}
               <button className="transport-button" onClick={() => void runCommand("stop")} aria-label="Stop" disabled={!snapshot.track}>■</button>
             </div>
+          <div className="sleep-timer-row" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+            <small style={{ opacity: 0.7 }}>
+              Sleep: {sleepRemaining > 0 ? `${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")}` : "Off"}
+            </small>
+            {[0, 15, 30, 60].map((m) => (
+              <button
+                key={m}
+                className="secondary-button"
+                style={{ padding: "2px 8px", fontSize: 11 }}
+                onClick={() => void applySleepTimer(m)}
+              >
+                {m === 0 ? "Off" : `${m}m`}
+              </button>
+            ))}
+          </div>
             <div className="volume-control">
               <span aria-hidden="true">VOL</span>
               <input
