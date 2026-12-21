@@ -238,7 +238,10 @@ impl Database {
 
     pub fn delete_playlist(&self, playlist_id: i64) -> DbResult<bool> {
         let conn = self.lock()?;
-        let deleted = conn.execute("DELETE FROM playlists WHERE id = ?1", [playlist_id])?;
+        let deleted = conn.execute(
+            "DELETE FROM playlists WHERE id = ?1 AND isLikedSongs = 0 AND isDownloadFolder = 0",
+            [playlist_id],
+        )?;
         Ok(deleted > 0)
     }
 
@@ -268,7 +271,8 @@ impl Database {
                    spotifyPlaylistId, syncState, syncProgress, syncTotal,
                    lastPlayedTimestamp, customCoverUri
             FROM playlists
-            ORDER BY isLikedSongs DESC, id ASC
+            WHERE isDownloadFolder = 0
+            ORDER BY isLikedSongs DESC, lastPlayedTimestamp DESC, id DESC
             "#,
         )?;
         let rows = stmt.query_map([], map_playlist)?;
@@ -278,7 +282,8 @@ impl Database {
     pub fn add_track_to_playlist(&self, playlist_id: i64, track: &TrackInput) -> DbResult<()> {
         let ts = now_ms();
         let conn = self.lock()?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             r#"
             INSERT INTO tracks (id, title, artist, thumbnailUrl, videoId)
             VALUES (?1, ?2, ?3, ?4, ?1)
@@ -289,7 +294,7 @@ impl Database {
             "#,
             params![track.video_id, track.title, track.artist, track.thumbnail_url],
         )?;
-        conn.execute(
+        tx.execute(
             r#"
             INSERT OR IGNORE INTO playlist_tracks (playlistId, videoId, title, artist, thumbnailUrl, timestamp, occurrence)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
@@ -303,19 +308,20 @@ impl Database {
                 ts
             ],
         )?;
-        let order_index: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = ?1",
+        let order_index: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(orderIndex), -1) + 1 FROM playlist_track_cross_ref WHERE playlistId = ?1",
             [playlist_id],
             |row| row.get(0),
         )?;
-        conn.execute(
+        tx.execute(
             r#"
             INSERT OR IGNORE INTO playlist_track_cross_ref (playlistId, trackId, orderIndex)
             VALUES (?1, ?2, ?3)
             "#,
             params![playlist_id, track.video_id, order_index],
         )?;
-        refresh_playlist_track_count(&conn, playlist_id)?;
+        refresh_playlist_track_count(&tx, playlist_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -341,7 +347,7 @@ impl Database {
                    occurrence, sourcePosition, recordingLanguage
             FROM playlist_tracks
             WHERE playlistId = ?1
-            ORDER BY sourcePosition ASC, timestamp DESC, id DESC
+            ORDER BY sourcePosition ASC, timestamp ASC, id ASC
             "#,
         )?;
         let rows = stmt.query_map([playlist_id], |row| {
@@ -391,6 +397,15 @@ impl Database {
 
     // --- Downloads ---
 
+    pub fn reset_interrupted_downloads(&self) -> DbResult<usize> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE downloads SET status = 'FAILED', progress = 0.0 WHERE status IN ('PENDING', 'DOWNLOADING')",
+            [],
+        )?;
+        Ok(updated)
+    }
+
     pub fn upsert_download(
         &self,
         video_id: &str,
@@ -402,6 +417,7 @@ impl Database {
         status: DownloadStatus,
     ) -> DbResult<()> {
         let added_at = now_ms();
+        let clear_path = status == DownloadStatus::Pending && local_file_path.is_none();
         let conn = self.lock()?;
         conn.execute(
             r#"
@@ -411,7 +427,7 @@ impl Database {
                 title = excluded.title,
                 artist = excluded.artist,
                 thumbnailUrl = excluded.thumbnailUrl,
-                localFilePath = COALESCE(excluded.localFilePath, downloads.localFilePath),
+                localFilePath = CASE WHEN ?9 THEN NULL ELSE COALESCE(excluded.localFilePath, downloads.localFilePath) END,
                 progress = excluded.progress,
                 status = excluded.status
             "#,
@@ -423,7 +439,8 @@ impl Database {
                 local_file_path,
                 progress.clamp(0.0, 1.0),
                 status.as_str(),
-                added_at
+                added_at,
+                clear_path
             ],
         )?;
         Ok(())
@@ -476,6 +493,32 @@ impl Database {
         Ok(source)
     }
 
+    pub fn get_last_sources(
+        &self,
+        video_ids: &[String],
+    ) -> DbResult<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        if video_ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.lock()?;
+        let placeholders = std::iter::repeat_n("?", video_ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT videoId, lastSource FROM history WHERE videoId IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(video_ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, source) = row?;
+            out.insert(id, source);
+        }
+        Ok(out)
+    }
+
     pub fn get_completed_download(&self, video_id: &str) -> DbResult<Option<DownloadRecord>> {
         let conn = self.lock()?;
         let row = conn
@@ -508,17 +551,24 @@ impl Database {
     }
 
     pub fn delete_download(&self, video_id: &str) -> DbResult<Option<String>> {
-        let conn = self.lock()?;
-        let local_path: Option<String> = conn
-            .query_row(
-                "SELECT localFilePath FROM downloads WHERE videoId = ?1",
-                [video_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        conn.execute("DELETE FROM downloads WHERE videoId = ?1", [video_id])?;
+        let (local_path, _) = self.delete_download_paths(video_id)?;
         Ok(local_path)
+    }
+
+    pub fn delete_download_paths(
+        &self,
+        video_id: &str,
+    ) -> DbResult<(Option<String>, Option<String>)> {
+        let conn = self.lock()?;
+        let paths: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT localFilePath, localArtworkPath FROM downloads WHERE videoId = ?1",
+                [video_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        conn.execute("DELETE FROM downloads WHERE videoId = ?1", [video_id])?;
+        Ok(paths.unwrap_or((None, None)))
     }
 }
 

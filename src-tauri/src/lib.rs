@@ -8,8 +8,8 @@ use obsidian_providers::providers::{
     AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
 };
 use obsidian_providers::{
-    shared_http_client, AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderConfig,
-    ResolvedStream, SourceKind, SourceResolver, TrackCandidate,
+    shared_http_client, AudioQualityTier, Cooldowns, GlobalBotBreaker, MusicProvider,
+    ProviderConfig, ResolvedStream, SourceKind, SourceResolver, TrackCandidate,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -203,6 +203,8 @@ struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
 struct ProviderState {
     resolver: RwLock<Arc<SourceResolver>>,
     config: RwLock<ProviderConfig>,
+    breaker: Arc<GlobalBotBreaker>,
+    cooldowns: Arc<Cooldowns>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -315,8 +317,11 @@ fn persist_queue_snapshot(db: &Database, queue_state: &QueueState, position_ms: 
     }
 }
 
-fn make_resolver(config: &ProviderConfig) -> Arc<SourceResolver> {
-    let breaker = Arc::new(GlobalBotBreaker::default());
+fn make_resolver(
+    config: &ProviderConfig,
+    breaker: Arc<GlobalBotBreaker>,
+    cooldowns: Arc<Cooldowns>,
+) -> Arc<SourceResolver> {
     let mut providers: Vec<Arc<dyn MusicProvider>> = Vec::new();
     if let Some(url) = &config.addon_url {
         providers.push(Arc::new(AddonProvider::with_auth(
@@ -335,7 +340,7 @@ fn make_resolver(config: &ProviderConfig) -> Arc<SourceResolver> {
     if config.enable_youtube {
         providers.push(Arc::new(YouTubeProvider::new(Arc::clone(&breaker))));
     }
-    Arc::new(SourceResolver::with_breaker(providers, breaker))
+    Arc::new(SourceResolver::with_state(providers, breaker, cooldowns))
 }
 
 #[tauri::command]
@@ -559,13 +564,14 @@ fn get_playlist_tracks(
     let tracks = db
         .get_playlist_tracks(playlist_id)
         .map_err(|e| e.to_string())?;
+    let ids: Vec<String> = tracks.iter().map(|t| t.video_id.clone()).collect();
+    let sources = db.get_last_sources(&ids).unwrap_or_default();
     Ok(tracks
         .into_iter()
         .map(|track| {
-            let source = db
-                .get_last_source(&track.video_id)
-                .ok()
-                .flatten()
+            let source = sources
+                .get(&track.video_id)
+                .cloned()
                 .filter(|s| !s.is_empty() && s != "offline" && s != "local")
                 .unwrap_or_else(|| {
                     if track.video_id.starts_with("x:")
@@ -659,9 +665,14 @@ fn delete_download(
             flag.store(true, Ordering::Relaxed);
         }
     }
-    let path = db.delete_download(&video_id).map_err(|e| e.to_string())?;
-    if let Some(local_path) = path {
-        let _ = std::fs::remove_file(local_path);
+    let (local_path, art_path) = db
+        .delete_download_paths(&video_id)
+        .map_err(|e| e.to_string())?;
+    if let Some(art) = art_path {
+        let _ = std::fs::remove_file(art);
+    }
+    if let Some(path) = local_path {
+        let _ = std::fs::remove_file(path);
         Ok(true)
     } else {
         Ok(false)
@@ -824,7 +835,12 @@ async fn start_download(
                     Some(msg),
                 );
                 if let Ok(mut map) = app.state::<ActiveDownloads>().0.lock() {
-                    map.remove(&video_id);
+                    if map
+                        .get(&video_id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+                    {
+                        map.remove(&video_id);
+                    }
                 }
                 return;
             }
@@ -882,7 +898,12 @@ async fn start_download(
         .and_then(|r| r);
 
         if let Ok(mut map) = app.state::<ActiveDownloads>().0.lock() {
-            map.remove(&video_id);
+            if map
+                .get(&video_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+            {
+                map.remove(&video_id);
+            }
         }
 
         match download_result {
@@ -951,7 +972,11 @@ fn set_provider_config(
     *providers
         .resolver
         .write()
-        .map_err(|_| "provider state unavailable")? = make_resolver(&config);
+        .map_err(|_| "provider state unavailable")? = make_resolver(
+        &config,
+        Arc::clone(&providers.breaker),
+        Arc::clone(&providers.cooldowns),
+    );
     Ok(())
 }
 
@@ -975,7 +1000,11 @@ async fn refresh_monochrome_session(
     *providers
         .resolver
         .write()
-        .map_err(|_| "provider state unavailable")? = make_resolver(&config);
+        .map_err(|_| "provider state unavailable")? = make_resolver(
+        &config,
+        Arc::clone(&providers.breaker),
+        Arc::clone(&providers.cooldowns),
+    );
     *providers
         .config
         .write()
@@ -1222,6 +1251,11 @@ pub fn run() {
         .setup(|app| {
             dev_log!("application setup started");
             let db = Database::open_default().map_err(std::io::Error::other)?;
+            if let Ok(reset) = db.reset_interrupted_downloads() {
+                if reset > 0 {
+                    dev_log!("reset {reset} interrupted downloads to FAILED on startup");
+                }
+            }
             let saved_queue = load_checkpoint(db.queue_checkpoint_path())
                 .ok()
                 .flatten()
@@ -1240,9 +1274,17 @@ pub fn run() {
             app.manage(audio);
             app.manage(media);
             let config = ProviderConfig::default();
+            let breaker = Arc::new(GlobalBotBreaker::default());
+            let cooldowns = Arc::new(Cooldowns::default());
             app.manage(ProviderState {
-                resolver: RwLock::new(make_resolver(&config)),
+                resolver: RwLock::new(make_resolver(
+                    &config,
+                    Arc::clone(&breaker),
+                    Arc::clone(&cooldowns),
+                )),
                 config: RwLock::new(config),
+                breaker,
+                cooldowns,
             });
             let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
