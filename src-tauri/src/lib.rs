@@ -567,7 +567,16 @@ fn get_playlist_tracks(
                 .ok()
                 .flatten()
                 .filter(|s| !s.is_empty() && s != "offline" && s != "local")
-                .unwrap_or_else(|| "you_tube".to_owned());
+                .unwrap_or_else(|| {
+                    if track.video_id.starts_with("x:")
+                        || ((17..=20).contains(&track.video_id.len())
+                            && track.video_id.chars().all(|c| c.is_ascii_digit()))
+                    {
+                        "monochrome".to_owned()
+                    } else {
+                        "you_tube".to_owned()
+                    }
+                });
             PlaylistTrackView { track, source }
         })
         .collect())

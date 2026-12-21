@@ -193,7 +193,6 @@ export default function App() {
     setCommandError(null);
     logUi(`search-submit:query-chars=${query.trim().length}`);
     try {
-      await invoke("set_provider_config", { config: providerToggles });
       const found = await invoke<Candidate[]>("search_tracks", { query });
       setResults(found);
       logUi(`search-results:count=${found.length}`);
@@ -321,7 +320,11 @@ export default function App() {
 
   const playStoredTrack = async (videoId: string, title: string, artist: string, source: string) => {
     const sourceKind: Candidate["source_kind"] =
-      source === "monochrome" || source === "jio_saavn" || source === "addon" ? source : "you_tube";
+      source === "monochrome" || source === "jio_saavn" || source === "addon"
+        ? source
+        : videoId.startsWith("x:")
+          ? "monochrome"
+          : "you_tube";
     await playCandidate({
       id: videoId,
       title,

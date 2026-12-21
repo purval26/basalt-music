@@ -412,6 +412,14 @@ impl MusicProvider for YouTubeProvider {
         } else {
             &c.provider_id
         };
+        if id.len() != 11
+            || !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            crate::dev_log!("YouTube skipped non-video ID: {id}");
+            return Ok(None);
+        }
         for (name, ver, client_id) in CLIENTS {
             let v = match self
                 .call("player", Value::Null, name, ver, client_id, id)

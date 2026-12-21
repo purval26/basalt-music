@@ -157,15 +157,21 @@ impl MonochromeProvider {
             "Monochrome API request: endpoint={}",
             url.split('?').next().unwrap_or(url)
         );
-        Ok(self
+        let response = self
             .client
             .get(url)
             .header("User-Agent", UA)
             .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+            .await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED
+            || status == reqwest::StatusCode::FORBIDDEN
+        {
+            return Err(ProviderError::Unavailable(format!(
+                "Monochrome session required (HTTP {status})"
+            )));
+        }
+        Ok(response.error_for_status()?.json().await?)
     }
 }
 

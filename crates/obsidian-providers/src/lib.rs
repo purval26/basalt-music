@@ -299,6 +299,60 @@ impl StreamHealthProber {
     }
 }
 
+fn fold_match_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut last_space = true;
+    for ch in input.trim().to_lowercase().chars() {
+        let folded = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        if folded == ' ' {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(folded);
+            last_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn titles_match(candidate_title: &str, expected_folded: &str) -> bool {
+    let item = fold_match_text(candidate_title);
+    if item == expected_folded {
+        return true;
+    }
+    if expected_folded.is_empty() {
+        return false;
+    }
+    item.starts_with(&format!("{expected_folded} "))
+        || item.ends_with(&format!(" {expected_folded}"))
+        || item.contains(&format!(" {expected_folded} "))
+}
+
+fn source_rank(kind: SourceKind) -> u8 {
+    match kind {
+        SourceKind::Addon => 0,
+        SourceKind::Monochrome => 1,
+        SourceKind::JioSaavn => 2,
+        SourceKind::YouTube => 3,
+    }
+}
+
 pub struct SourceResolver {
     providers: Vec<Arc<dyn MusicProvider>>,
     pub breaker: Arc<GlobalBotBreaker>,
@@ -365,27 +419,36 @@ impl SourceResolver {
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
         let query = format!("{} {}", candidate.title, candidate.artist);
-        let expected = candidate.title.trim().to_lowercase();
-        let artist_hint = candidate.artist.trim().to_lowercase();
+        let expected = fold_match_text(&candidate.title);
+        let artist_hint = fold_match_text(&candidate.artist);
         let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
         let mut siblings = vec![candidate.clone()];
         for provider in &self.providers {
             match provider.search(&query).await {
                 Ok(matches) => {
+                    let total = matches.len();
+                    let matched: Vec<TrackCandidate> = matches
+                        .into_iter()
+                        .filter(|item| {
+                            if !titles_match(&item.title, &expected) {
+                                return false;
+                            }
+                            let item_title_exact = fold_match_text(&item.title) == expected;
+                            let item_artist = fold_match_text(&item.artist);
+                            !has_artist_hint
+                                || item_title_exact
+                                || item_artist.is_empty()
+                                || item_artist == "youtube"
+                                || item_artist.contains(&artist_hint)
+                                || artist_hint.contains(&item_artist)
+                        })
+                        .collect();
                     crate::dev_log!(
-                        "sibling search: source={:?} results={}",
+                        "sibling search: source={:?} results={total} matched={}",
                         provider.kind(),
-                        matches.len()
+                        matched.len()
                     );
-                    siblings.extend(matches.into_iter().filter(|item| {
-                        let same_title = item.title.trim().eq_ignore_ascii_case(&expected);
-                        let item_artist = item.artist.trim().to_lowercase();
-                        let same_artist = !has_artist_hint
-                            || item_artist.is_empty()
-                            || item_artist.contains(&artist_hint)
-                            || artist_hint.contains(&item_artist);
-                        same_title && same_artist
-                    }));
+                    siblings.extend(matched);
                 }
                 Err(error) => crate::dev_log!(
                     "sibling search failed: source={:?} error={error}",
@@ -393,17 +456,22 @@ impl SourceResolver {
                 ),
             }
         }
+        siblings.sort_by_key(|item| source_rank(item.source_kind));
         siblings.dedup_by(|a, b| a.source_kind == b.source_kind && a.provider_id == b.provider_id);
+        crate::dev_log!("resolve siblings queued: count={}", siblings.len());
         let mut best: Option<ResolvedStream> = None;
+        let mut auth_blocked = std::collections::HashSet::<SourceKind>::new();
         for sibling in siblings {
-            // Avoid resolving duplicate YouTube uploads once we already have a
-            // verified YouTube stream; higher-ranked providers are still tried.
-            if sibling.source_kind == SourceKind::YouTube
-                && best
-                    .as_ref()
-                    .is_some_and(|s| s.source_kind == SourceKind::YouTube)
-            {
+            if auth_blocked.contains(&sibling.source_kind) {
                 continue;
+            }
+            // Once we have a verified stream from a provider (e.g. JioSaavn High),
+            // stop trying more siblings of the same or lower-ranked provider so we
+            // don't waste seconds or unnecessarily trip the YouTube bot breaker.
+            if let Some(current) = best.as_ref() {
+                if source_rank(sibling.source_kind) >= source_rank(current.source_kind) {
+                    continue;
+                }
             }
             for provider in &self.providers {
                 if provider.kind() != sibling.source_kind {
@@ -455,10 +523,24 @@ impl SourceResolver {
                         "provider had no playable match: source={:?}",
                         provider.kind()
                     ),
-                    Err(error) => crate::dev_log!(
-                        "provider resolution failed: source={:?} error={error}",
-                        provider.kind()
-                    ),
+                    Err(error) => {
+                        let msg = error.to_string();
+                        if msg.contains("401")
+                            || msg.contains("403")
+                            || msg.to_ascii_lowercase().contains("session required")
+                        {
+                            crate::dev_log!(
+                                "provider skipped for remainder of resolve (auth/session): source={:?} error={msg}",
+                                provider.kind()
+                            );
+                            auth_blocked.insert(provider.kind());
+                        } else {
+                            crate::dev_log!(
+                                "provider resolution failed: source={:?} error={msg}",
+                                provider.kind()
+                            );
+                        }
+                    }
                 }
             }
             if best
@@ -509,5 +591,16 @@ mod tests {
         breaker.record_failure("e").await;
         breaker.record_failure("f").await;
         assert!((599_000..=600_000).contains(&breaker.remaining_ms().await));
+    }
+    #[test]
+    fn folds_diacritics_and_ranks_addon_first() {
+        let expected = fold_match_text("São Paulo");
+        assert!(titles_match("Sao Paulo", &expected));
+        assert!(titles_match("São Paulo (feat. Anitta)", &expected));
+        assert!(titles_match("The Weeknd - Sao Paulo (Official)", &expected));
+        assert!(!titles_match("Something Else", &expected));
+        assert!(source_rank(SourceKind::Addon) < source_rank(SourceKind::Monochrome));
+        assert!(source_rank(SourceKind::Monochrome) < source_rank(SourceKind::JioSaavn));
+        assert!(source_rank(SourceKind::JioSaavn) < source_rank(SourceKind::YouTube));
     }
 }
