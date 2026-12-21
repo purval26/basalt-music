@@ -1,7 +1,8 @@
 use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot};
 use obsidian_db::{
-    load_checkpoint, save_checkpoint, Database, DownloadRecord, DownloadStatus, HistoryEntry,
-    Playlist, PlaylistTrack, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
+    generate_entry_id, load_checkpoint, load_progress, sanitize_art_url, save_checkpoint,
+    save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry, Playlist, PlaylistTrack,
+    QueueSourceType, SavedProgress, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
@@ -315,6 +316,69 @@ fn persist_queue_snapshot(db: &Database, queue_state: &QueueState, position_ms: 
     if let Err(error) = save_checkpoint(db.queue_checkpoint_path(), &snapshot) {
         dev_log!("failed to save queue checkpoint: {error}");
     }
+    if let Some(entry) = snapshot.current_entry.as_deref() {
+        let progress = SavedProgress {
+            entry: entry.to_owned(),
+            position_ms: snapshot.position_ms,
+            repeat_mode: snapshot.repeat_mode.min(2),
+        };
+        if let Err(error) = save_progress(db.queue_progress_path(), &progress) {
+            dev_log!("failed to save queue progress: {error}");
+        }
+    }
+}
+
+fn persist_queue_progress(db: &Database, queue_state: &QueueState, position_ms: u64) {
+    let progress = {
+        let Ok(mut guard) = queue_state.0.write() else {
+            return;
+        };
+        guard.position_ms = position_ms;
+        guard.current_entry.clone().map(|entry| SavedProgress {
+            entry,
+            position_ms,
+            repeat_mode: guard.repeat_mode.min(2),
+        })
+    };
+    if let Some(progress) = progress {
+        if let Err(error) = save_progress(db.queue_progress_path(), &progress) {
+            dev_log!("failed to save queue progress: {error}");
+        }
+    }
+}
+
+fn make_saved_entry(
+    candidate: &TrackCandidate,
+    source_kind: &str,
+    video_id: Option<String>,
+    rank: i32,
+    downloaded: bool,
+    manual: bool,
+) -> SavedQueueEntry {
+    let art = candidate
+        .thumbnail_url
+        .as_deref()
+        .map(sanitize_art_url)
+        .unwrap_or_default();
+    SavedQueueEntry {
+        entry: generate_entry_id(),
+        id: candidate.id.clone(),
+        title: candidate.title.clone(),
+        artist: candidate.artist.clone(),
+        art,
+        rank,
+        video: false,
+        downloaded,
+        manual,
+        album: (!candidate.album.is_empty()).then(|| candidate.album.clone()),
+        language: None,
+        duration_seconds: (candidate.duration_ms / 1_000) as i32,
+        album_id: None,
+        artist_id: None,
+        source_kind: source_kind.to_owned(),
+        provider_id: candidate.provider_id.clone(),
+        video_id,
+    }
 }
 
 fn make_resolver(
@@ -410,16 +474,18 @@ async fn resolve_and_play(
                     source_kind_label(candidate.source_kind),
                 );
                 if let Ok(mut guard) = queue.0.write() {
-                    guard.queue_type = "offline".to_owned();
-                    guard.entries = vec![SavedQueueEntry {
-                        id: candidate.id.clone(),
-                        title: candidate.title.clone(),
-                        artist: candidate.artist.clone(),
-                        source_kind: source_kind_label(candidate.source_kind).to_owned(),
-                        provider_id: candidate.provider_id.clone(),
-                        video_id: Some(video_id.clone()),
-                    }];
-                    guard.selected_row = 0;
+                    let entry = make_saved_entry(
+                        &candidate,
+                        source_kind_label(candidate.source_kind),
+                        Some(video_id.clone()),
+                        0,
+                        true,
+                        false,
+                    );
+                    guard.queue_type = QueueSourceType::SingleTrack.as_str().to_owned();
+                    guard.current_entry = Some(entry.entry.clone());
+                    guard.entries = vec![entry];
+                    guard.selected_row = true;
                     guard.position_ms = 0;
                 }
                 persist_queue_snapshot(&db, &queue, Some(0));
@@ -466,16 +532,18 @@ async fn resolve_and_play(
         source_kind_label(stream.source_kind),
     );
     if let Ok(mut guard) = queue.0.write() {
-        guard.queue_type = "remote".to_owned();
-        guard.entries = vec![SavedQueueEntry {
-            id: candidate.id.clone(),
-            title: candidate.title.clone(),
-            artist: candidate.artist.clone(),
-            source_kind: source_kind_label(stream.source_kind).to_owned(),
-            provider_id: candidate.provider_id.clone(),
-            video_id: Some(video_id),
-        }];
-        guard.selected_row = 0;
+        let entry = make_saved_entry(
+            &candidate,
+            source_kind_label(stream.source_kind),
+            Some(video_id),
+            0,
+            false,
+            false,
+        );
+        guard.queue_type = QueueSourceType::SingleTrack.as_str().to_owned();
+        guard.current_entry = Some(entry.entry.clone());
+        guard.entries = vec![entry];
+        guard.selected_row = true;
         guard.position_ms = 0;
     }
     persist_queue_snapshot(&db, &queue, Some(0));
@@ -513,14 +581,18 @@ async fn queue_remote_next(
         .map_err(|e| e.to_string())?;
     audio.queue_next_url(stream.url.clone(), stream.headers.clone())?;
     if let Ok(mut guard) = queue.0.write() {
-        guard.entries.push(SavedQueueEntry {
-            id: candidate.id.clone(),
-            title: candidate.title.clone(),
-            artist: candidate.artist.clone(),
-            source_kind: source_kind_label(stream.source_kind).to_owned(),
-            provider_id: candidate.provider_id.clone(),
-            video_id: Some(candidate_video_id(&candidate)),
-        });
+        let entry = make_saved_entry(
+            &candidate,
+            source_kind_label(stream.source_kind),
+            Some(candidate_video_id(&candidate)),
+            -1,
+            false,
+            true,
+        );
+        if guard.current_entry.is_none() {
+            guard.current_entry = Some(entry.entry.clone());
+        }
+        guard.entries.push(entry);
     }
     persist_queue_snapshot(&db, &queue, Some(audio.snapshot().position_ms));
     dev_log!(
@@ -1091,16 +1163,29 @@ fn play_file(
         .to_owned();
     let _ = db.record_play(&path, &title, "Local", "", "local");
     if let Ok(mut guard) = queue.0.write() {
-        guard.queue_type = "local".to_owned();
-        guard.entries = vec![SavedQueueEntry {
+        let entry = SavedQueueEntry {
+            entry: generate_entry_id(),
             id: path.clone(),
             title,
             artist: "Local".to_owned(),
+            art: String::new(),
+            rank: 0,
+            video: false,
+            downloaded: true,
+            manual: false,
+            album: Some("Local Files".to_owned()),
+            language: None,
+            duration_seconds: 0,
+            album_id: None,
+            artist_id: None,
             source_kind: "local".to_owned(),
             provider_id: path,
             video_id: None,
-        }];
-        guard.selected_row = 0;
+        };
+        guard.queue_type = QueueSourceType::Folder.as_str().to_owned();
+        guard.current_entry = Some(entry.entry.clone());
+        guard.entries = vec![entry];
+        guard.selected_row = true;
         guard.position_ms = 0;
     }
     persist_queue_snapshot(&db, &queue, Some(0));
@@ -1117,7 +1202,7 @@ fn pause(
     dev_log!("IPC pause");
     audio.pause()?;
     media.status(obsidian_audio::PlaybackState::Paused);
-    persist_queue_snapshot(&db, &queue, Some(audio.snapshot().position_ms));
+    persist_queue_progress(&db, &queue, audio.snapshot().position_ms);
     Ok(())
 }
 
@@ -1256,10 +1341,17 @@ pub fn run() {
                     dev_log!("reset {reset} interrupted downloads to FAILED on startup");
                 }
             }
-            let saved_queue = load_checkpoint(db.queue_checkpoint_path())
+            let mut saved_queue = load_checkpoint(db.queue_checkpoint_path())
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            if let Ok(Some(progress)) = load_progress(db.queue_progress_path()) {
+                if saved_queue.index_of_entry(Some(&progress.entry)).is_some() {
+                    saved_queue.current_entry = Some(progress.entry);
+                    saved_queue.position_ms = progress.position_ms;
+                    saved_queue.repeat_mode = progress.repeat_mode;
+                }
+            }
             dev_log!(
                 "sqlite db ready at {:?} (restored {} queued entries)",
                 db.data_dir(),
@@ -1332,7 +1424,7 @@ pub fn run() {
             let db = app_handle.state::<Database>();
             let queue = app_handle.state::<QueueState>();
             let pos = app_handle.state::<AudioEngine>().snapshot().position_ms;
-            persist_queue_snapshot(&db, &queue, Some(pos));
+            persist_queue_progress(&db, &queue, pos);
             if !app_handle.state::<ExitGuard>().0.load(Ordering::SeqCst) {
                 api.prevent_exit();
             }

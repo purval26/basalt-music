@@ -68,6 +68,10 @@ impl Database {
         self.data_dir.join("playback-queue-v1.json")
     }
 
+    pub fn queue_progress_path(&self) -> PathBuf {
+        self.data_dir.join("queue-position-v1.json")
+    }
+
     pub(crate) fn lock(&self) -> DbResult<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| DbError::Poisoned)
     }

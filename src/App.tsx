@@ -26,7 +26,28 @@ type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title:
 type HistoryEntry = { video_id: string; title: string; uploader: string; play_count: number; last_source: string; timestamp_ms: number };
 type SearchHistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url: string; timestamp_ms: number };
 type DownloadRecord = { video_id: string; title: string; artist: string; local_file_path: string | null; local_artwork_path: string | null; progress: number; status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED" };
-type SavedQueue = { type: string; entries: Array<{ id: string; title: string; artist: string; source_kind: string; provider_id: string; video_id: string | null }>; positionMs: number };
+type SavedQueue = {
+  type: string;
+  sourceId?: string | null;
+  shuffled?: boolean;
+  entries: Array<{
+    entry: string;
+    id: string;
+    title: string;
+    artist: string;
+    art?: string;
+    rank?: number;
+    manual?: boolean;
+    sourceKind?: string;
+    providerId?: string;
+    videoId?: string | null;
+  }>;
+  selectedRow?: boolean;
+  videoMode?: boolean;
+  currentEntry?: string | null;
+  positionMs: number;
+  repeatMode?: number;
+};
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
 type LibraryTab = "playlists" | "history" | "downloads";
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
