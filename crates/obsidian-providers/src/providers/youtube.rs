@@ -331,54 +331,171 @@ fn deep_probe_offsets(length: u64) -> Vec<u64> {
     }
 }
 
+fn text_of(v: Option<&Value>) -> Option<String> {
+    let val = v?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    if let Some(s) = val["simpleText"].as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    if let Some(runs) = val["runs"].as_array() {
+        let joined: String = runs.iter().filter_map(|r| r["text"].as_str()).collect();
+        let trimmed = joined.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    None
+}
+
+fn parse_duration_ms(raw: &str) -> u64 {
+    let parts: Vec<u64> = raw
+        .trim()
+        .split(':')
+        .filter_map(|p| p.trim().parse::<u64>().ok())
+        .collect();
+    let secs = match parts.as_slice() {
+        [m, s] => m * 60 + s,
+        [h, m, s] => h * 3600 + m * 60 + s,
+        _ => return 0,
+    };
+    secs.saturating_mul(1000)
+}
+
+fn parse_views(raw: &str) -> u64 {
+    let lower = raw.to_ascii_lowercase();
+    let mut num_buf = String::new();
+    let mut multiplier: f64 = 1.0;
+    let mut chars = lower.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() || c == '.' {
+            num_buf.push(c);
+        } else if c == ',' && !num_buf.is_empty() {
+            continue;
+        } else if !num_buf.is_empty() {
+            multiplier = match c {
+                'k' => 1_000.0,
+                'm' => 1_000_000.0,
+                'b' => 1_000_000_000.0,
+                _ => 1.0,
+            };
+            break;
+        }
+    }
+    if num_buf.is_empty() {
+        return 0;
+    }
+    num_buf
+        .parse::<f64>()
+        .ok()
+        .map(|n| (n * multiplier).max(0.0) as u64)
+        .unwrap_or(0)
+}
+
 fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
-    fn walk(v: &Value, inherited_title: Option<String>, out: &mut Vec<TrackCandidate>) {
+    fn walk(
+        v: &Value,
+        inherited_title: Option<String>,
+        inherited_artist: Option<String>,
+        inherited_duration_ms: u64,
+        inherited_views: u64,
+        out: &mut Vec<TrackCandidate>,
+    ) {
         match v {
             Value::Object(map) => {
                 let local_title = map
                     .get("videoTitle")
                     .and_then(Value::as_str)
-                    .or_else(|| map.get("title").and_then(|t| t["runs"][0]["text"].as_str()))
-                    .or_else(|| map.get("title").and_then(|t| t["simpleText"].as_str()))
+                    .map(str::to_owned)
+                    .or_else(|| text_of(map.get("title")))
                     .or_else(|| {
                         map.get("accessibilityText")
                             .and_then(Value::as_str)
-                            .map(|s| s.split(" - ").next().unwrap_or(s))
+                            .map(|s| s.split(" - ").next().unwrap_or(s).trim().to_owned())
                     });
-                let title = local_title.map(str::to_owned).or(inherited_title);
+                let local_artist = text_of(map.get("longBylineText"))
+                    .or_else(|| text_of(map.get("shortBylineText")))
+                    .or_else(|| text_of(map.get("ownerText")));
+                let local_duration_ms = text_of(map.get("lengthText"))
+                    .map(|s| parse_duration_ms(&s))
+                    .unwrap_or(0);
+                let local_views = text_of(map.get("viewCountText"))
+                    .or_else(|| text_of(map.get("shortViewCountText")))
+                    .map(|s| parse_views(&s))
+                    .unwrap_or(0);
+
+                let title = local_title.or(inherited_title);
+                let artist = local_artist.or(inherited_artist);
+                let duration_ms = if local_duration_ms > 0 {
+                    local_duration_ms
+                } else {
+                    inherited_duration_ms
+                };
+                let views = if local_views > 0 {
+                    local_views
+                } else {
+                    inherited_views
+                };
+
                 if let Some(id) = map
                     .get("videoId")
                     .and_then(Value::as_str)
                     .filter(|id| id.len() == 11)
                 {
                     if !out.iter().any(|candidate| candidate.provider_id == id) {
+                        let resolved_artist = artist
+                            .clone()
+                            .filter(|a| !a.trim().is_empty())
+                            .unwrap_or_else(|| "YouTube".into());
+                        let is_topic = resolved_artist
+                            .trim_end()
+                            .to_ascii_lowercase()
+                            .ends_with("- topic");
                         out.push(TrackCandidate {
                             id: id.into(),
                             title: title.clone().unwrap_or_else(|| "YouTube track".into()),
-                            artist: "YouTube".into(),
+                            artist: resolved_artist,
                             album: String::new(),
-                            duration_ms: 0,
+                            duration_ms,
                             source_kind: SourceKind::YouTube,
                             provider_id: id.into(),
                             video_id: Some(id.into()),
                             thumbnail_url: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+                            views,
+                            item_type: Some(if is_topic { "song" } else { "video" }.into()),
+                            ..Default::default()
                         });
                     }
                 }
                 for child in map.values() {
-                    walk(child, title.clone(), out);
+                    walk(
+                        child,
+                        title.clone(),
+                        artist.clone(),
+                        duration_ms,
+                        views,
+                        out,
+                    );
                 }
             }
             Value::Array(items) => {
                 for child in items {
-                    walk(child, inherited_title.clone(), out);
+                    walk(
+                        child,
+                        inherited_title.clone(),
+                        inherited_artist.clone(),
+                        inherited_duration_ms,
+                        inherited_views,
+                        out,
+                    );
                 }
             }
             _ => {}
         }
     }
     let mut candidates = Vec::new();
-    walk(value, None, &mut candidates);
+    walk(value, None, None, 0, 0, &mut candidates);
     candidates
 }
 #[async_trait]
@@ -545,5 +662,38 @@ mod tests {
         assert_eq!(deep_probe_offsets(3_500_000), vec![1_048_576, 3_483_616]);
         assert_eq!(deep_probe_offsets(500_000), vec![0, 483_616]);
         assert_eq!(deep_probe_offsets(10_000), vec![0]);
+    }
+
+    #[test]
+    fn search_extracts_real_artist_duration_views_and_topic_song_type() {
+        let response = serde_json::json!({
+            "contents": [{
+                "videoRenderer": {
+                    "videoId": "4NRXx6U8ABQ",
+                    "title": { "runs": [{ "text": "Blinding Lights" }] },
+                    "ownerText": { "runs": [{ "text": "The Weeknd - Topic" }] },
+                    "lengthText": { "simpleText": "3:22" },
+                    "viewCountText": { "simpleText": "1,234,567 views" }
+                }
+            }, {
+                "videoRenderer": {
+                    "videoId": "fHI8X4OXluQ",
+                    "title": { "simpleText": "Blinding Lights (Official Video)" },
+                    "shortBylineText": { "runs": [{ "text": "TheWeekndVEVO" }] },
+                    "lengthText": { "simpleText": "4:23" },
+                    "shortViewCountText": { "simpleText": "890M views" }
+                }
+            }]
+        });
+        let results = parse_search_candidates(&response);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].artist, "The Weeknd - Topic");
+        assert_eq!(results[0].duration_ms, 202_000);
+        assert_eq!(results[0].views, 1_234_567);
+        assert_eq!(results[0].item_type.as_deref(), Some("song"));
+        assert_eq!(results[1].artist, "TheWeekndVEVO");
+        assert_eq!(results[1].duration_ms, 263_000);
+        assert_eq!(results[1].views, 890_000_000);
+        assert_eq!(results[1].item_type.as_deref(), Some("video"));
     }
 }

@@ -224,6 +224,8 @@ pub fn parse_search_response(root: &Value, limit: usize) -> Vec<TrackCandidate> 
             provider_id: id,
             video_id: None,
             thumbnail_url,
+            item_type: Some("song".into()),
+            ..Default::default()
         });
     }
     out

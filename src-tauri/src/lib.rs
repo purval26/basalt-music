@@ -394,6 +394,9 @@ fn entry_to_candidate(entry: &SavedQueueEntry) -> TrackCandidate {
         },
         video_id: entry.video_id.clone().or_else(|| Some(entry.id.clone())),
         thumbnail_url: (!entry.art.is_empty()).then(|| entry.art.clone()),
+        album_id: entry.album_id.clone(),
+        artist_id: entry.artist_id.clone(),
+        ..Default::default()
     }
 }
 
@@ -600,14 +603,18 @@ async fn search_tracks(
     query: String,
     providers: State<'_, ProviderState>,
 ) -> Result<Vec<TrackCandidate>, String> {
-    dev_log!("IPC search_tracks query_chars={}", query.chars().count());
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    dev_log!("IPC search_tracks query_chars={}", trimmed.chars().count());
     let resolver = Arc::clone(
         &*providers
             .resolver
             .read()
             .map_err(|_| "provider state unavailable")?,
     );
-    let results = resolver.search(&query).await;
+    let results = resolver.search(trimmed).await;
     dev_log!("IPC search_tracks completed results={}", results.len());
     Ok(results)
 }

@@ -227,6 +227,8 @@ impl MusicProvider for JioSaavnProvider {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(|s| s.replace("150x150", "500x500")),
+                    item_type: Some("song".into()),
+                    ..Default::default()
                 })
             })
             .collect())

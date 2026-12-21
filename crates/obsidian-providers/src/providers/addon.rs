@@ -496,6 +496,8 @@ impl MusicProvider for AddonProvider {
                         .or(x["coverArt"].as_str())
                         .or(x["thumbnail"].as_str())
                         .map(str::to_owned),
+                    item_type: Some("song".into()),
+                    ..Default::default()
                 })
             })
             .collect())

@@ -23,6 +23,7 @@ macro_rules! dev_log {
 }
 
 pub mod providers;
+pub mod ranking;
 
 pub const LOSSLESS_SIBLING_GRACE_MS: u64 = 2_000;
 pub const PARTIAL_BEST_SIBLING_GRACE_MS: u64 = 3_500;
@@ -82,6 +83,37 @@ pub struct TrackCandidate {
     pub video_id: Option<String>,
     #[serde(default)]
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub views: u64,
+    #[serde(default)]
+    pub recency_score: f32,
+    #[serde(default)]
+    pub item_type: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+}
+
+impl Default for TrackCandidate {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 0,
+            source_kind: SourceKind::YouTube,
+            provider_id: String::new(),
+            video_id: None,
+            thumbnail_url: None,
+            views: 0,
+            recency_score: 0.0,
+            item_type: None,
+            album_id: None,
+            artist_id: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -434,14 +466,18 @@ impl SourceResolver {
         }
     }
     pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
         crate::dev_log!(
             "search started: providers={} query_chars={}",
             self.providers.len(),
-            query.chars().count()
+            trimmed.chars().count()
         );
         let jobs = self.providers.iter().map(|p| {
             crate::dev_log!("search request: source={:?}", p.kind());
-            p.search(query)
+            p.search(trimmed)
         });
         let mut result = Vec::new();
         for (provider, job) in self
@@ -463,8 +499,9 @@ impl SourceResolver {
                 }
             }
         }
-        crate::dev_log!("search finished: total_results={}", result.len());
-        result
+        let ranked = crate::ranking::rank_results(result, trimmed, &std::collections::HashSet::new());
+        crate::dev_log!("search finished: total_results={}", ranked.len());
+        ranked
     }
     pub async fn resolve(
         &self,
