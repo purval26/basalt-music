@@ -89,6 +89,24 @@ const ENCODING_LABELS: Record<PcmEncoding, string> = {
   pcmFloat: "Float32",
 };
 
+interface NerdStatsSnapshot {
+  sourceName: string | null;
+  mimeType: string | null;
+  container: string | null;
+  codec: string | null;
+  bitrateKbps: number | null;
+  sampleRateHz: number | null;
+  channels: number | null;
+  bitDepth: number | null;
+  pcmDataRateKbps: number | null;
+  decoderName: string | null;
+  qualityBadge: string;
+  isLossless: boolean;
+  isHiRes: boolean;
+  isDolbyAtmos: boolean;
+  playbackLabel: string;
+}
+
 interface AudioOutputDeviceInfo {
   name: string;
   isDefault: boolean;
@@ -147,6 +165,7 @@ export function AudioDspPanel({
   const [backupJson, setBackupJson] = useState<string>("");
   const [showImport, setShowImport] = useState<boolean>(false);
   const [profileStatus, setProfileStatus] = useState<string | null>(null);
+  const [nerdStats, setNerdStats] = useState<NerdStatsSnapshot | null>(null);
   const [modeError, setModeError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -180,6 +199,13 @@ export function AudioDspPanel({
     void invoke<DspBackup>("get_dsp_profiles")
       .then(setProfiles)
       .catch(() => {});
+
+    const pollNerd = () => {
+      void invoke<NerdStatsSnapshot>("get_nerd_stats").then(setNerdStats).catch(() => {});
+    };
+    pollNerd();
+    const id = window.setInterval(pollNerd, 2000);
+    return () => window.clearInterval(id);
   }, []);
 
   const updateSettings = (patch: Partial<JadooDspSettings>) => {
@@ -675,6 +701,27 @@ export function AudioDspPanel({
           <small style={{ display: "block", marginTop: 6, opacity: 0.8 }}>{profileStatus}</small>
         )}
       </div>
+
+      {nerdStats && (
+        <div className="jadoo-status-row" style={{ marginTop: 8 }}>
+          <span className={nerdStats.isLossless || nerdStats.isDolbyAtmos ? "status-chip active" : "status-chip"}>
+            NerdStats: {nerdStats.qualityBadge}
+          </span>
+          {nerdStats.sampleRateHz && (
+            <span className="status-chip">
+              {(nerdStats.sampleRateHz / 1000).toFixed(nerdStats.sampleRateHz % 1000 === 0 ? 0 : 1)} kHz
+              {nerdStats.bitDepth ? ` / ${nerdStats.bitDepth}-bit` : ""}
+              {nerdStats.channels ? ` / ${nerdStats.channels}ch` : ""}
+            </span>
+          )}
+          {nerdStats.pcmDataRateKbps && (
+            <span className="status-chip">{nerdStats.pcmDataRateKbps} kbps PCM</span>
+          )}
+          {nerdStats.decoderName && (
+            <span className="status-chip">{nerdStats.decoderName}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

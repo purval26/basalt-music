@@ -1183,6 +1183,24 @@ fn unix_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+
+#[tauri::command]
+fn get_nerd_stats(
+    stats: State<'_, obsidian_providers::NerdStatsState>,
+    audio: State<'_, AudioEngine>,
+) -> obsidian_providers::NerdStatsSnapshot {
+    let snap = audio.snapshot();
+    if let Some(track) = snap.track.as_ref() {
+        stats.update_decoded_format(
+            track.sample_rate,
+            track.channels as u16,
+            track.bits_per_sample as u16,
+            "Symphonia",
+        );
+    }
+    stats.current()
+}
+
 #[tauri::command]
 fn get_sleep_timer_status(timer: State<'_, SleepTimerState>) -> SleepTimerStatus {
     let end = timer.ends_at_ms.load(Ordering::Acquire);
@@ -2778,6 +2796,7 @@ pub fn run() {
             export_dsp_backup_json,
             import_dsp_backup_json,
             get_sleep_timer_status,
+            get_nerd_stats,
             set_sleep_timer,
             is_opus_supported,
             get_auth_bridge_status,
@@ -2865,6 +2884,7 @@ pub fn run() {
             let dsp_profiles = load_dsp_profiles(&dsp_profiles_path(db.data_dir()));
             app.manage(DspProfilesState(RwLock::new(dsp_profiles)));
             app.manage(SleepTimerState::default());
+            app.manage(obsidian_providers::NerdStatsState::default());
             let auth_file = auth_bridge::auth_state_path(db.data_dir());
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));

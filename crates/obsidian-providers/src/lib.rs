@@ -1,3 +1,5 @@
+pub mod nerd_stats;
+pub use nerd_stats::{NerdStatsSnapshot, NerdStatsState};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, OnceLock},
