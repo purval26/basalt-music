@@ -1,6 +1,12 @@
 pub mod remote_tester;
 pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_server, test_smb, test_webdav};
 pub mod nerd_stats;
+pub mod spotify;
+pub use spotify::{
+    extract_canvas_url_from_json, fetch_spotify_canvas_url, parse_spotify_embed_html,
+    parse_spotify_target, parse_youtube_playlist_id, scrape_spotify, ImportReconciliation,
+    ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
+};
 pub use nerd_stats::{NerdStatsSnapshot, NerdStatsState};
 use std::{
     collections::{HashMap, VecDeque},

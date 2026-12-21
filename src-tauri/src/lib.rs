@@ -16,7 +16,10 @@ use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
     AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
 };
-use obsidian_providers::BrowseEntityDetail;
+use obsidian_providers::{
+    fetch_spotify_canvas_url, parse_spotify_target, parse_youtube_playlist_id, scrape_spotify,
+    BrowseEntityDetail, ImportReconciliation, ScrapedSpotifyResult,
+};
 use obsidian_providers::{
     shared_http_client, AudioQualityTier, Cooldowns, GlobalBotBreaker, MusicProvider,
     ProviderConfig, ResolvedStream, SearchPage, SourceKind, SourceResolver, TrackCandidate,
@@ -847,6 +850,195 @@ async fn browse_entity(
         .browse_entity(&browse_id, item_type.as_deref())
         .await
         .map_err(|e| e.to_string())
+}
+
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaylistImportResult {
+    playlist_id: i64,
+    playlist_name: String,
+    reconciliation: ImportReconciliation,
+}
+
+#[tauri::command]
+async fn fetch_spotify_canvas(
+    title: String,
+    artist: String,
+    album: Option<String>,
+    auth_bridge: State<'_, auth_bridge::AuthBridgeState>,
+) -> Result<Option<String>, String> {
+    let (access_opt, client_opt) = auth_bridge.spotify_tokens();
+    let Some(access) = access_opt else {
+        return Ok(None);
+    };
+    fetch_spotify_canvas_url(&title, &artist, album.as_deref(), &access, client_opt.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn preview_spotify_import(url: String) -> Result<ScrapedSpotifyResult, String> {
+    let target = parse_spotify_target(&url)
+        .ok_or_else(|| "Enter a valid Spotify playlist, album, or track URL/URI.".to_owned())?;
+    scrape_spotify(&target).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_spotify_playlist(
+    url: String,
+    playlist_name: Option<String>,
+    db: State<'_, Database>,
+    providers: State<'_, ProviderState>,
+) -> Result<PlaylistImportResult, String> {
+    let target = parse_spotify_target(&url)
+        .ok_or_else(|| "Enter a valid Spotify playlist, album, or track URL/URI.".to_owned())?;
+    let scraped = scrape_spotify(&target).await.map_err(|e| e.to_string())?;
+    let final_name = playlist_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| scraped.title.clone());
+    let playlist = db.create_playlist(&final_name).map_err(|e| e.to_string())?;
+    let existing_tracks = db
+        .get_playlist_tracks(playlist.id)
+        .map_err(|e| e.to_string())?;
+    let mut seen_ids: std::collections::HashSet<String> = existing_tracks
+        .into_iter()
+        .map(|t| t.video_id)
+        .collect();
+
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+
+    let mut rec = ImportReconciliation {
+        source: scraped.tracks.len(),
+        ..Default::default()
+    };
+
+    for track in &scraped.tracks {
+        rec.processed += 1;
+        let query = if track.artist.trim().is_empty() {
+            track.title.clone()
+        } else {
+            format!("{} {}", track.title, track.artist)
+        };
+        let page = resolver.search_page(&query, Some("SONGS"), None).await;
+        let matched = page.results.into_iter().find(|c| {
+            c.item_type.as_deref() != Some("album")
+                && c.item_type.as_deref() != Some("artist")
+                && c.item_type.as_deref() != Some("playlist")
+        });
+        let Some(candidate) = matched else {
+            rec.unresolved += 1;
+            continue;
+        };
+        let vid = candidate_video_id(&candidate);
+        if !seen_ids.insert(vid.clone()) {
+            rec.already_existing += 1;
+            continue;
+        }
+        let input = TrackInput {
+            video_id: vid,
+            title: candidate.title,
+            artist: candidate.artist,
+            thumbnail_url: candidate.thumbnail_url.unwrap_or_default(),
+            source: source_kind_label(candidate.source_kind).to_owned(),
+        };
+        match db.add_track_to_playlist(playlist.id, &input) {
+            Ok(()) => rec.imported += 1,
+            Err(_) => rec.failed += 1,
+        }
+    }
+
+    rec.final_playlist_count = db
+        .get_playlist_tracks(playlist.id)
+        .ok()
+        .map(|v| v.len());
+
+    dev_log!("{}", rec.summary_line("SPOTIFY_IMPORT_SUMMARY"));
+    Ok(PlaylistImportResult {
+        playlist_id: playlist.id,
+        playlist_name: playlist.name,
+        reconciliation: rec,
+    })
+}
+
+#[tauri::command]
+async fn import_youtube_playlist(
+    browse_id_or_url: String,
+    playlist_name: Option<String>,
+    db: State<'_, Database>,
+    providers: State<'_, ProviderState>,
+) -> Result<PlaylistImportResult, String> {
+    let raw_id = parse_youtube_playlist_id(&browse_id_or_url)
+        .ok_or_else(|| "Enter a valid YouTube Music playlist URL or playlist ID.".to_owned())?;
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let detail = resolver
+        .browse_entity(&raw_id, Some("playlist"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let final_name = playlist_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| detail.title.clone());
+    let playlist = db.create_playlist(&final_name).map_err(|e| e.to_string())?;
+    let existing_tracks = db
+        .get_playlist_tracks(playlist.id)
+        .map_err(|e| e.to_string())?;
+    let mut seen_ids: std::collections::HashSet<String> = existing_tracks
+        .into_iter()
+        .map(|t| t.video_id)
+        .collect();
+
+    let mut rec = ImportReconciliation {
+        source: detail.tracks.len(),
+        ..Default::default()
+    };
+
+    for candidate in detail.tracks {
+        rec.processed += 1;
+        let vid = candidate_video_id(&candidate);
+        if vid.trim().is_empty() {
+            rec.unavailable += 1;
+            continue;
+        }
+        if !seen_ids.insert(vid.clone()) {
+            rec.already_existing += 1;
+            continue;
+        }
+        let input = TrackInput {
+            video_id: vid,
+            title: candidate.title,
+            artist: candidate.artist,
+            thumbnail_url: candidate.thumbnail_url.unwrap_or_default(),
+            source: source_kind_label(candidate.source_kind).to_owned(),
+        };
+        match db.add_track_to_playlist(playlist.id, &input) {
+            Ok(()) => rec.imported += 1,
+            Err(_) => rec.failed += 1,
+        }
+    }
+
+    rec.final_playlist_count = db
+        .get_playlist_tracks(playlist.id)
+        .ok()
+        .map(|v| v.len());
+
+    dev_log!("{}", rec.summary_line("YT_IMPORT_SUMMARY"));
+    Ok(PlaylistImportResult {
+        playlist_id: playlist.id,
+        playlist_name: playlist.name,
+        reconciliation: rec,
+    })
 }
 
 #[tauri::command]
@@ -2880,6 +3072,10 @@ pub fn run() {
             fetch_lyrics_from_source,
             search_tracks,
             browse_entity,
+            fetch_spotify_canvas,
+            preview_spotify_import,
+            import_spotify_playlist,
+            import_youtube_playlist,
             get_search_suggestions,
             resolve_and_play,
             queue_remote_next,

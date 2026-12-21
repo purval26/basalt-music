@@ -7,6 +7,7 @@ import { AudioDspPanel } from "./AudioDspPanel";
 import { AuthBridgePanel } from "./AuthBridgePanel";
 import { SourcesPanel } from "./SourcesPanel";
 import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel";
+import { ImportPanel } from "./ImportPanel";
 
 type TrackInfo = {
   sample_rate: number;
@@ -1230,6 +1231,7 @@ export default function App() {
           <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
           <AuthBridgePanel />
       <SourcesPanel />
+        <ImportPanel onImported={() => void refreshLibrary()} />
         </section>
 
         <div className="engine-status">

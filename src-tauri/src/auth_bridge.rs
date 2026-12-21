@@ -120,6 +120,25 @@ pub fn clear_persisted_auth(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
 }
 impl AuthBridgeState {
+    pub fn spotify_tokens(&self) -> (Option<String>, Option<String>) {
+        let now = now_ms();
+        let access = self
+            .spotify_access
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|t| t.expires_at_ms > now)
+            .map(|t| t.access_token);
+        let client_token = self
+            .spotify_client_token
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|(_, exp)| *exp > now)
+            .map(|(tok, _)| tok);
+        (access, client_token)
+    }
+
     pub fn status(&self, monochrome_session_present: bool) -> AuthBridgeStatus {
         let now = now_ms();
         let sp_dc_set = self
