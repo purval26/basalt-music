@@ -1,5 +1,8 @@
 use std::{
     collections::VecDeque,
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::OnceLock,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::Path,
@@ -8,7 +11,7 @@ use std::{
 use serde::Serialize;
 use symphonia::core::{
     audio::{Channels, SampleBuffer},
-    codecs::{Decoder as SymphoniaDecoder, DecoderOptions, CODEC_TYPE_AAC},
+    codecs::{Decoder as SymphoniaDecoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_OPUS},
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
@@ -34,10 +37,119 @@ pub struct TrackInfo {
     pub duration_ms: u64,
 }
 
+static FFMPEG_BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+fn find_ffmpeg_binary() -> Option<&'static Path> {
+    FFMPEG_BINARY
+        .get_or_init(|| {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+                }
+            }
+            candidates.push(PathBuf::from(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+            #[cfg(target_os = "windows")]
+            {
+                if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                    candidates.push(
+                        PathBuf::from(local_app)
+                            .join("Microsoft")
+                            .join("WinGet")
+                            .join("Links")
+                            .join("ffmpeg.exe"),
+                    );
+                }
+                candidates.push(PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"));
+            }
+            for cand in candidates {
+                let ok = Command::new(&cand)
+                    .arg("-version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    return Some(cand);
+                }
+            }
+            None
+        })
+        .as_deref()
+}
+
+/// Returns true when an Opus decoding backend (bundled or system `ffmpeg`) is available.
+pub fn is_opus_decoder_available() -> bool {
+    find_ffmpeg_binary().is_some()
+}
+
+enum DecoderBackend {
+    Symphonia {
+        format: Box<dyn FormatReader>,
+        decoder: Box<dyn SymphoniaDecoder>,
+        track_id: u32,
+    },
+    FfmpegPipe {
+        source_path: PathBuf,
+        child: Option<Child>,
+        stdout: Option<ChildStdout>,
+        read_buf: Vec<u8>,
+    },
+}
+
+impl Drop for DecoderBackend {
+    fn drop(&mut self) {
+        if let DecoderBackend::FfmpegPipe { child, stdout, .. } = self {
+            *stdout = None;
+            if let Some(mut c) = child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+}
+
+fn spawn_ffmpeg_pcm(
+    ffmpeg: &Path,
+    source_path: &Path,
+    sample_rate: u32,
+    channels: usize,
+    seek_ms: u64,
+) -> Result<(Child, ChildStdout), String> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-v").arg("error").arg("-nostdin");
+    if seek_ms > 0 {
+        cmd.arg("-ss").arg(format!("{:.3}", seek_ms as f64 / 1_000.0));
+    }
+    cmd.arg("-i")
+        .arg(source_path)
+        .arg("-vn")
+        .arg("-f")
+        .arg("f32le")
+        .arg("-acodec")
+        .arg("pcm_f32le")
+        .arg("-ar")
+        .arg(sample_rate.to_string())
+        .arg("-ac")
+        .arg(channels.to_string())
+        .arg("pipe:1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn Opus decoder (ffmpeg): {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Opus decoder stdout pipe unavailable".to_owned())?;
+    Ok((child, stdout))
+}
+
 pub struct AudioDecoder {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn SymphoniaDecoder>,
-    track_id: u32,
+    backend: DecoderBackend,
     info: TrackInfo,
     pending: VecDeque<f32>,
     skip_frames: usize,
@@ -61,7 +173,7 @@ impl AudioDecoder {
             hint.with_extension(extension);
         }
 
-        Self::open_source(Box::new(file), hint, None)
+        Self::open_source(Box::new(file), hint, None, Some(path.to_path_buf()))
     }
 
     pub fn open_temp(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -71,7 +183,7 @@ impl AudioDecoder {
             hint.with_extension(extension);
         }
         let file = File::open(&path).map_err(|e| format!("Unable to open buffered stream: {e}"))?;
-        match Self::open_source(Box::new(file), hint, Some(path.clone())) {
+        match Self::open_source(Box::new(file), hint, Some(path.clone()), Some(path.clone())) {
             Ok(decoder) => Ok(decoder),
             Err(error) => {
                 let _ = std::fs::remove_file(path);
@@ -98,7 +210,7 @@ impl AudioDecoder {
             state,
             position: 0,
         };
-        Self::open_source(Box::new(source), hint, None)
+        Self::open_source(Box::new(source), hint, None, None)
     }
 
     pub fn open_url(
@@ -121,13 +233,14 @@ impl AudioDecoder {
                 .unwrap_or_else(|| "unknown".into()),
             extension.unwrap_or("none")
         );
-        Self::open_source(Box::new(source), hint, None)
+        Self::open_source(Box::new(source), hint, None, None)
     }
 
     fn open_source(
         source: Box<dyn MediaSource>,
         hint: Hint,
         temp_path: Option<std::path::PathBuf>,
+        file_path: Option<PathBuf>,
     ) -> Result<Self, String> {
         let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let probed = symphonia::default::get_probe()
@@ -151,7 +264,7 @@ impl AudioDecoder {
         // the AAC stream is conventional stereo. AAC decoder config still
         // carries the stream and the output path can safely treat this common
         // case as stereo; ffprobe confirms Saavn's AAC tracks are stereo.
-        if params.channels.is_none() && params.codec == CODEC_TYPE_AAC {
+        if params.channels.is_none() && (params.codec == CODEC_TYPE_AAC || params.codec == CODEC_TYPE_OPUS) {
             params.channels = Some(Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
         }
         let channels = params
@@ -171,20 +284,42 @@ impl AudioDecoder {
                 .unwrap_or_default(),
             duration_ms,
         };
-        let decoder = symphonia::default::get_codecs()
-            .make(&params, &DecoderOptions::default())
-            .map_err(|e| format!("Unsupported audio codec: {e}"))?;
-
-        Ok(Self {
-            format,
-            decoder,
-            track_id,
-            info,
-            pending: VecDeque::new(),
-            skip_frames: 0,
-            eof: false,
-            _temp_cleanup: temp_path.map(TempFileCleanup),
-        })
+        match symphonia::default::get_codecs().make(&params, &DecoderOptions::default()) {
+            Ok(decoder) => Ok(Self {
+                backend: DecoderBackend::Symphonia {
+                    format,
+                    decoder,
+                    track_id,
+                },
+                info,
+                pending: VecDeque::new(),
+                skip_frames: 0,
+                eof: false,
+                _temp_cleanup: temp_path.map(TempFileCleanup),
+            }),
+            Err(e) => {
+                if params.codec == CODEC_TYPE_OPUS {
+                    if let (Some(ffmpeg), Some(src_path)) = (find_ffmpeg_binary(), file_path) {
+                        let (child, stdout) =
+                            spawn_ffmpeg_pcm(ffmpeg, &src_path, info.sample_rate, info.channels, 0)?;
+                        return Ok(Self {
+                            backend: DecoderBackend::FfmpegPipe {
+                                source_path: src_path,
+                                child: Some(child),
+                                stdout: Some(stdout),
+                                read_buf: vec![0u8; 16_384],
+                            },
+                            info,
+                            pending: VecDeque::new(),
+                            skip_frames: 0,
+                            eof: false,
+                            _temp_cleanup: temp_path.map(TempFileCleanup),
+                        });
+                    }
+                }
+                Err(format!("Unsupported audio codec: {e}"))
+            }
+        }
     }
 
     pub fn info(&self) -> &TrackInfo {
@@ -218,36 +353,64 @@ impl AudioDecoder {
         } else {
             position_ms
         };
-        let seconds = bounded_ms / 1_000;
-        let frac = (bounded_ms % 1_000) as f64 / 1_000.0;
-        let seeked = self
-            .format
-            .seek(
-                // FLAC files without a populated seek table can make an
-                // accurate seek decode/scan a large portion of the stream.
-                // Coarse jumps to the nearest indexed packet; `skip_frames`
-                // below trims to the requested sample position.
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time: symphonia::core::units::Time { seconds, frac },
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(|e| format!("Unable to seek in audio file: {e}"))?;
-        self.decoder.reset();
-        self.pending.clear();
-        let delta = seeked.required_ts.saturating_sub(seeked.actual_ts);
-        self.skip_frames = self
-            .format
-            .default_track()
-            .and_then(|track| track.codec_params.time_base)
-            .map(|time_base| {
-                let delta_time = time_base.calc_time(delta);
-                ((delta_time.seconds as f64 + delta_time.frac) * f64::from(self.info.sample_rate))
-                    as usize
-            })
-            .unwrap_or(0);
-        self.eof = false;
+        match &mut self.backend {
+            DecoderBackend::Symphonia {
+                format,
+                decoder,
+                track_id,
+            } => {
+                let seconds = bounded_ms / 1_000;
+                let frac = (bounded_ms % 1_000) as f64 / 1_000.0;
+                let seeked = format
+                    .seek(
+                        SeekMode::Coarse,
+                        SeekTo::Time {
+                            time: symphonia::core::units::Time { seconds, frac },
+                            track_id: Some(*track_id),
+                        },
+                    )
+                    .map_err(|e| format!("Unable to seek in audio file: {e}"))?;
+                decoder.reset();
+                self.pending.clear();
+                let delta = seeked.required_ts.saturating_sub(seeked.actual_ts);
+                self.skip_frames = format
+                    .default_track()
+                    .and_then(|track| track.codec_params.time_base)
+                    .map(|time_base| {
+                        let delta_time = time_base.calc_time(delta);
+                        ((delta_time.seconds as f64 + delta_time.frac)
+                            * f64::from(self.info.sample_rate)) as usize
+                    })
+                    .unwrap_or(0);
+                self.eof = false;
+            }
+            DecoderBackend::FfmpegPipe {
+                source_path,
+                child,
+                stdout,
+                ..
+            } => {
+                *stdout = None;
+                if let Some(mut c) = child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let ffmpeg = find_ffmpeg_binary()
+                    .ok_or_else(|| "Opus decoder (ffmpeg) is no longer available".to_owned())?;
+                let (new_child, new_stdout) = spawn_ffmpeg_pcm(
+                    ffmpeg,
+                    source_path,
+                    self.info.sample_rate,
+                    self.info.channels,
+                    bounded_ms,
+                )?;
+                *child = Some(new_child);
+                *stdout = Some(new_stdout);
+                self.pending.clear();
+                self.skip_frames = 0;
+                self.eof = false;
+            }
+        }
         Ok(bounded_ms)
     }
 
@@ -256,43 +419,69 @@ impl AudioDecoder {
     }
 
     fn decode_next_packet(&mut self) -> Result<(), String> {
-        loop {
-            let packet = match self.format.next_packet() {
-                Ok(packet) => packet,
-                Err(SymphoniaError::IoError(error))
-                    if error.kind() == io::ErrorKind::UnexpectedEof =>
-                {
+        match &mut self.backend {
+            DecoderBackend::Symphonia {
+                format,
+                decoder,
+                track_id,
+            } => loop {
+                let packet = match format.next_packet() {
+                    Ok(packet) => packet,
+                    Err(SymphoniaError::IoError(error))
+                        if error.kind() == io::ErrorKind::UnexpectedEof =>
+                    {
+                        self.eof = true;
+                        return Ok(());
+                    }
+                    Err(error) => return Err(format!("Error reading audio packet: {error}")),
+                };
+                if packet.track_id() != *track_id {
+                    continue;
+                }
+                match decoder.decode(&packet) {
+                    Ok(decoded) => {
+                        if decoded.capacity() == 0 {
+                            continue;
+                        }
+                        let spec = *decoded.spec();
+                        let mut sample_buffer =
+                            SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                        sample_buffer.copy_interleaved_ref(decoded);
+                        let samples = sample_buffer.samples();
+                        let skip_samples = self.skip_frames.saturating_mul(self.info.channels);
+                        let skipped = skip_samples.min(samples.len());
+                        self.skip_frames = self
+                            .skip_frames
+                            .saturating_sub(skipped / self.info.channels.max(1));
+                        self.pending.extend(samples[skipped..].iter().copied());
+                        if !self.pending.is_empty() {
+                            return Ok(());
+                        }
+                    }
+                    Err(SymphoniaError::DecodeError(_)) => continue,
+                    Err(error) => return Err(format!("Error decoding audio packet: {error}")),
+                }
+            },
+            DecoderBackend::FfmpegPipe {
+                stdout, read_buf, ..
+            } => {
+                let Some(pipe) = stdout.as_mut() else {
+                    self.eof = true;
+                    return Ok(());
+                };
+                let n = pipe
+                    .read(read_buf)
+                    .map_err(|e| format!("Error reading Opus PCM stream: {e}"))?;
+                if n == 0 {
                     self.eof = true;
                     return Ok(());
                 }
-                Err(error) => return Err(format!("Error reading audio packet: {error}")),
-            };
-            if packet.track_id() != self.track_id {
-                continue;
-            }
-
-            match self.decoder.decode(&packet) {
-                Ok(decoded) => {
-                    if decoded.capacity() == 0 {
-                        continue;
-                    }
-                    let spec = *decoded.spec();
-                    let mut sample_buffer =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-                    sample_buffer.copy_interleaved_ref(decoded);
-                    let samples = sample_buffer.samples();
-                    let skip_samples = self.skip_frames.saturating_mul(self.info.channels);
-                    let skipped = skip_samples.min(samples.len());
-                    self.skip_frames = self
-                        .skip_frames
-                        .saturating_sub(skipped / self.info.channels.max(1));
-                    self.pending.extend(samples[skipped..].iter().copied());
-                    if !self.pending.is_empty() {
-                        return Ok(());
-                    }
+                let full_bytes = n - (n % 4);
+                for chunk in read_buf[..full_bytes].chunks_exact(4) {
+                    let sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    self.pending.push_back(sample);
                 }
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(error) => return Err(format!("Error decoding audio packet: {error}")),
+                Ok(())
             }
         }
     }

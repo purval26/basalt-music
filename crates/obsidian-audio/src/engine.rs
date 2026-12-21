@@ -23,7 +23,8 @@ use rubato::{
 
 use crate::{
     clamp_fade_ms,
-    dsp::{DjFilterMode, DspChain, DspParameters, EqBandConfig, LoudnessProcessor},
+    dsp::{DjFilterMode, DspChain, DspParameters, EqBandConfig, JadooDspSettings, LoudnessProcessor},
+    wasapi_exclusive::{AudioOutputMode, WasapiExclusiveStream},
     equal_power_gains,
     state::PlaybackClock,
     AudioDecoder, FloatAudioProcessor, PlaybackSnapshot, PlaybackState, TrackInfo, TransitionStyle,
@@ -250,6 +251,7 @@ struct SharedState {
     underrun_frames: AtomicU64,
     ring_full_retries: AtomicU64,
     active_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    output_mode: AtomicU8,
 }
 
 #[derive(Debug)]
@@ -333,8 +335,20 @@ impl MediaInput {
 /// Local-file playback engine with a dedicated decode/resample producer and a CPAL sink.
 /// The CPAL callback only reads the SPSC queue and atomics.
 #[derive(Clone)]
+enum OutputControl {
+    SwitchMode(AudioOutputMode, mpsc::SyncSender<Result<AudioOutputMode, String>>),
+}
+
+#[allow(dead_code)]
+enum ActiveOutputStream {
+    Shared(Stream),
+    WasapiExclusive(WasapiExclusiveStream),
+}
+
+#[derive(Clone)]
 pub struct AudioEngine {
     commands: Sender<Command>,
+    output_control: Sender<OutputControl>,
     shared: Arc<SharedState>,
 }
 
@@ -346,6 +360,7 @@ impl AudioEngine {
     pub fn with_processors(processors: Vec<Box<dyn FloatAudioProcessor>>) -> Result<Self, String> {
         let ring = HeapRb::<QueuedSample>::new(OUTPUT_QUEUE_SAMPLES);
         let (mut producer, consumer) = ring.split();
+        let shared_consumer = Arc::new(std::sync::Mutex::new(consumer));
         let shared = Arc::new(SharedState {
             clock: PlaybackClock::new(48_000),
             generation: AtomicU32::new(0),
@@ -362,14 +377,19 @@ impl AudioEngine {
             underrun_frames: AtomicU64::new(0),
             ring_full_retries: AtomicU64::new(0),
             active_stream: std::sync::Mutex::new(None),
+            output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
         });
 
         let output_shared = Arc::clone(&shared);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let (output_control, output_rx) = mpsc::channel::<OutputControl>();
+        let thread_consumer = Arc::clone(&shared_consumer);
         thread::Builder::new()
             .name("obsidian-audio-output".into())
             .spawn(move || {
-                let result = (|| {
+                let open_shared = |consumer: Arc<std::sync::Mutex<ringbuf::HeapCons<QueuedSample>>>,
+                                   shared: Arc<SharedState>|
+                 -> Result<(ActiveOutputStream, u32, usize), String> {
                     let host = cpal::default_host();
                     let device = host
                         .default_output_device()
@@ -380,39 +400,37 @@ impl AudioEngine {
                     let output_sample_rate = supported.sample_rate().0;
                     let output_channels = usize::from(supported.channels());
                     dev_log!(
-                        "output device ready: rate={} channels={} format={:?}",
+                        "output device ready (Shared): rate={} channels={} format={:?}",
                         output_sample_rate,
                         output_channels,
                         supported.sample_format()
                     );
                     let output_config: StreamConfig = supported.clone().into();
-                    output_shared
+                    shared
                         .output_sample_rate
                         .store(output_sample_rate, Ordering::Release);
-                    output_shared
+                    shared
                         .output_channels
                         .store(output_channels, Ordering::Release);
-                    output_shared
-                        .clock
-                        .set_output_sample_rate(output_sample_rate);
+                    shared.clock.set_output_sample_rate(output_sample_rate);
                     let stream = match supported.sample_format() {
-                        SampleFormat::F32 => build_output_stream::<f32, _>(
+                        SampleFormat::F32 => build_shared_output_stream::<f32>(
                             &device,
                             output_config,
                             consumer,
-                            Arc::clone(&output_shared),
+                            Arc::clone(&shared),
                         )?,
-                        SampleFormat::I16 => build_output_stream::<i16, _>(
+                        SampleFormat::I16 => build_shared_output_stream::<i16>(
                             &device,
                             output_config,
                             consumer,
-                            Arc::clone(&output_shared),
+                            Arc::clone(&shared),
                         )?,
-                        SampleFormat::U16 => build_output_stream::<u16, _>(
+                        SampleFormat::U16 => build_shared_output_stream::<u16>(
                             &device,
                             output_config,
                             consumer,
-                            Arc::clone(&output_shared),
+                            Arc::clone(&shared),
                         )?,
                         other => {
                             return Err(format!(
@@ -423,14 +441,87 @@ impl AudioEngine {
                     stream
                         .play()
                         .map_err(|e| format!("Unable to start audio output: {e}"))?;
-                    Ok((stream, output_sample_rate, output_channels))
-                })();
-                match result {
-                    Ok((stream, sample_rate, channels)) => {
+                    shared
+                        .output_mode
+                        .store(AudioOutputMode::Shared as u8, Ordering::Release);
+                    Ok((ActiveOutputStream::Shared(stream), output_sample_rate, output_channels))
+                };
+
+                let open_exclusive =
+                    |consumer: Arc<std::sync::Mutex<ringbuf::HeapCons<QueuedSample>>>,
+                     shared: Arc<SharedState>|
+                     -> Result<(ActiveOutputStream, u32, usize), String> {
+                        let cb_shared = Arc::clone(&shared);
+                        let stream = WasapiExclusiveStream::start(move |output: &mut [f32]| {
+                            if let Ok(mut guard) = consumer.try_lock() {
+                                fill_output(output, &mut *guard, &cb_shared);
+                            } else {
+                                output.fill(0.0);
+                            }
+                        })?;
+                        let sr = stream.sample_rate;
+                        let ch = stream.channels;
+                        shared.output_sample_rate.store(sr, Ordering::Release);
+                        shared.output_channels.store(ch, Ordering::Release);
+                        shared.clock.set_output_sample_rate(sr);
+                        shared
+                            .output_mode
+                            .store(AudioOutputMode::WasapiExclusive as u8, Ordering::Release);
+                        dev_log!("output device ready (WASAPI Exclusive): rate={} channels={}", sr, ch);
+                        Ok((ActiveOutputStream::WasapiExclusive(stream), sr, ch))
+                    };
+
+                match open_shared(Arc::clone(&thread_consumer), Arc::clone(&output_shared)) {
+                    Ok((active_stream, sample_rate, channels)) => {
                         let _ = ready_sender.send(Ok((sample_rate, channels)));
-                        loop {
-                            let _keep_stream_alive = &stream;
-                            thread::park();
+                        let mut _active = Some(active_stream);
+                        while let Ok(ctrl) = output_rx.recv() {
+                            let _keep_alive = &_active;
+                            match ctrl {
+                                OutputControl::SwitchMode(target_mode, reply) => {
+                                    // Drop current stream completely before opening the new backend.
+                                    _active = None;
+                                    match target_mode {
+                                        AudioOutputMode::Shared => {
+                                            match open_shared(
+                                                Arc::clone(&thread_consumer),
+                                                Arc::clone(&output_shared),
+                                            ) {
+                                                Ok((stream, _, _)) => {
+                                                    _active = Some(stream);
+                                                    let _ = reply.send(Ok(AudioOutputMode::Shared));
+                                                }
+                                                Err(err) => {
+                                                    let _ = reply.send(Err(err));
+                                                }
+                                            }
+                                        }
+                                        AudioOutputMode::WasapiExclusive => {
+                                            match open_exclusive(
+                                                Arc::clone(&thread_consumer),
+                                                Arc::clone(&output_shared),
+                                            ) {
+                                                Ok((stream, _, _)) => {
+                                                    _active = Some(stream);
+                                                    let _ = reply.send(Ok(
+                                                        AudioOutputMode::WasapiExclusive,
+                                                    ));
+                                                }
+                                                Err(excl_err) => {
+                                                    // Graceful fallback to Shared mode.
+                                                    if let Ok((stream, _, _)) = open_shared(
+                                                        Arc::clone(&thread_consumer),
+                                                        Arc::clone(&output_shared),
+                                                    ) {
+                                                        _active = Some(stream);
+                                                    }
+                                                    let _ = reply.send(Err(excl_err));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(error) => {
@@ -461,7 +552,7 @@ impl AudioEngine {
             })
             .map_err(|e| format!("Unable to start audio decoder thread: {e}"))?;
 
-        Ok(Self { commands, shared })
+        Ok(Self { commands, output_control, shared })
     }
 
     pub fn play_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
@@ -544,6 +635,34 @@ impl AudioEngine {
         dev_log!("EQ reset requested");
     }
 
+    pub fn set_normalization_gain(&self, gain: f32) {
+        self.shared.dsp_parameters.set_normalization_gain(gain);
+    }
+
+    pub fn set_jadoo_dsp_settings(&self, settings: JadooDspSettings) {
+        self.shared.dsp_parameters.set_jadoo_settings(settings);
+    }
+
+    pub fn jadoo_dsp_settings(&self) -> JadooDspSettings {
+        self.shared.dsp_parameters.jadoo_settings()
+    }
+
+    pub fn output_mode(&self) -> AudioOutputMode {
+        match self.shared.output_mode.load(Ordering::Acquire) {
+            1 => AudioOutputMode::WasapiExclusive,
+            _ => AudioOutputMode::Shared,
+        }
+    }
+
+    pub fn set_output_mode(&self, mode: AudioOutputMode) -> Result<AudioOutputMode, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.output_control
+            .send(OutputControl::SwitchMode(mode, tx))
+            .map_err(|_| "Audio output thread is unavailable".to_owned())?;
+        rx.recv()
+            .map_err(|_| "Audio output thread dropped mode switch reply".to_owned())?
+    }
+
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let track = self
             .shared
@@ -576,22 +695,27 @@ impl AudioEngine {
     }
 }
 
-fn build_output_stream<T, C>(
+fn build_shared_output_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut consumer: C,
+    consumer: Arc<std::sync::Mutex<ringbuf::HeapCons<QueuedSample>>>,
     shared: Arc<SharedState>,
 ) -> Result<Stream, String>
 where
     T: SizedSample + Sample + FromSample<f32>,
-    C: Consumer<Item = QueuedSample> + Send + 'static,
 {
-    // The consumer is moved into the callback; it uses only stack values and
-    // lock-free ring/atomic operations while the device is rendering.
     device
         .build_output_stream(
             &config,
-            move |output: &mut [T], _| fill_output(output, &mut consumer, &shared),
+            move |output: &mut [T], _| {
+                if let Ok(mut guard) = consumer.try_lock() {
+                    fill_output(output, &mut *guard, &shared);
+                } else {
+                    for sample in output.iter_mut() {
+                        *sample = T::from_sample(0.0f32);
+                    }
+                }
+            },
             move |error| eprintln!("Audio output stream error: {error}"),
             None,
         )

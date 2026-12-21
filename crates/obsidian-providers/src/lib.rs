@@ -822,3 +822,7 @@ mod tests {
         assert!(source_rank(SourceKind::JioSaavn) < source_rank(SourceKind::YouTube));
     }
 }
+pub use providers::youtube::{
+    opus_streams_enabled as youtube_opus_enabled,
+    set_opus_streams_enabled as set_youtube_opus_enabled,
+};

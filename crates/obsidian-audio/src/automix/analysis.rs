@@ -45,11 +45,24 @@ pub struct TrackAnalysis {
     pub vocal_activity_mask: Vec<f64>,
     /// Whole-track vocal likelihood (`0.0..=1.0`).
     pub vocal_probability: f64,
+    /// Approximate integrated loudness in dBFS/LUFS from real DSP analysis.
+    #[serde(default)]
+    pub integrated_lufs: Option<f64>,
+    /// Linear loudness normalization gain targeting -14 LUFS (clamped 0.25..=4.0).
+    #[serde(default)]
+    pub normalization_gain: Option<f32>,
 }
 
 impl TrackAnalysis {
     pub fn is_usable(&self) -> bool {
         (self.status.is_empty() || self.status == ANALYSIS_STATUS_READY) && self.bpm > 0.0
+    }
+
+    pub fn effective_normalization_gain(&self) -> f32 {
+        self.normalization_gain
+            .filter(|g| g.is_finite() && *g > 0.0)
+            .map(|g| g.clamp(0.25, 4.0))
+            .unwrap_or(1.0)
     }
 }
 
@@ -223,5 +236,7 @@ pub fn synthesize_analysis(track_id: &str, duration_ms: i64) -> TrackAnalysis {
         low_energy_curve,
         vocal_activity_mask,
         vocal_probability: 0.7,
+        integrated_lufs: None,
+        normalization_gain: None,
     }
 }

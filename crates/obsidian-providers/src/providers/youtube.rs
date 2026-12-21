@@ -1,3 +1,27 @@
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+static OPUS_STREAMS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enable or disable YouTube WebM/Opus audio streams (e.g. itag=251) based on
+/// runtime Opus decoder availability.
+pub fn set_opus_streams_enabled(enabled: bool) {
+    OPUS_STREAMS_ENABLED.store(enabled, AtomicOrdering::Release);
+}
+
+pub fn opus_streams_enabled() -> bool {
+    OPUS_STREAMS_ENABLED.load(AtomicOrdering::Acquire)
+}
+
+fn is_supported_audio_mime(mime: &str) -> bool {
+    if mime.starts_with("audio/mp4") || mime.starts_with("audio/aac") {
+        return true;
+    }
+    if opus_streams_enabled() && (mime.starts_with("audio/webm") || mime.contains("opus")) {
+        return true;
+    }
+    false
+}
+
 use crate::{
     AudioQualityTier, GlobalBotBreaker, MusicProvider, ProviderError, ResolvedStream, SourceKind,
     SearchPage, StreamHealthProber, TrackCandidate,
@@ -258,7 +282,7 @@ impl YouTubeProvider {
             .adaptive_formats
             .into_iter()
             .chain(data.formats)
-            .filter(|format| format.mime_type.starts_with("audio/mp4"))
+            .filter(|format| is_supported_audio_mime(&format.mime_type))
             .collect();
         formats.sort_by_key(|format| std::cmp::Reverse(format.bitrate));
         for format in formats.into_iter().take(6) {
@@ -285,7 +309,7 @@ impl YouTubeProvider {
                 quality: AudioQualityTier::Standard,
                 url,
                 mime_type: format.mime_type.clone(),
-                codec: "aac".into(),
+                codec: if format.mime_type.contains("opus") { "opus" } else { "aac" }.into(),
                 bitrate: format.audio_bitrate.unwrap_or(format.bitrate as u32),
                 headers,
             };
@@ -717,9 +741,7 @@ impl MusicProvider for YouTubeProvider {
                     .iter()
                     .filter(|f| {
                         f["url"].is_string()
-                            && f["mimeType"].as_str().is_some_and(|mime| {
-                                mime.starts_with("audio/mp4") || mime.starts_with("audio/aac")
-                            })
+                            && f["mimeType"].as_str().is_some_and(is_supported_audio_mime)
                     })
                     .collect();
                 candidates.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));

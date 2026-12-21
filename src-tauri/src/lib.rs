@@ -1,6 +1,9 @@
 use obsidian_audio::{
-    download_remote_bounded_with, plan_transition, synthesize_analysis, AudioEngine,
-    CrossfadeMode, PlaybackSnapshot, PlanRequest, TrackAnalysis, TransitionTrackInfo,
+    analyze_file, compute_iso226_contour_db, detect_spatial_capabilities,
+    download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
+    list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
+    AudioOutputMode, CrossfadeMode, FlacStreamInfo, FlacVerifyReport, JadooDspSettings,
+    PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TransitionTrackInfo,
 };
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
@@ -2134,6 +2137,101 @@ fn reset_eq(audio: State<'_, AudioEngine>) {
 }
 
 #[tauri::command]
+fn set_normalization_gain(gain: f32, audio: State<'_, AudioEngine>) {
+    dev_log!("IPC set_normalization_gain gain={gain}");
+    audio.set_normalization_gain(gain);
+}
+
+#[tauri::command]
+fn set_jadoo_dsp_settings(settings: JadooDspSettings, audio: State<'_, AudioEngine>) {
+    dev_log!("IPC set_jadoo_dsp_settings surround={:?}", settings.surround_mode);
+    audio.set_jadoo_dsp_settings(settings);
+}
+
+#[tauri::command]
+fn get_jadoo_dsp_settings(audio: State<'_, AudioEngine>) -> JadooDspSettings {
+    audio.jadoo_dsp_settings()
+}
+
+#[tauri::command]
+fn compute_iso226_contour(
+    current_phon: f32,
+    reference_phon: f32,
+    driver_extension: f32,
+    amount: f32,
+) -> [f32; 15] {
+    compute_iso226_contour_db(current_phon, reference_phon, driver_extension, amount)
+}
+
+#[tauri::command]
+async fn analyze_track_file(
+    track_id: String,
+    path: String,
+    db: State<'_, Database>,
+    audio: State<'_, AudioEngine>,
+    apply_normalization: Option<bool>,
+) -> Result<TrackAnalysis, String> {
+    let tid = track_id.trim().to_owned();
+    if tid.is_empty() {
+        return Err("track_id must not be empty".to_owned());
+    }
+    let tid_bg = tid.clone();
+    let path_bg = path.clone();
+    let analysis = tauri::async_runtime::spawn_blocking(move || analyze_file(&tid_bg, &path_bg))
+        .await
+        .map_err(|e| format!("Analysis worker failed: {e}"))??;
+    if let Ok(payload) = serde_json::to_string(&analysis) {
+        let _ = db.save_track_analysis(&tid, &payload);
+    }
+    if apply_normalization.unwrap_or(false) {
+        audio.set_normalization_gain(analysis.effective_normalization_gain());
+    }
+    Ok(analysis)
+}
+
+#[tauri::command]
+fn probe_flac_file(path: String) -> Result<FlacStreamInfo, String> {
+    flac_probe_format(path)
+}
+
+#[tauri::command]
+async fn verify_flac_file(path: String) -> Result<FlacVerifyReport, String> {
+    tauri::async_runtime::spawn_blocking(move || flac_verify_file(path))
+        .await
+        .map_err(|e| format!("FLAC verification worker failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_audio_output_devices() -> Vec<AudioOutputDeviceInfo> {
+    list_output_devices()
+}
+
+#[tauri::command]
+fn get_audio_output_mode(audio: State<'_, AudioEngine>) -> AudioOutputMode {
+    audio.output_mode()
+}
+
+#[tauri::command]
+fn set_audio_output_mode(
+    mode: AudioOutputMode,
+    audio: State<'_, AudioEngine>,
+) -> Result<AudioOutputMode, String> {
+    dev_log!("IPC set_audio_output_mode mode={mode:?}");
+    audio.set_output_mode(mode)
+}
+
+#[tauri::command]
+fn get_spatial_sound_capabilities() -> SpatialSoundCapabilities {
+    detect_spatial_capabilities()
+}
+
+#[tauri::command]
+fn is_opus_supported() -> bool {
+    is_opus_decoder_available()
+}
+
+
+#[tauri::command]
 async fn fetch_lyrics(
     request: obsidian_lyrics::LyricsRequest,
 ) -> Result<Option<obsidian_lyrics::LyricsResult>, String> {
@@ -2194,6 +2292,18 @@ pub fn run() {
             set_eq_enabled,
             set_eq_band,
             reset_eq,
+            set_normalization_gain,
+            set_jadoo_dsp_settings,
+            get_jadoo_dsp_settings,
+            compute_iso226_contour,
+            analyze_track_file,
+            probe_flac_file,
+            verify_flac_file,
+            get_audio_output_devices,
+            get_audio_output_mode,
+            set_audio_output_mode,
+            get_spatial_sound_capabilities,
+            is_opus_supported,
             fetch_lyrics,
             fetch_lyrics_from_source,
             search_tracks,
@@ -2233,6 +2343,9 @@ pub fn run() {
             toggle_repeat
         ])
         .setup(|app| {
+            let opus_ok = is_opus_decoder_available();
+            obsidian_providers::set_youtube_opus_enabled(opus_ok);
+            dev_log!("startup: opus_decoder_available={opus_ok}");
             dev_log!("application setup started");
             let db = Database::open_default().map_err(std::io::Error::other)?;
             if let Ok(reset) = db.reset_interrupted_downloads() {

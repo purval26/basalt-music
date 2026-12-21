@@ -20,18 +20,18 @@
 - **M10a:** Query-intent ranking, cross-provider deduplication and richer YouTube search metadata.
 - **M10b:** Added stale-response guards, a 12-query LRU result cache, debounced search suggestions, spell correction/top match presentation, and individual search-history removal.
 - **M10c:** Added All/Songs/Videos/Albums/Artists/Playlists filters and continuation-token pagination through YouTube Music. Album/artist/playlist result rows are identified and shown; opening those catalog entities is still future work. Other providers contribute to All and Songs results.
+- **M11 (Audio & DSP epic):** Implemented real DSP `TrackAnalyzer` (`automix/analyzer.rs`: STFT onset-flux BPM/beat grid, Krumhansl-Schmuckler key, 0.5 s energy/low-energy curves, vocal mask, gated -14 LUFS loudness normalization wired through `DspParameters` -> `LoudnessProcessor`), Android JadOO DSP suite (`dsp/jadoo.rs`: ISO 226:2003 29-freq loudness contour, SBC 15-band curve + HF crest compressor, 4-band MBC, Pultec AnalogBass + tube warmth, `DbfbMode`, `HdrMode`, and `SurroundMode::{Off, Traditional, Front, Wide}`), pure-Rust FLAC probe/verify/encode (`flac.rs`), WASAPI Exclusive output switching + Windows Spatial Sound/Dolby/DTS detection (`wasapi_exclusive.rs`), Opus decoding via `FfmpegPipe` fallback + YouTube Opus unlock (`set_opus_streams_enabled`), and 12 new Tauri IPC commands. Verified with `cargo test --workspace` (108 passed, 0 failed, 0 warnings).
 
 ## Remaining work
 
 - Radio currently uses provider search as its candidate pool; there is no dedicated recommendation endpoint or persisted affinity history.
-- Real DSP-based beat/key/vocal extraction (beyond Android's heuristic `synthesize_analysis`) remains optional future work.
 - Opening album/artist/playlist browse results and adding richer suggestion entity previews remain open.
-- Opus decode, WebView2 auth bridges (BotGuard PoToken, Monochrome Turnstile, Spotify `sp_dc`), remaining 8 lyrics providers, Spotify metadata/Canvas, Home shelves, the full OLED glass UI + WebGL/WGSL shaders, release CSP hardening, and cross-platform media controls remain open.
+- WebView2 auth bridges (BotGuard PoToken, Monochrome Turnstile, Spotify `sp_dc`), remaining 8 lyrics providers, Spotify metadata/Canvas, Home shelves, the full OLED glass UI + WebGL/WGSL shaders, release CSP hardening, and cross-platform media controls remain open.
 - External provider endpoints and anti-bot/session behavior can change independently of the desktop code.
 
 ## Relevant paths
 
-- `crates/obsidian-audio/src/`: decoder, engine, DSP, downloads, and automix (`analysis`, `policy`, `planner`).
+- `crates/obsidian-audio/src/`: decoder (incl. Opus `FfmpegPipe`), engine (Shared/WASAPI Exclusive), DSP (`eq`, `jadoo`, `loudness`, `spatial`, `transition`), `flac`, `wasapi_exclusive`, downloads, and automix (`analysis`, `analyzer`, `policy`, `planner`).
 - `crates/obsidian-providers/src/`: provider models, resolver, ranking and provider implementations.
 - `crates/obsidian-db/src/`: schema, repository, checkpoint, queue manager, normalizer and recommendation profile.
 - `crates/obsidian-lyrics/src/`: lyrics models, parsers, clock, lookup and providers.
@@ -42,5 +42,5 @@
 
 1. Exercise queue/radio UI, startup resume, and automatic `TransitionScheduler` crossfades in the running app.
 2. Add browse actions for album/artist/playlist search entities and Home shelves.
-3. Add Opus decoding (`audiopus` or `ffmpeg` sidecar) and hidden WebView2 auth bridges (Turnstile / PoToken / `sp_dc`).
+3. Add hidden WebView2 auth bridges (Turnstile / PoToken / `sp_dc`) and wire JadOO DSP / WASAPI Exclusive / Spatial Sound controls into the React settings UI.
 4. Port remaining lyrics providers, Spotify Canvas, full OLED glass UI + WebGL/WGSL shaders, and release hardening (CSP, icons, URI handler).

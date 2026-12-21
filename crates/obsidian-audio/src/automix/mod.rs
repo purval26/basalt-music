@@ -1,7 +1,9 @@
 pub mod analysis;
+pub mod analyzer;
 pub mod planner;
 pub mod policy;
 
+pub use analyzer::{analyze_file, analyze_samples};
 pub use analysis::{
     synthesize_analysis, EnergySample, MixCandidate, MixOutAnchor, RankedMixCandidate,
     TrackAnalysis, TransitionPolicyVerdict, TransitionTier, ANALYSIS_STATUS_READY,

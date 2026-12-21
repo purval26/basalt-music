@@ -2849,12 +2849,14 @@ name = "obsidian-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "realfft",
  "reqwest 0.12.28",
  "ringbuf",
  "rubato",
  "serde",
  "symphonia",
  "url",
+ "windows 0.62.2",
 ]
 
 [[package]]
