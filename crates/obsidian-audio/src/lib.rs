@@ -8,7 +8,7 @@ mod processor;
 mod state;
 
 pub use automix::{
-    assess_transition_tier, plan_transition, plan_wsola_transition, CrossfadeMode, EnergySample,
+    assess_transition_tier, plan_transition, plan_wsola_transition, synthesize_analysis, CrossfadeMode, EnergySample,
     FilterTransitionVariant, MixCandidate, MixOutAnchor, PlanRequest, PlannedTransitionStyle,
     RankedMixCandidate, TrackAnalysis, TransitionPlan, TransitionPolicyVerdict, TransitionTier,
     TransitionTrackInfo, WsolaPlanResult,

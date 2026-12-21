@@ -1,4 +1,7 @@
-use obsidian_audio::{download_remote_bounded_with, AudioEngine, PlaybackSnapshot, TrackAnalysis};
+use obsidian_audio::{
+    download_remote_bounded_with, plan_transition, synthesize_analysis, AudioEngine,
+    CrossfadeMode, PlaybackSnapshot, PlanRequest, TrackAnalysis, TransitionTrackInfo,
+};
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
     save_checkpoint, save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry,
@@ -220,6 +223,12 @@ struct QueueState {
     manager: RwLock<QueueManager>,
     last_prev_click: Mutex<Option<std::time::Instant>>,
     radio_fetching: AtomicBool,
+}
+
+#[derive(Default)]
+struct TransitionScheduler {
+    active_pair: Mutex<Option<String>>,
+    prepared_pair: Mutex<Option<String>>,
 }
 
 impl QueueState {
@@ -1146,6 +1155,181 @@ fn get_cached_track_analysis(
         return Ok(None);
     }
     Ok(Some(analysis))
+}
+
+fn load_or_synthesize_analysis(db: &Database, track_id: &str, duration_ms: i64) -> Option<TrackAnalysis> {
+    let id = track_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let duration_sec = (duration_ms.max(0) as f64) / 1_000.0;
+    if let Ok(Some(payload)) = db.get_track_analysis(id) {
+        if let Ok(cached) = serde_json::from_str::<TrackAnalysis>(&payload) {
+            let duration_matches = duration_sec <= 0.0
+                || cached.duration <= 0.0
+                || (cached.duration - duration_sec).abs() <= 5.0;
+            if cached.track_id == id && cached.is_usable() && duration_matches {
+                return Some(cached);
+            }
+        }
+    }
+    if duration_ms <= 0 {
+        return None;
+    }
+    let synthesized = synthesize_analysis(id, duration_ms);
+    if synthesized.is_usable() {
+        if let Ok(payload) = serde_json::to_string(&synthesized) {
+            let _ = db.save_track_analysis(id, &payload);
+        }
+        return Some(synthesized);
+    }
+    None
+}
+
+async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
+    let audio = app.state::<AudioEngine>();
+    let db = app.state::<Database>();
+
+    if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
+        return audio.queue_next_file(entry.provider_id.clone());
+    }
+
+    let candidate = entry_to_candidate(entry);
+    let video_id = candidate_video_id(&candidate);
+    if let Ok(Some(record)) = db.get_completed_download(&video_id) {
+        if let Some(local_path) = record.local_file_path {
+            if Path::new(&local_path).is_file() {
+                return audio.queue_next_file(local_path);
+            }
+        }
+    }
+
+    let resolver = {
+        let providers = app.state::<ProviderState>();
+        let guard = providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?;
+        Arc::clone(&*guard)
+    };
+    let stream = resolver
+        .resolve(&candidate)
+        .await
+        .map_err(|e| e.to_string())?;
+    audio.queue_next_url(stream.url, stream.headers)
+}
+
+async fn transition_scheduler_loop(app: AppHandle) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let audio = app.state::<AudioEngine>();
+        let playback = audio.snapshot();
+        if playback.state != obsidian_audio::PlaybackState::Playing {
+            continue;
+        }
+        let queue = app.state::<QueueState>();
+        let (current, next) = {
+            let Ok(manager) = queue.manager.read() else { continue };
+            let snapshot = manager.snapshot();
+            let Some(index) = snapshot.index_of_entry(snapshot.current_entry.as_deref()) else { continue };
+            let Some(next) = snapshot.entries.get(index + 1).cloned() else { continue };
+            (snapshot.entries[index].clone(), next)
+        };
+        let pair = format!("{}:{}", current.entry, next.entry);
+        let scheduler = app.state::<TransitionScheduler>();
+        if scheduler.active_pair.lock().ok().and_then(|p| p.clone()).as_deref() == Some(&pair) {
+            continue;
+        }
+        let db = app.state::<Database>();
+        let current_id = current.video_id.as_deref().unwrap_or(&current.id);
+        let next_id = next.video_id.as_deref().unwrap_or(&next.id);
+        let current_duration_ms = (playback.duration_ms as i64)
+            .max(current.duration_seconds.max(0) as i64 * 1_000);
+        let next_duration_ms = (next.duration_seconds.max(0) as i64 * 1_000).max(180_000);
+        let (Some(current_analysis), Some(next_analysis)) = (
+            load_or_synthesize_analysis(&db, current_id, current_duration_ms),
+            load_or_synthesize_analysis(&db, next_id, next_duration_ms),
+        ) else {
+            continue;
+        };
+        let track_info = |entry: &SavedQueueEntry| TransitionTrackInfo {
+            id: entry.video_id.clone().unwrap_or_else(|| entry.id.clone()),
+            duration_ms: entry.duration_seconds.max(0) as i64 * 1_000,
+            title: entry.title.clone(),
+            artist: entry.artist.clone(),
+            album: entry.album.clone().unwrap_or_default(),
+            album_id: entry.album_id.clone().unwrap_or_default(),
+        };
+        let current_info = track_info(&current);
+        let next_info = track_info(&next);
+        let duration = (playback.duration_ms as f64 / 1_000.0).max(current_analysis.duration);
+        let plan = plan_transition(PlanRequest {
+            analysis: &current_analysis,
+            next_analysis: &next_analysis,
+            current_track: Some(&current_info),
+            next_track: Some(&next_info),
+            current_time: playback.position_ms as f64 / 1_000.0,
+            duration,
+            fade_seconds: 6.0,
+            min_fade_seconds: 1.0,
+            mode: CrossfadeMode::Smart,
+            album_sequential: current.album_id.is_some() && current.album_id == next.album_id,
+            advanced: true,
+        });
+        if plan.blocked {
+            continue;
+        }
+        let prepared = scheduler.prepared_pair.lock().ok().and_then(|p| p.clone());
+        if prepared.as_deref() != Some(&pair)
+            && playback.position_ms as f64 / 1_000.0 >= (plan.transition_start - 10.0).max(0.0)
+        {
+            if let Err(error) = prepare_standby_entry(&app, &next).await {
+                dev_log!("automix standby preparation failed: {error}");
+                continue;
+            }
+            if let Ok(mut slot) = scheduler.prepared_pair.lock() {
+                *slot = Some(pair.clone());
+            }
+        }
+        if plan.should_start
+            && scheduler.prepared_pair.lock().ok().and_then(|p| p.clone()).as_deref() == Some(&pair)
+        {
+            if let Err(error) = audio.trigger_crossfade(plan.to_engine_style(), plan.fade_ms().max(1) as u64) {
+                dev_log!("automix trigger failed: {error}");
+                continue;
+            }
+            let media = app.state::<MediaControls>();
+            media.loaded_meta(
+                &next.title,
+                if next.artist.is_empty() { "Unknown Artist" } else { &next.artist },
+                next.album.as_deref().unwrap_or("Obsidian Music"),
+                (!next.art.is_empty()).then(|| next.art.clone()),
+            );
+            let _ = db.record_play(
+                next_id,
+                &next.title,
+                &next.artist,
+                &next.art,
+                if next.source_kind.is_empty() { "automix" } else { &next.source_kind },
+            );
+            let updated = {
+                let Ok(mut manager) = queue.manager.write() else { continue };
+                manager.advance_next(true);
+                manager.snapshot()
+            };
+            persist_queue_snapshot(&db, &queue, Some(0));
+            emit_queue_updated(&app, &updated);
+            if let Ok(mut slot) = scheduler.active_pair.lock() {
+                *slot = Some(pair);
+            }
+            let refill_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = fill_radio_queue(&refill_handle).await {
+                    dev_log!("post-automix radio refill failed: {error}");
+                }
+            });
+        }
+    }
 }
 
 #[tauri::command]
@@ -2079,6 +2263,7 @@ pub fn run() {
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());
+            app.manage(TransitionScheduler::default());
             app.manage(audio);
             app.manage(media);
             let config = ProviderConfig::default();
@@ -2135,6 +2320,10 @@ pub fn run() {
                 // Let setup finish registering managed state and the initial window.
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 resume_saved_playback(resume_handle).await;
+            });
+            let scheduler_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                transition_scheduler_loop(scheduler_handle).await;
             });
             Ok(())
         })

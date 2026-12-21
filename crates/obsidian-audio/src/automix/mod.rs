@@ -3,8 +3,8 @@ pub mod planner;
 pub mod policy;
 
 pub use analysis::{
-    EnergySample, MixCandidate, MixOutAnchor, RankedMixCandidate, TrackAnalysis,
-    TransitionPolicyVerdict, TransitionTier, ANALYSIS_STATUS_READY,
+    synthesize_analysis, EnergySample, MixCandidate, MixOutAnchor, RankedMixCandidate,
+    TrackAnalysis, TransitionPolicyVerdict, TransitionTier, ANALYSIS_STATUS_READY,
 };
 pub use planner::{
     echo_tail_seconds, incoming_cue_point, incoming_mix_in_point, latest_incoming_cue,
@@ -250,5 +250,33 @@ mod tests {
         let anchor = resolve_mix_out_anchor(&a, 180.0, 180.0);
         assert_eq!(anchor.kind, "outro_start");
         assert!((anchor.time - 172.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn synthesize_analysis_is_deterministic_and_plannable() {
+        let a = synthesize_analysis("track-alpha", 210_000);
+        let b = synthesize_analysis("track-alpha", 210_000);
+        let next = synthesize_analysis("track-beta", 195_000);
+        assert_eq!(a, b);
+        assert!(a.is_usable());
+        assert!(a.bpm >= 85.0 && a.bpm <= 145.0);
+        assert_eq!(a.beat_confidence, 0.45);
+        assert!(!a.downbeats.is_empty());
+        assert_eq!(a.energy_curve.len(), a.vocal_activity_mask.len());
+        let plan = plan_transition(PlanRequest {
+            analysis: &a,
+            next_analysis: &next,
+            current_track: None,
+            next_track: None,
+            current_time: a.mix_out_time,
+            duration: a.duration,
+            fade_seconds: 6.0,
+            min_fade_seconds: 1.0,
+            mode: CrossfadeMode::Smart,
+            album_sequential: false,
+            advanced: true,
+        });
+        assert!(!plan.blocked);
+        assert!(plan.fade_ms() >= 1_000);
     }
 }
