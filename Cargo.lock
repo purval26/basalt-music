@@ -2879,6 +2879,7 @@ dependencies = [
  "obsidian-providers",
  "reqwest 0.12.28",
  "serde",
+ "serde_json",
  "smtc-tokio",
  "tauri",
  "tauri-build",
