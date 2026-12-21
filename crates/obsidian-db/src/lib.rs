@@ -1,7 +1,9 @@
 pub mod checkpoint;
 pub mod db;
+pub mod normalizer;
 pub mod queue;
 pub mod queue_manager;
+pub mod recommendation;
 pub mod repo;
 pub mod schema;
 
@@ -10,8 +12,13 @@ pub use checkpoint::{
     save_progress, SavedProgress, SavedQueue, SavedQueueEntry,
 };
 pub use db::{default_data_dir, Database};
+pub use normalizer::{
+    create_track_key, format_views, is_metadata_noise_token, normalize_artist, normalize_title,
+    parse_subtitle_artist_and_views,
+};
 pub use queue::{generate_entry_id, QueueContext, QueueSession, QueueSourceType};
 pub use queue_manager::{ListeningOutcome, PreviousAction, QueueManager, RepeatMode};
+pub use recommendation::{RecommendationProfile, RecommendationTrack};
 pub use repo::{
     DownloadRecord, DownloadStatus, HistoryEntry, Playlist, PlaylistTrack, SearchHistoryEntry,
     TrackInput,
