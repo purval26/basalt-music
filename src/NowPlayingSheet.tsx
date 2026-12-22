@@ -330,22 +330,12 @@ export function NowPlayingSheet({
     };
   }, [open]);
 
-  const isLyricsVisibleRef = useRef(open);
-  isLyricsVisibleRef.current = isLyricsVisible;
-
-  const applyLyricsDomStyles = (rawProgress: number, expProgress: number, visible = isLyricsVisibleRef.current) => {
+  const applyLyricsDomStyles = (rawProgress: number, expProgress: number) => {
     const p = computeCoupledLyricsProgress(rawProgress, expProgress);
-    const gridEl = sheetGridRef.current;
-    if (gridEl) {
-      gridEl.style.gridTemplateColumns = visible
-        ? `minmax(340px, 440px) minmax(0, ${p.toFixed(3)}fr)`
-        : "minmax(0, 940px)";
-      gridEl.style.gap = visible ? `${Math.round(52 * p)}px` : "0px";
-    }
     const slotEl = sidePanelSlotRef.current;
     if (slotEl) {
       slotEl.style.opacity = p.toFixed(3);
-      slotEl.style.transform = `translate3d(${((1 - p) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, p).toFixed(3)})`;
+      slotEl.style.transform = `translate3d(${((1 - p) * 56).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.92, 1, p).toFixed(3)})`;
     }
   };
 
@@ -481,7 +471,7 @@ export function NowPlayingSheet({
   // Sync coupled side-panel DOM styles whenever expansionProgress or visibility changes
   useLayoutEffect(() => {
     if (!mounted) return;
-    applyLyricsDomStyles(lyricsValRef.current, expansionProgress, isLyricsVisible);
+    applyLyricsDomStyles(lyricsValRef.current, expansionProgress);
   }, [mounted, isLyricsVisible, expansionProgress]);
 
   // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
@@ -809,12 +799,6 @@ export function NowPlayingSheet({
       <div
         ref={sheetGridRef}
         className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
-        style={{
-          gridTemplateColumns: isLyricsVisible
-            ? `minmax(340px, 440px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
-            : "minmax(0, 940px)",
-          gap: `${Math.round(52 * lyricsProgress)}px`,
-        }}
       >
         <div className="np-sheet-left">
           <div ref={artFlipRef} className="np-hero-art-flip">
@@ -1183,7 +1167,7 @@ export function NowPlayingSheet({
             className="np-sheet-right-slot"
             style={{
               opacity: lyricsProgress,
-              transform: `translate3d(${((1 - lyricsProgress) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, lyricsProgress).toFixed(3)})`,
+              transform: `translate3d(${((1 - lyricsProgress) * 56).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.92, 1, lyricsProgress).toFixed(3)})`,
             }}
           >
           <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14}>
