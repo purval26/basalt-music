@@ -1520,8 +1520,18 @@ impl SourceResolver {
                 ),
             }
         }
+        let mut seen_siblings = std::collections::HashSet::<(SourceKind, String)>::new();
+        siblings.retain(|item| {
+            let key = item
+                .video_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!item.provider_id.is_empty()).then_some(item.provider_id.as_str()))
+                .unwrap_or(item.id.as_str())
+                .to_owned();
+            seen_siblings.insert((item.source_kind, key))
+        });
         siblings.sort_by_key(|item| source_rank(item.source_kind));
-        siblings.dedup_by(|a, b| a.source_kind == b.source_kind && a.provider_id == b.provider_id);
         crate::dev_log!("resolve siblings queued: count={}", siblings.len());
         let mut best: Option<ResolvedStream> = None;
         let mut auth_blocked = std::collections::HashSet::<SourceKind>::new();
@@ -1529,20 +1539,17 @@ impl SourceResolver {
             if auth_blocked.contains(&sibling.source_kind) {
                 continue;
             }
-            // Once we have a verified lossless stream, skip same/lower ranks.
-            // If we only have a lossy High stream from a rank-0 Addon, still allow
-            // Monochrome (rank 1) to upgrade to Lossless while skipping JioSaavn/YouTube.
+            // Once we have a verified stream at this or a better source rank, skip
+            // remaining siblings of the same/lower rank (e.g., don't probe 5 extra
+            // YouTube videos after the first one already resolved cleanly).
+            // Only allow Monochrome (rank 1) to upgrade a lossy rank-0 Addon stream.
             if let Some(current) = best.as_ref() {
                 let sib_rank = source_rank(sibling.source_kind);
-                if current.quality >= AudioQualityTier::Lossless
-                    && sib_rank >= source_rank(current.source_kind)
-                {
-                    continue;
-                }
-                if current.quality >= AudioQualityTier::High
-                    && sib_rank >= source_rank(current.source_kind)
-                    && sib_rank > source_rank(SourceKind::Monochrome)
-                {
+                let cur_rank = source_rank(current.source_kind);
+                let can_upgrade_addon_via_monochrome = cur_rank == source_rank(SourceKind::Addon)
+                    && current.quality < AudioQualityTier::Lossless
+                    && sibling.source_kind == SourceKind::Monochrome;
+                if sib_rank >= cur_rank && !can_upgrade_addon_via_monochrome {
                     continue;
                 }
             }

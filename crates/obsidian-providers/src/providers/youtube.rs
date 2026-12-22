@@ -347,8 +347,9 @@ impl YouTubeProvider {
                 continue;
             }
             crate::dev_log!(
-                "YouTube deciphered stream accepted: video_id={video_id} client={actual_client} itag={} codec=aac bitrate={}",
+                "YouTube deciphered stream accepted: video_id={video_id} client={actual_client} itag={} codec={} bitrate={}",
                 format.itag,
+                stream.codec,
                 stream.bitrate
             );
             return Ok(Some(stream));

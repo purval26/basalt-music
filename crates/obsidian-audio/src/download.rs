@@ -132,6 +132,10 @@ impl ProgressiveState {
         self.inner.lock().ok().and_then(|g| g.total_len)
     }
 
+    pub fn is_done(&self) -> bool {
+        self.inner.lock().map(|g| g.done).unwrap_or(false)
+    }
+
     /// Blocks until at least 1 byte past `position` is available, or EOF/error/cancel occurs.
     pub fn wait_for_read(&self, position: u64) -> Result<u64, String> {
         let mut guard = self

@@ -854,12 +854,37 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
             .map_err(|_| "provider state unavailable")?;
         Arc::clone(&*guard)
     };
+    let target_quality = app
+        .try_state::<QualitySettingsState>()
+        .and_then(|qs| qs.streaming_quality.read().ok().map(|g| *g))
+        .unwrap_or_default();
+    let cache_key = SourceResolver::cache_key_for(&candidate);
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        if let Ok(mut retry) = active_state.retry_state.lock() {
+            retry.on_track_changed(Some(&cache_key));
+        }
+    }
     let stream = resolver
-        .resolve(&candidate)
+        .resolve_for_quality(&candidate, target_quality, false, false)
         .await
         .map_err(|e| e.to_string())?;
     record_nerd_stats_remote(app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        active_state.recovering.store(false, Ordering::Release);
+        if let Ok(mut active) = active_state.active.lock() {
+            *active = Some(ActiveStream {
+                candidate: candidate.clone(),
+                cache_key,
+                url: stream.url.clone(),
+                source_kind: stream.source_kind,
+                direct_youtube: false,
+                last_error_handled: None,
+                last_position_ms: 0,
+                stable_since: None,
+            });
+        }
+    }
     media.loaded_meta(
         &candidate.title,
         &candidate.artist,

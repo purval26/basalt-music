@@ -93,6 +93,7 @@ enum DecoderBackend {
     },
     FfmpegPipe {
         source_path: PathBuf,
+        progressive: Option<std::sync::Arc<crate::download::ProgressiveState>>,
         child: Option<Child>,
         stdout: Option<ChildStdout>,
         read_buf: Vec<u8>,
@@ -101,8 +102,17 @@ enum DecoderBackend {
 
 impl Drop for DecoderBackend {
     fn drop(&mut self) {
-        if let DecoderBackend::FfmpegPipe { child, stdout, .. } = self {
+        if let DecoderBackend::FfmpegPipe {
+            child,
+            stdout,
+            progressive,
+            ..
+        } = self
+        {
             *stdout = None;
+            if let Some(prog) = progressive.take() {
+                prog.cancel();
+            }
             if let Some(mut c) = child.take() {
                 let _ = c.kill();
                 let _ = c.wait();
@@ -148,6 +158,87 @@ fn spawn_ffmpeg_pcm(
     Ok((child, stdout))
 }
 
+fn spawn_ffmpeg_progressive_pcm(
+    ffmpeg: &Path,
+    source_path: &Path,
+    state: &std::sync::Arc<crate::download::ProgressiveState>,
+    sample_rate: u32,
+    channels: usize,
+    seek_ms: u64,
+) -> Result<(Child, ChildStdout), String> {
+    if state.is_done() {
+        return spawn_ffmpeg_pcm(ffmpeg, source_path, sample_rate, channels, seek_ms);
+    }
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg("pipe:0");
+    if seek_ms > 0 {
+        cmd.arg("-ss").arg(format!("{:.3}", seek_ms as f64 / 1_000.0));
+    }
+    cmd.arg("-vn")
+        .arg("-f")
+        .arg("f32le")
+        .arg("-acodec")
+        .arg("pcm_f32le")
+        .arg("-ar")
+        .arg(sample_rate.to_string())
+        .arg("-ac")
+        .arg(channels.to_string())
+        .arg("pipe:1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn progressive Opus decoder (ffmpeg): {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Opus decoder stdin pipe unavailable".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Opus decoder stdout pipe unavailable".to_owned())?;
+
+    let feed_path = source_path.to_path_buf();
+    let feed_state = std::sync::Arc::clone(state);
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let Ok(mut file) = File::open(&feed_path) else {
+            return;
+        };
+        let mut pos = 0u64;
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            let Ok(available) = feed_state.wait_for_read(pos) else {
+                break;
+            };
+            if pos >= available {
+                break;
+            }
+            let max_len = buf.len().min(available.saturating_sub(pos) as usize);
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+            let Ok(n) = file.read(&mut buf[..max_len]) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            if stdin.write_all(&buf[..n]).is_err() {
+                break;
+            }
+            pos = pos.saturating_add(n as u64);
+        }
+        let _ = stdin.flush();
+    });
+
+    Ok((child, stdout))
+}
+
 pub struct AudioDecoder {
     backend: DecoderBackend,
     info: TrackInfo,
@@ -173,7 +264,7 @@ impl AudioDecoder {
             hint.with_extension(extension);
         }
 
-        Self::open_source(Box::new(file), hint, None, Some(path.to_path_buf()))
+        Self::open_source(Box::new(file), hint, None, Some(path.to_path_buf()), None, None)
     }
 
     pub fn open_temp(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -183,7 +274,14 @@ impl AudioDecoder {
             hint.with_extension(extension);
         }
         let file = File::open(&path).map_err(|e| format!("Unable to open buffered stream: {e}"))?;
-        match Self::open_source(Box::new(file), hint, Some(path.clone()), Some(path.clone())) {
+        match Self::open_source(
+            Box::new(file),
+            hint,
+            Some(path.clone()),
+            Some(path.clone()),
+            None,
+            None,
+        ) {
             Ok(decoder) => Ok(decoder),
             Err(error) => {
                 let _ = std::fs::remove_file(path);
@@ -205,12 +303,21 @@ impl AudioDecoder {
         } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
             hint.with_extension(ext);
         }
+        let cancel_on_drop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let source = ProgressiveFileSource {
             file,
-            state,
+            state: std::sync::Arc::clone(&state),
+            cancel_on_drop: std::sync::Arc::clone(&cancel_on_drop),
             position: 0,
         };
-        Self::open_source(Box::new(source), hint, None, None)
+        Self::open_source(
+            Box::new(source),
+            hint,
+            None,
+            Some(path),
+            Some(state),
+            Some(cancel_on_drop),
+        )
     }
 
     pub fn open_url(
@@ -233,7 +340,7 @@ impl AudioDecoder {
                 .unwrap_or_else(|| "unknown".into()),
             extension.unwrap_or("none")
         );
-        Self::open_source(Box::new(source), hint, None, None)
+        Self::open_source(Box::new(source), hint, None, None, None, None)
     }
 
     fn open_source(
@@ -241,6 +348,8 @@ impl AudioDecoder {
         hint: Hint,
         temp_path: Option<std::path::PathBuf>,
         file_path: Option<PathBuf>,
+        progressive: Option<std::sync::Arc<crate::download::ProgressiveState>>,
+        progressive_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<Self, String> {
         let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let probed = symphonia::default::get_probe()
@@ -300,11 +409,25 @@ impl AudioDecoder {
             Err(e) => {
                 if params.codec == CODEC_TYPE_OPUS {
                     if let (Some(ffmpeg), Some(src_path)) = (find_ffmpeg_binary(), file_path) {
-                        let (child, stdout) =
-                            spawn_ffmpeg_pcm(ffmpeg, &src_path, info.sample_rate, info.channels, 0)?;
+                        if let Some(cancel_flag) = progressive_cancel.as_ref() {
+                            cancel_flag.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        let (child, stdout) = if let Some(prog) = progressive.as_ref() {
+                            spawn_ffmpeg_progressive_pcm(
+                                ffmpeg,
+                                &src_path,
+                                prog,
+                                info.sample_rate,
+                                info.channels,
+                                0,
+                            )?
+                        } else {
+                            spawn_ffmpeg_pcm(ffmpeg, &src_path, info.sample_rate, info.channels, 0)?
+                        };
                         return Ok(Self {
                             backend: DecoderBackend::FfmpegPipe {
                                 source_path: src_path,
+                                progressive,
                                 child: Some(child),
                                 stdout: Some(stdout),
                                 read_buf: vec![0u8; 16_384],
@@ -386,6 +509,7 @@ impl AudioDecoder {
             }
             DecoderBackend::FfmpegPipe {
                 source_path,
+                progressive,
                 child,
                 stdout,
                 ..
@@ -397,13 +521,24 @@ impl AudioDecoder {
                 }
                 let ffmpeg = find_ffmpeg_binary()
                     .ok_or_else(|| "Opus decoder (ffmpeg) is no longer available".to_owned())?;
-                let (new_child, new_stdout) = spawn_ffmpeg_pcm(
-                    ffmpeg,
-                    source_path,
-                    self.info.sample_rate,
-                    self.info.channels,
-                    bounded_ms,
-                )?;
+                let (new_child, new_stdout) = if let Some(prog) = progressive.as_ref() {
+                    spawn_ffmpeg_progressive_pcm(
+                        ffmpeg,
+                        source_path,
+                        prog,
+                        self.info.sample_rate,
+                        self.info.channels,
+                        bounded_ms,
+                    )?
+                } else {
+                    spawn_ffmpeg_pcm(
+                        ffmpeg,
+                        source_path,
+                        self.info.sample_rate,
+                        self.info.channels,
+                        bounded_ms,
+                    )?
+                };
                 *child = Some(new_child);
                 *stdout = Some(new_stdout);
                 self.pending.clear();
@@ -490,12 +625,15 @@ impl AudioDecoder {
 struct ProgressiveFileSource {
     file: File,
     state: std::sync::Arc<crate::download::ProgressiveState>,
+    cancel_on_drop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     position: u64,
 }
 
 impl Drop for ProgressiveFileSource {
     fn drop(&mut self) {
-        self.state.cancel();
+        if self.cancel_on_drop.load(std::sync::atomic::Ordering::Acquire) {
+            self.state.cancel();
+        }
     }
 }
 
