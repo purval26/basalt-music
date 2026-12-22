@@ -233,9 +233,11 @@ export default function App() {
         dynamicAnalysis: cfg.dynamicAnalysis,
         skipSilence: cfg.skipSilence,
         bitPerfect: cfg.bitPerfect,
+        crossfadeMs,
+        crossfadeStyle,
       },
     }).catch(() => {});
-  }, []);
+  }, [crossfadeMs, crossfadeStyle]);
 
   const refreshLibrary = async (targetPlaylistId?: number | null) => {
     try {
@@ -640,28 +642,33 @@ export default function App() {
 
   const playCandidate = async (candidate: Candidate) => {
     logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
+    const vid = candidate.video_id || candidate.provider_id || candidate.id;
+    setCommandError(null);
+    setStreamNotice(null);
+    setPendingSeek(null);
+    setSeekDraft(null);
+    setCurrentTrack({
+      videoId: vid,
+      title: candidate.title,
+      artist: candidate.artist,
+      album: candidate.album,
+      durationMs: candidate.duration_ms,
+      thumbnailUrl: resolveArtworkUrl(candidate.thumbnail_url, vid, candidate.source_kind),
+    });
+    setProviderBadge("LOADING…");
     try {
       void invoke("add_search_history", {
-        videoId: candidate.video_id || candidate.provider_id || candidate.id,
+        videoId: vid,
         title: candidate.title,
         uploader: candidate.artist,
         thumbnailUrl: candidate.thumbnail_url ?? null,
       }).catch(() => {});
       const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("resolve_and_play", { candidate });
-      const vid = candidate.video_id || candidate.provider_id || candidate.id;
-      setCurrentTrack({
-        videoId: vid,
-        title: candidate.title,
-        artist: candidate.artist,
-        album: candidate.album,
-        durationMs: candidate.duration_ms,
-        thumbnailUrl: resolveArtworkUrl(candidate.thumbnail_url, vid, candidate.source_kind),
-      });
       setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
       logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
       await refreshQueue();
       void refreshLibrary();
-    } catch (error) { logUi("remote-play-failed"); setCommandError(String(error)); }
+    } catch (error) { logUi("remote-play-failed"); setProviderBadge(""); setCommandError(String(error)); }
   };
 
   const mutateQueue = async (command: string, args?: Record<string, unknown>) => {
@@ -824,6 +831,21 @@ export default function App() {
     const selected = playlists.find((playlist) => playlist.id === selectedPlaylistId);
     const candidates = playlistTracks.map((track) => candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url));
     if (candidates.length === 0) return;
+    const target = candidates[index];
+    if (target) {
+      const vid = target.video_id || target.provider_id || target.id;
+      setPendingSeek(null);
+      setSeekDraft(null);
+      setCurrentTrack({
+        videoId: vid,
+        title: target.title,
+        artist: target.artist,
+        album: target.album,
+        durationMs: target.duration_ms,
+        thumbnailUrl: resolveArtworkUrl(target.thumbnail_url, vid, target.source_kind),
+      });
+      setProviderBadge("LOADING…");
+    }
     setCommandError(null);
     try {
       setQueueSnapshot(await invoke<SavedQueue>("play_queue", {
@@ -835,6 +857,7 @@ export default function App() {
         selectedRow: true,
       }));
     } catch (error) {
+      setProviderBadge("");
       setCommandError(String(error));
     }
   };
@@ -866,7 +889,21 @@ export default function App() {
       if (!nextCandidate && nextPath.trim()) {
         await invoke("queue_next_file", { path: nextPath.trim() });
       } else if (!nextCandidate) {
-        throw new Error("Choose a remote result or enter a local next-track path first.");
+        const curIdx = queueSnapshot?.entries.findIndex((e) => e.entry === queueSnapshot.currentEntry) ?? -1;
+        const nextEntry = curIdx >= 0 ? queueSnapshot?.entries[curIdx + 1] : undefined;
+        if (nextEntry) {
+          const fallback = candidateFromStored(
+            nextEntry.videoId || nextEntry.providerId || nextEntry.id,
+            nextEntry.title,
+            nextEntry.artist,
+            nextEntry.sourceKind,
+            nextEntry.art,
+          );
+          await invoke("queue_remote_next", { candidate: fallback });
+          setNextCandidate(fallback);
+        } else {
+          throw new Error("Choose a remote result or enter a local next-track path first.");
+        }
       }
       await invoke("trigger_crossfade", { style: crossfadeStyle, durationMs: crossfadeMs });
       logUi("crossfade-commands-sent");

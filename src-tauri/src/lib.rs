@@ -255,6 +255,14 @@ impl QueueState {
     }
 }
 
+fn default_crossfade_ms() -> u64 {
+    6_000
+}
+
+fn default_crossfade_style() -> String {
+    "equal_power".to_owned()
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlaybackSettings {
@@ -262,6 +270,10 @@ struct PlaybackSettings {
     dynamic_analysis: bool,
     skip_silence: bool,
     bit_perfect: bool,
+    #[serde(default = "default_crossfade_ms")]
+    crossfade_ms: u64,
+    #[serde(default = "default_crossfade_style")]
+    crossfade_style: String,
 }
 
 impl Default for PlaybackSettings {
@@ -271,6 +283,8 @@ impl Default for PlaybackSettings {
             dynamic_analysis: true,
             skip_silence: false,
             bit_perfect: false,
+            crossfade_ms: default_crossfade_ms(),
+            crossfade_style: default_crossfade_style(),
         }
     }
 }
@@ -851,21 +865,46 @@ fn record_nerd_stats_local(app: &AppHandle, path: &Path, source_name: &str, labe
     });
 }
 
+fn reset_transition_scheduler(app: &AppHandle) {
+    if let Some(scheduler) = app.try_state::<TransitionScheduler>() {
+        if let Ok(mut slot) = scheduler.active_pair.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = scheduler.prepared_pair.lock() {
+            *slot = None;
+        }
+    }
+}
+
 async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
     let audio = app.state::<AudioEngine>();
     let media = app.state::<MediaControls>();
     let db = app.state::<Database>();
     let queue = app.state::<QueueState>();
+    let req_seq = app
+        .try_state::<ActiveStreamState>()
+        .map(|s| s.next_play_seq())
+        .unwrap_or(0);
+    reset_transition_scheduler(app);
+    // Stop outgoing audio and update metadata immediately on track switch
+    // so the previous track never keeps playing while the next resolves.
+    let _ = audio.stop();
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        active_state.recovering.store(false, Ordering::Release);
+        if let Ok(mut active) = active_state.active.lock() {
+            *active = None;
+        }
+    }
+    media.loaded_meta(
+        &entry.title,
+        if entry.artist.is_empty() { "Unknown Artist" } else { &entry.artist },
+        entry.album.as_deref().unwrap_or("Obsidian Music"),
+        (!entry.art.is_empty()).then(|| entry.art.clone()),
+    );
 
     if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
         audio.play_file(entry.provider_id.clone())?;
         record_nerd_stats_local(app, Path::new(&entry.provider_id), "local", "Local File");
-        media.loaded_meta(
-            &entry.title,
-            if entry.artist.is_empty() { "Local" } else { &entry.artist },
-            entry.album.as_deref().unwrap_or("Local Files"),
-            (!entry.art.is_empty()).then(|| entry.art.clone()),
-        );
         let _ = db.record_play(&entry.provider_id, &entry.title, &entry.artist, &entry.art, "local");
         persist_queue_snapshot(&db, &queue, Some(0));
         return Ok(());
@@ -905,10 +944,6 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         }
     }
 
-    let req_seq = app
-        .try_state::<ActiveStreamState>()
-        .map(|s| s.next_play_seq())
-        .unwrap_or(0);
     let resolver = {
         let providers = app.state::<ProviderState>();
         let guard = providers
@@ -1221,19 +1256,37 @@ async fn prewarm_next_track(app: &AppHandle) {
 }
 
 async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<SavedQueueEntry>, String> {
-    if let Err(error) = fill_radio_queue(app).await {
-        dev_log!("radio continuation lookup failed: {error}");
-    }
     let (next, snapshot) = {
         let queue = app.state::<QueueState>();
         let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
         let next = guard.advance_next(auto_transition);
         (next, guard.snapshot())
     };
+    // Emit immediately so dock/player switch name & artwork without waiting for network.
+    emit_queue_updated(app, &snapshot);
     if let Some(ref entry) = next {
         play_queue_entry(app, entry).await?;
+    } else if let Err(error) = fill_radio_queue(app).await {
+        dev_log!("radio continuation lookup failed: {error}");
+    } else {
+        let (refilled, refilled_snap) = {
+            let queue = app.state::<QueueState>();
+            let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+            let next = guard.advance_next(auto_transition);
+            (next, guard.snapshot())
+        };
+        emit_queue_updated(app, &refilled_snap);
+        if let Some(ref entry) = refilled {
+            play_queue_entry(app, entry).await?;
+        }
+        return Ok(refilled);
     }
-    emit_queue_updated(app, &snapshot);
+    let refill_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = fill_radio_queue(&refill_app).await {
+            dev_log!("radio refill after skip failed: {error}");
+        }
+    });
     Ok(next)
 }
 
@@ -1255,6 +1308,7 @@ async fn navigate_previous(app: &AppHandle) -> Result<Option<SavedQueueEntry>, S
         let action = guard.advance_previous(pos_ms, rapid);
         (action, guard.snapshot())
     };
+    emit_queue_updated(app, &snapshot);
     let result = match action {
         PreviousAction::Restart => {
             app.state::<AudioEngine>().seek(0)?;
@@ -1267,7 +1321,6 @@ async fn navigate_previous(app: &AppHandle) -> Result<Option<SavedQueueEntry>, S
         }
         PreviousAction::None => None,
     };
-    emit_queue_updated(app, &snapshot);
     Ok(result)
 }
 
@@ -1872,6 +1925,38 @@ async fn resolve_and_play(
         .unwrap_or(0);
     let video_id = candidate_video_id(&candidate);
     let thumb = candidate.thumbnail_url.clone().unwrap_or_default();
+    reset_transition_scheduler(&app);
+    // Stop outgoing audio and update queue/media metadata immediately so the UI
+    // and OS media controls reflect the newly tapped track while resolving.
+    let _ = audio.stop();
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        active_state.recovering.store(false, Ordering::Release);
+        if let Ok(mut active) = active_state.active.lock() {
+            *active = None;
+        }
+    }
+    media.loaded_meta(
+        &candidate.title,
+        &candidate.artist,
+        if candidate.album.is_empty() {
+            source_kind_label(candidate.source_kind)
+        } else {
+            &candidate.album
+        },
+        candidate.thumbnail_url.clone(),
+    );
+    if let Ok(mut guard) = queue.manager.write() {
+        let entry = make_saved_entry(
+            &candidate,
+            source_kind_label(candidate.source_kind),
+            Some(video_id.clone()),
+            0,
+            true,
+            false,
+        );
+        guard.play_single(entry);
+        emit_queue_updated(&app, &guard.snapshot());
+    }
 
     // Offline-first playback: if a completed download exists on disk, play directly
     // and preserve its real format/quality/source metadata.
@@ -2683,6 +2768,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
         } else {
             CrossfadeMode::Standard
         };
+        let fade_seconds = (playback_cfg.crossfade_ms.clamp(1_000, 15_000) as f64) / 1_000.0;
         let duration = (playback.duration_ms as f64 / 1_000.0).max(current_analysis.duration);
         let plan = plan_transition(PlanRequest {
             analysis: &current_analysis,
@@ -2691,7 +2777,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
             next_track: Some(&next_info),
             current_time: playback.position_ms as f64 / 1_000.0,
             duration,
-            fade_seconds: 6.0,
+            fade_seconds,
             min_fade_seconds: 1.0,
             mode: crossfade_mode,
             album_sequential: current.album_id.is_some() && current.album_id == next.album_id,
@@ -2804,10 +2890,11 @@ async fn play_queue(
         );
         (head, guard.snapshot())
     };
+    // Emit queue update before awaiting network resolution so name & artwork update immediately.
+    emit_queue_updated(&app, &snapshot);
     if let Some(entry) = head {
         play_queue_entry(&app, &entry).await?;
     }
-    emit_queue_updated(&app, &snapshot);
     Ok(snapshot)
 }
 
