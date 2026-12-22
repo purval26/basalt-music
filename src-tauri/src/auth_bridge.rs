@@ -849,6 +849,15 @@ impl AuthBridgeState {
     sent = true;
     location.href = "https://{CALLBACK_HOST}/turnstile?token=" + encodeURIComponent(String(tok));
   }};
+  window.addEventListener("message", function (e) {{
+    try {{
+      if (e.origin !== "https://monochrome.st") return;
+      if (!e.data || e.data.type !== "monochrome-challenge") return;
+      if (e.data.state === "done" && e.data.token) {{
+        report(e.data.token);
+      }}
+    }} catch (err) {{}}
+  }});
   setInterval(function () {{
     try {{
       var el = document.querySelector("input[name=\"cf-turnstile-response\"]");
@@ -859,9 +868,9 @@ impl AuthBridgeState {
         );
 
         let state_cb = self.clone();
-        let target_url: url::Url = "https://monochrome.st/"
+        let target_url: url::Url = "https://monochrome.st/challenge"
             .parse()
-            .map_err(|e| format!("Invalid Monochrome URL: {e}"))?;
+            .map_err(|e| format!("Invalid Monochrome challenge URL: {e}"))?;
 
         let _win = WebviewWindowBuilder::new(app, MONOCHROME_WINDOW, WebviewUrl::External(target_url))
             .title("Monochrome Verification")

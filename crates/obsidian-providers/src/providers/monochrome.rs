@@ -15,26 +15,53 @@ fn encode_part(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
 }
 
+/// Strips `tracks:` / `mono:` / `tracks:track:` / `mono:track:` prefixes (mirrors `MonochromeSource.normalizeTrackId`).
+pub fn normalize_track_id(raw: &str) -> String {
+    let s = raw.trim();
+    for prefix in ["tracks:track:", "mono:track:", "tracks:", "mono:"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest.to_owned();
+        }
+    }
+    s.to_owned()
+}
+
 pub fn is_numeric_snowflake_id(id: &str) -> bool {
-    (17..=20).contains(&id.len()) && id.chars().all(|ch| ch.is_ascii_digit())
+    let clean = normalize_track_id(id);
+    (17..=20).contains(&clean.len()) && clean.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// Normalizes Monochrome `/session` `expires` timestamps (epoch seconds, ms, or relative seconds).
+pub fn normalize_session_expiry_epoch_sec(raw_expires: i64, now_epoch_sec: i64) -> i64 {
+    if raw_expires <= 0 {
+        0
+    } else if raw_expires > 10_000_000_000 {
+        raw_expires / 1000
+    } else if raw_expires < 100_000_000 {
+        now_epoch_sec.saturating_add(raw_expires)
+    } else {
+        raw_expires
+    }
 }
 
 pub fn build_listen_url(track_id: &str, quality: &str, session: Option<&str>, attempt: u8) -> String {
-    let mut url = format!("{LISTEN_BASE}{}?q={}", encode_part(track_id), encode_part(quality));
+    let clean = normalize_track_id(track_id);
+    let mut url = format!("{LISTEN_BASE}{}?q={}", encode_part(&clean), encode_part(quality));
+    if attempt > 0 {
+        url.push_str(&format!("&n={attempt}"));
+    }
     if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
         url.push_str("&s=");
         url.push_str(&encode_part(s));
-    }
-    if attempt > 0 {
-        url.push_str("&n=1");
     }
     url
 }
 
 fn build_default_track_url(track_id: &str, session: Option<&str>) -> String {
+    let clean = normalize_track_id(track_id);
     let mut url = format!(
         "https://apiv2.monochrome.st/default/track/{}",
-        encode_part(track_id)
+        encode_part(&clean)
     );
     if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
         url.push_str("?s=");
@@ -253,13 +280,30 @@ impl MonochromeProvider {
             .error_for_status()?
             .json()
             .await?;
-        Ok((
-            v["session"]
-                .as_str()
-                .ok_or_else(|| ProviderError::Response("missing session".into()))?
-                .to_owned(),
-            v["expires"].as_str().map(str::to_owned),
-        ))
+        let session = v["session"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ProviderError::Response("missing session".into()))?
+            .to_owned();
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let expires = if let Some(raw_num) = v["expires"].as_i64() {
+            let norm = normalize_session_expiry_epoch_sec(raw_num, now_sec);
+            (norm > 0).then(|| norm.to_string())
+        } else if let Some(raw_str) = v["expires"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(parsed) = raw_str.parse::<i64>() {
+                let norm = normalize_session_expiry_epoch_sec(parsed, now_sec);
+                (norm > 0).then(|| norm.to_string())
+            } else {
+                Some(raw_str.to_owned())
+            }
+        } else {
+            None
+        };
+        Ok((session, expires))
     }
     async fn probe_stream(
         &self,
@@ -377,25 +421,28 @@ impl MusicProvider for MonochromeProvider {
         };
         let session = self.session.as_deref();
         let is_snowflake = is_numeric_snowflake_id(id);
-        let mut candidates = vec![build_listen_url(id, "lossless", session, 0)];
-        if is_snowflake {
-            candidates.push(build_default_track_url(id, session));
-        }
-        candidates.push(build_listen_url(id, "lossless", session, 1));
-        let mut skip_listen_retries = false;
-        for probe_url in candidates {
-            if skip_listen_retries && probe_url.starts_with(LISTEN_BASE) {
-                continue;
+        // Mirror Android MonochromeFocusQuality.fallbackChain(): cascade lossless -> high -> low
+        for listen_param in ["lossless", "high", "low"] {
+            let mut candidates = vec![build_listen_url(id, listen_param, session, 0)];
+            if listen_param == "lossless" && is_snowflake {
+                candidates.push(build_default_track_url(id, session));
             }
-            match self.probe_stream(c, &probe_url, "lossless").await {
-                ProbeOutcome::Found(stream) => return Ok(Some(stream)),
-                ProbeOutcome::SessionRequired(msg) => {
-                    return Err(ProviderError::Unavailable(msg));
+            candidates.push(build_listen_url(id, listen_param, session, 1));
+            let mut skip_listen_retries = false;
+            for probe_url in candidates {
+                if skip_listen_retries && probe_url.starts_with(LISTEN_BASE) {
+                    continue;
                 }
-                ProbeOutcome::NotFoundOnListen => {
-                    skip_listen_retries = true;
+                match self.probe_stream(c, &probe_url, listen_param).await {
+                    ProbeOutcome::Found(stream) => return Ok(Some(stream)),
+                    ProbeOutcome::SessionRequired(msg) => {
+                        return Err(ProviderError::Unavailable(msg));
+                    }
+                    ProbeOutcome::NotFoundOnListen => {
+                        skip_listen_retries = true;
+                    }
+                    ProbeOutcome::RetryNext => {}
                 }
-                ProbeOutcome::RetryNext => {}
             }
         }
         Ok(None)
@@ -486,8 +533,12 @@ mod tests {
         assert!(parse_listen_stream_format(b"<html>err</html>", "text/html", "lossless", None).is_none());
         assert!(parse_listen_stream_format(br#"{"error":"SESSION_REQUIRED"}"#, "application/octet-stream", "lossless", None).is_none());
         assert_eq!(
-            build_listen_url("x:abc", "lossless", Some("tok 1"), 1),
-            "https://apiv2.monochrome.st/listen/x%3Aabc?q=lossless&s=tok+1&n=1"
+            build_listen_url("tracks:x:abc", "lossless", Some("tok 1"), 1),
+            "https://apiv2.monochrome.st/listen/x%3Aabc?q=lossless&n=1&s=tok+1"
         );
+        assert_eq!(normalize_track_id("mono:track:12345"), "12345");
+        assert_eq!(normalize_session_expiry_epoch_sec(3600, 1_700_000_000), 1_700_003_600);
+        assert_eq!(normalize_session_expiry_epoch_sec(1_700_003_600_000, 1_700_000_000), 1_700_003_600);
+        assert_eq!(normalize_session_expiry_epoch_sec(1_700_003_600, 1_700_000_000), 1_700_003_600);
     }
 }

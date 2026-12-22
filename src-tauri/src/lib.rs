@@ -3991,20 +3991,15 @@ async fn harvest_spotify_token(
     Ok(auth.status(mono_ready))
 }
 
-#[tauri::command]
-async fn solve_monochrome_turnstile(
-    app: AppHandle,
-    interactive: Option<bool>,
-    auth: State<'_, auth_bridge::AuthBridgeState>,
-    providers: State<'_, ProviderState>,
-    db: State<'_, Database>,
+async fn exchange_and_store_monochrome_token(
+    turnstile_token: &str,
+    auth: &auth_bridge::AuthBridgeState,
+    providers: &ProviderState,
+    db: &Database,
 ) -> Result<auth_bridge::AuthBridgeStatus, String> {
-    let turnstile_token = auth
-        .solve_monochrome_turnstile(&app, interactive.unwrap_or(true))
-        .await?;
     let mono = MonochromeProvider::new(None);
     let (session, expires) = mono
-        .refresh_session(&turnstile_token)
+        .refresh_session(turnstile_token)
         .await
         .map_err(|e| e.to_string())?;
     let mut config = providers
@@ -4029,8 +4024,39 @@ async fn solve_monochrome_turnstile(
         .map_err(|_| "provider config unavailable")? = config;
     auth.set_monochrome_expires(expires);
     let mono_sess = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
-    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono_sess));
+    let _ = auth_bridge::save_persisted_auth(
+        &auth_bridge::auth_state_path(db.data_dir()),
+        &auth.export_persisted(mono_sess),
+    );
     Ok(auth.status(true))
+}
+
+#[tauri::command]
+async fn exchange_monochrome_token(
+    token: String,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err("Missing Monochrome verification token".to_owned());
+    }
+    exchange_and_store_monochrome_token(trimmed, &auth, &providers, &db).await
+}
+
+#[tauri::command]
+async fn solve_monochrome_turnstile(
+    app: AppHandle,
+    interactive: Option<bool>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    let turnstile_token = auth
+        .solve_monochrome_turnstile(&app, interactive.unwrap_or(true))
+        .await?;
+    exchange_and_store_monochrome_token(&turnstile_token, &auth, &providers, &db).await
 }
 
 #[tauri::command]
@@ -4295,6 +4321,7 @@ pub fn run() {
             get_auth_bridge_status,
             set_spotify_sp_dc,
             harvest_spotify_token,
+            exchange_monochrome_token,
             solve_monochrome_turnstile,
             set_manual_po_token,
             mint_youtube_po_token,

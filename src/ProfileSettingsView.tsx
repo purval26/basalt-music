@@ -453,8 +453,17 @@ export function ProfileSettingsView({
     return () => window.clearInterval(timer);
   }, [activeSubPage]);
   const [openModal, setOpenModal] = useState<
-    null | "lyrics_sources" | "translation_language" | "spotify_canvas" | "update" | "about"
+    | null
+    | "lyrics_sources"
+    | "translation_language"
+    | "spotify_canvas"
+    | "monochrome_verify"
+    | "update"
+    | "about"
   >(null);
+  const [monochromeChallengeError, setMonochromeChallengeError] = useState<string | null>(null);
+  const [monochromeChallengeInteractive, setMonochromeChallengeInteractive] = useState(false);
+  const [monochromeRetryKey, setMonochromeRetryKey] = useState(0);
   const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
   type BridgeStatusLite = {
@@ -488,6 +497,49 @@ export function ProfileSettingsView({
   useEffect(() => {
     refreshAuthStatus();
   }, [activeSubPage]);
+
+  // Listen for https://monochrome.st/challenge postMessage events inside the embedded iframe
+  // (mirrors Android ProfileScreen.kt:1855-1866).
+  useEffect(() => {
+    if (openModal !== "monochrome_verify") return;
+    setMonochromeChallengeError(null);
+    setMonochromeChallengeInteractive(false);
+    const timeoutId = window.setTimeout(() => {
+      setMonochromeChallengeError((prev) => prev ?? "Verification timed out. Try Retry or External Window.");
+    }, 15000);
+
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== "https://monochrome.st") return;
+      const data = e.data as { type?: string; state?: string; token?: unknown } | null;
+      if (!data || data.type !== "monochrome-challenge") return;
+      if (data.state === "interactive") {
+        window.clearTimeout(timeoutId);
+        setMonochromeChallengeInteractive(true);
+      } else if (data.state === "done" && data.token) {
+        window.clearTimeout(timeoutId);
+        const token = String(data.token);
+        setAuthBusy("monochrome");
+        setMonochromeChallengeError(null);
+        void invoke<BridgeStatusLite>("exchange_monochrome_token", { token })
+          .then((next) => {
+            setAuthStatus(next);
+            showToast("Native Lossless session verified");
+            setOpenModal(null);
+          })
+          .catch((err) => setMonochromeChallengeError(String(err)))
+          .finally(() => setAuthBusy(null));
+      } else if (data.state === "error") {
+        window.clearTimeout(timeoutId);
+        setMonochromeChallengeError("Verification failed, please try again.");
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [openModal, monochromeRetryKey]);
 
   const subPageTitles: Record<Exclude<typeof activeSubPage, null>, string> = {
     playback: "Playback",
@@ -970,14 +1022,9 @@ export function ProfileSettingsView({
               }
               onClick={() => {
                 if (authBusy !== null) return;
-                setAuthBusy("monochrome");
-                void invoke("solve_monochrome_turnstile", { interactive: true })
-                  .then(() => {
-                    refreshAuthStatus();
-                    showToast("Native Lossless session verified");
-                  })
-                  .catch((err) => showToast(String(err)))
-                  .finally(() => setAuthBusy(null));
+                setMonochromeChallengeError(null);
+                setMonochromeRetryKey((k) => k + 1);
+                setOpenModal("monochrome_verify");
               }}
             />
           </SectionSurface>
@@ -1232,9 +1279,11 @@ export function ProfileSettingsView({
                 ? "Translation language"
                 : openModal === "spotify_canvas"
                   ? "Spotify Canvas"
-                  : openModal === "update"
-                    ? "Check Update"
-                    : "About Obsidian Desktop"}
+                  : openModal === "monochrome_verify"
+                    ? "Verify Native Lossless"
+                    : openModal === "update"
+                      ? "Check Update"
+                      : "About Obsidian Desktop"}
           </GlassDialogTitle>
           <GlassDialogDescription>
             {openModal === "lyrics_sources"
@@ -1243,10 +1292,88 @@ export function ProfileSettingsView({
                 ? "Search and pick the language lyrics translate into."
                 : openModal === "spotify_canvas"
                   ? "Paste your Spotify sp_dc cookie to enable looping Canvas video artwork. Regular playback does not need this."
-                  : openModal === "update"
-                    ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
-                    : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
+                  : openModal === "monochrome_verify"
+                    ? "Complete the quick check below to activate your Native Lossless session."
+                    : openModal === "update"
+                      ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
+                      : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
           </GlassDialogDescription>
+
+          {openModal === "monochrome_verify" && (
+            <div className="mt-3 flex flex-col gap-3">
+              {monochromeChallengeError && (
+                <p style={{ color: "#ef4444", fontSize: 12, margin: 0 }}>
+                  {monochromeChallengeError}
+                </p>
+              )}
+              <div
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  height: 120,
+                  borderRadius: 12,
+                  overflow: "hidden",
+                  background: "#000000",
+                  border: "1px solid rgba(255, 255, 255, 0.1)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <iframe
+                  key={monochromeRetryKey}
+                  src="https://monochrome.st/challenge"
+                  title="Monochrome Check"
+                  style={{ border: 0, width: "100%", height: 110, background: "transparent" }}
+                />
+                {!monochromeChallengeInteractive && !monochromeChallengeError && authBusy !== "monochrome" && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: "rgba(0, 0, 0, 0.72)",
+                      fontSize: 13,
+                      color: "rgba(255, 255, 255, 0.8)",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    Loading verification check…
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <GlassButton
+                  variant="ghost"
+                  disabled={authBusy === "monochrome"}
+                  onClick={() => setMonochromeRetryKey((k) => k + 1)}
+                >
+                  Retry
+                </GlassButton>
+                <GlassButton
+                  variant="solid"
+                  disabled={authBusy === "monochrome"}
+                  onClick={() => {
+                    if (authBusy !== null) return;
+                    setAuthBusy("monochrome");
+                    setMonochromeChallengeError(null);
+                    void invoke<BridgeStatusLite>("solve_monochrome_turnstile", { interactive: true })
+                      .then((next) => {
+                        setAuthStatus(next);
+                        showToast("Native Lossless session verified");
+                        setOpenModal(null);
+                      })
+                      .catch((err) => setMonochromeChallengeError(String(err)))
+                      .finally(() => setAuthBusy(null));
+                  }}
+                >
+                  {authBusy === "monochrome" ? "Verifying…" : "Open External Window"}
+                </GlassButton>
+              </div>
+            </div>
+          )}
 
           {openModal === "spotify_canvas" && (
             <div className="mt-3 flex flex-col gap-3">
