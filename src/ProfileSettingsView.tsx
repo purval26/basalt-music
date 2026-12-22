@@ -116,23 +116,25 @@ type Props = {
 
 function SectionSurface({
   glassMode,
+  hero = false,
   children,
 }: {
   glassMode: GlassMode;
+  hero?: boolean;
   children: ReactNode;
 }) {
-  if (glassMode === "liquid_glass") {
+  if (glassMode === "liquid_glass" && hero) {
     return (
-      <GlassCard
-        tint={0.48}
-        blur={6}
-        className="ps-real-glass-card w-full rounded-[24px] p-1"
-      >
+      <GlassCard className="ps-real-glass-card w-full rounded-[28px] p-1">
         <div className="ps-real-glass-inner">{children}</div>
       </GlassCard>
     );
   }
-  return <div className={`ps-card ps-card-${glassMode}`}>{children}</div>;
+  return (
+    <div className={`ps-card ps-card-${glassMode === "liquid_glass" ? "frosted" : glassMode}`}>
+      {children}
+    </div>
+  );
 }
 
 function ToggleRow({
@@ -342,7 +344,7 @@ export function ProfileSettingsView({
         {/* APPEARANCE / MATERIAL SELECTOR UP TOP SO USER CAN COMPARE IMMEDIATELY */}
         <section className="ps-section">
           <div className="ps-section-title">SURFACE MATERIAL</div>
-          <SectionSurface glassMode={glassMode}>
+          <SectionSurface glassMode={glassMode} hero>
             <div className="ps-row ps-material-row">
               <div className="ps-row-text">
                 <div className="ps-row-title-line">
