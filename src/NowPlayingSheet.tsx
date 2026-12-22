@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   FLUID_MORPH_CURVE,
   computeCoupledLyricsProgress,
+  computeMorphArtworkOffset,
   computeMorphBackdropDimAlpha,
   computeMorphControlsHandoff,
   computeMorphOpticalGlowAlpha,
@@ -198,6 +199,32 @@ export function NowPlayingSheet({
     return { rect: resolved, mode };
   };
 
+  const heroArtRef = useRef<HTMLDivElement | null>(null);
+  const heroTargetRectRef = useRef<MorphRect>({
+    left: 160,
+    top: 140,
+    right: 560,
+    bottom: 540,
+    width: 400,
+    height: 400,
+  });
+
+  const sampleHeroTargetRect = () => {
+    const el = heroArtRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 80 && r.height > 80) {
+      heroTargetRectRef.current = {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      };
+    }
+  };
+
   useEffect(() => {
     if (expansionRafRef.current) {
       window.cancelAnimationFrame(expansionRafRef.current);
@@ -210,9 +237,12 @@ export function NowPlayingSheet({
       if (expansionRef.current < 0.35) entryModeRef.current = mode;
       setMounted(true);
       setIsCollapsingToDock(false);
+      // Sample final hero artwork slot after the sheet mounts into the DOM
+      window.requestAnimationFrame(() => sampleHeroTargetRect());
     } else if (!mounted) {
       return;
     } else {
+      sampleHeroTargetRect();
       setIsCollapsingToDock(true);
     }
 
@@ -436,13 +466,35 @@ export function NowPlayingSheet({
   );
   const backdropDimAlpha = computeMorphBackdropDimAlpha(expansionProgress);
   const opticalGlowAlpha = computeMorphOpticalGlowAlpha(expansionProgress);
-  const controlsAlpha = Math.max(
-    computeMorphControlsHandoff(expansionProgress),
-    evaluateCubicBezier(FLUID_MORPH_CURVE, phaseProgress(expansionProgress, 0.25, 0.92)),
+  const axisP = evaluateCubicBezier(FLUID_MORPH_CURVE, expansionProgress);
+  const controlsHandoff = computeMorphControlsHandoff(expansionProgress);
+  const backdropAlpha = evaluateCubicBezier(
+    FLUID_MORPH_CURVE,
+    phaseProgress(expansionProgress, 0.0, 0.55),
   );
   const lyricsProgress = computeCoupledLyricsProgress(lyricsProgressRaw, expansionProgress);
   const isLyricsVisible =
     effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
+
+  // Shared-element artwork flight layer (PlayerScreen.kt:11869-11904)
+  const isArtFlying = expansionProgress < 0.995;
+  const isCircleEntry = entryModeRef.current === "CIRCLE";
+  const startMarginX = isCircleEntry ? 7 : 6;
+  const startMarginY = 7;
+  const startArtSize = 44;
+  const targetArt = heroTargetRectRef.current;
+  const curvedArtPos = computeMorphArtworkOffset(
+    startRectRef.current.left + startMarginX,
+    startRectRef.current.top + startMarginY,
+    targetArt.left,
+    targetArt.top,
+    expansionProgress,
+    isCircleEntry,
+    42,
+  );
+  const flyingArtW = lerpFloat(startArtSize, targetArt.width, axisP);
+  const flyingArtH = lerpFloat(startArtSize, targetArt.height, axisP);
+  const flyingArtRadius = lerpFloat(startArtSize * 0.5, 26, axisP);
 
   return (
     <>
@@ -473,8 +525,18 @@ export function NowPlayingSheet({
         aria-modal="true"
         aria-label="Now Playing"
       >
+      {/* Keep full-viewport inner layout stationary inside the clipping container */}
+      <div
+        className="np-sheet-inner"
+        style={{
+          left: `${(-containerGeo.left).toFixed(1)}px`,
+          top: `${(-containerGeo.top).toFixed(1)}px`,
+          width: `${vw}px`,
+          height: `${vh}px`,
+        }}
+      >
       {/* Dynamic colored fluid-warp gradient background (FluidWarpBackground.kt / DynamicBackgroundRenderer.kt) */}
-      <div className="np-sheet-backdrop" aria-hidden="true">
+      <div className="np-sheet-backdrop" aria-hidden="true" style={{ opacity: backdropAlpha }}>
         {canvasEnabled && canvasUrl ? (
           <video className="np-backdrop-media" src={canvasUrl} autoPlay loop muted playsInline />
         ) : (
@@ -495,7 +557,7 @@ export function NowPlayingSheet({
       )}
 
       {/* Top Bar matching PlayerScreen.kt lines 3975-4080 */}
-      <div className="np-sheet-topbar" style={{ opacity: controlsAlpha }}>
+      <div className="np-sheet-topbar" style={{ opacity: controlsHandoff }}>
         <ObsidianGlassButton
           size="md"
           onClick={onClose}
@@ -549,7 +611,6 @@ export function NowPlayingSheet({
       <div
         className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
         style={{
-          opacity: controlsAlpha,
           gridTemplateColumns: isLyricsVisible
             ? `minmax(340px, 460px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
             : "minmax(320px, 500px)",
@@ -558,9 +619,11 @@ export function NowPlayingSheet({
       >
         <div className="np-sheet-left">
           <div
+            ref={heroArtRef}
             className={`np-hero-art-box${state === "playing" ? " playing" : ""}${
               canvasEnabled && canvasUrl ? " is-canvas" : ""
             }`}
+            style={{ opacity: isArtFlying ? 0 : 1 }}
           >
             {canvasEnabled && canvasUrl ? (
               <video className="np-hero-media" src={canvasUrl} autoPlay loop muted playsInline />
@@ -576,7 +639,7 @@ export function NowPlayingSheet({
           </div>
 
           {/* Left-aligned title + artist + real liquid-glass morphing GlassMenu (⋮) */}
-          <div className="np-hero-meta-row">
+          <div className="np-hero-meta-row" style={{ opacity: controlsHandoff }}>
             <div className="np-hero-info">
               <h1 title={track?.title || "Nothing Playing"}>{track?.title || "Nothing Playing"}</h1>
               <p title={track?.artist || "Select a track to begin listening"}>
@@ -724,7 +787,7 @@ export function NowPlayingSheet({
           )}
 
           {/* PlayerProgressRow matching PlayerScreen.kt lines 6509-6760 */}
-          <div className="np-hero-seek">
+          <div className="np-hero-seek" style={{ opacity: controlsHandoff }}>
             <input
               aria-label="Seek position"
               className="np-seek-range"
@@ -749,7 +812,7 @@ export function NowPlayingSheet({
           </div>
 
           {/* Primary 3-button transport row matching PlayerScreen.kt & ic_player_*.xml */}
-          <div className="np-hero-controls">
+          <div className="np-hero-controls" style={{ opacity: controlsHandoff }}>
             <button
               className="np-ctrl-btn"
               onClick={onPrev}
@@ -780,7 +843,7 @@ export function NowPlayingSheet({
           </div>
 
           {/* Bottom 4-icon circular glass action row matching PlayerScreen.kt lines 10870-11260 */}
-          <div className="np-action-row">
+          <div className="np-action-row" style={{ opacity: controlsHandoff }}>
             <ObsidianGlassButton
               size="md"
               variant="clear"
@@ -963,7 +1026,36 @@ export function NowPlayingSheet({
           </ObsidianGlassCard>
         )}
       </div>
+      </div>
     </div>
+
+    {/* Shared-element flying artwork morphing along exact parabolic arc (PlayerScreen.kt:11869-11904) */}
+    {isArtFlying && (
+      <div
+        className="np-flying-art"
+        aria-hidden="true"
+        style={{
+          left: `${curvedArtPos.x.toFixed(1)}px`,
+          top: `${curvedArtPos.y.toFixed(1)}px`,
+          width: `${flyingArtW.toFixed(1)}px`,
+          height: `${flyingArtH.toFixed(1)}px`,
+          borderRadius: `${flyingArtRadius.toFixed(1)}px`,
+          boxShadow: `0 ${Math.round(10 + 18 * axisP)}px ${Math.round(24 + 44 * axisP)}px rgba(0, 0, 0, ${(0.38 + 0.18 * axisP).toFixed(2)})`,
+        }}
+      >
+        {canvasEnabled && canvasUrl ? (
+          <video className="np-hero-media" src={canvasUrl} autoPlay loop muted playsInline />
+        ) : (
+          <TrackArt
+            src={track?.thumbnailUrl}
+            videoId={track?.videoId}
+            title={track?.title || "Obsidian"}
+            className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}
+            placeholderClassName="np-hero-fallback"
+          />
+        )}
+      </div>
+    )}
     </>
   );
 }

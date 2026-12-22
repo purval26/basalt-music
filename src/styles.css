@@ -2223,6 +2223,26 @@ body {
   will-change: left, top, width, height, border-radius, box-shadow;
 }
 
+.np-sheet-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.np-flying-art {
+  position: fixed;
+  z-index: 82;
+  overflow: hidden;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--obs-surface-1);
+  will-change: left, top, width, height, border-radius;
+}
+
 .np-sheet-backdrop {
   position: absolute;
   inset: -80px;
