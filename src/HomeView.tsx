@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
-import { IconPlay, IconSearch } from "./Icons";
+import { IconPlay, IconSearch, IconUser } from "./Icons";
 
 type HistoryTrack = {
   video_id: string;
@@ -20,32 +20,60 @@ type HomeShelf = {
 };
 
 type Props = {
+  currentTrackId?: string | null;
+  isPlaying?: boolean;
   onPlayTrack: (videoId: string, title: string, artist: string, source: string) => void;
   onPlayLocalFile: (filePath: string) => void;
   onGoSearch: (initialQuery?: string) => void;
   onGoLibrary: () => void;
+  onGoProfile: () => void;
 };
 
-const MOOD_CHIPS = [
-  { id: "all", label: "All", query: "" },
-  { id: "relax", label: "Relax", query: "chill lofi relax" },
-  { id: "focus", label: "Focus", query: "focus instrumental study" },
-  { id: "workout", label: "Workout", query: "workout gym energy" },
-  { id: "commute", label: "Commute", query: "drive night vibes" },
-  { id: "party", label: "Party", query: "dance party hits" },
+// Exact 11 default categories from reference-android HomeViewModel.kt:65-77
+const HOME_CATEGORIES = [
+  { name: "All", query: "" },
+  { name: "Energize", query: "energize upbeat hits" },
+  { name: "Workout", query: "workout gym energy" },
+  { name: "Relax", query: "chill relax lofi" },
+  { name: "Focus", query: "focus instrumental study" },
+  { name: "Commute", query: "drive commute vibes" },
+  { name: "Feel good", query: "feel good happy songs" },
+  { name: "Party", query: "party dance hits" },
+  { name: "Romance", query: "romantic love songs" },
+  { name: "Sad", query: "sad emotional songs" },
+  { name: "Sleep", query: "sleep ambient calm" },
 ];
 
-function getGreeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 18) return "Good afternoon";
-  return "Good evening";
+function chunkIntoFours<T>(items: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += 4) {
+    out.push(items.slice(i, i + 4));
+  }
+  return out;
 }
 
-export function HomeView({ onPlayTrack, onPlayLocalFile, onGoSearch, onGoLibrary }: Props) {
+function SearchPlayingBars({ active }: { active: boolean }) {
+  return (
+    <span className={`home-eq-bars${active ? " playing" : ""}`} aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+export function HomeView({
+  currentTrackId,
+  isPlaying = false,
+  onPlayTrack,
+  onPlayLocalFile,
+  onGoSearch,
+  onGoLibrary,
+  onGoProfile,
+}: Props) {
   const [shelves, setShelves] = useState<HomeShelf[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeChip, setActiveChip] = useState("all");
+  const [selectedCategory, setSelectedCategory] = useState("All");
   const [quickQuery, setQuickQuery] = useState("");
 
   useEffect(() => {
@@ -68,72 +96,71 @@ export function HomeView({ onPlayTrack, onPlayLocalFile, onGoSearch, onGoLibrary
     else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source);
   };
 
-  const quickPicks = shelves[0]?.tracks.slice(0, 6) ?? [];
+  const recentTracks = shelves[0]?.tracks ?? [];
+  const heroTracks = recentTracks.slice(0, 8);
+  const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
+  const repeatTracks = shelves[1]?.tracks ?? [];
 
   return (
-    <div className="home-view">
-      <div className="home-top-header">
-        <div className="home-greeting">
-          <h1>{getGreeting()}</h1>
-          <p>Pure OLED playback · Float32 audio engine</p>
+    <div className="home-ref">
+      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + Search + Profile avatar */}
+      <header className="home-ref-topbar">
+        <div className="home-wordmark" aria-label="Obsidian">
+          <span className="home-wordmark-dot" />
+          <span className="home-wordmark-text">OBSIDIAN</span>
         </div>
-        <div className="home-inline-search">
-          <IconSearch size={15} className="home-search-icon" />
-          <input
-            value={quickQuery}
-            onChange={(e) => setQuickQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && quickQuery.trim()) onGoSearch(quickQuery.trim());
-            }}
-            placeholder="Search songs, artists, albums…"
-          />
-        </div>
-      </div>
 
-      <div className="home-chips" role="tablist" aria-label="Discover mood">
-        {MOOD_CHIPS.map((chip) => (
+        <div className="home-ref-actions">
+          <div className="home-inline-search">
+            <IconSearch size={15} className="home-search-icon" />
+            <input
+              value={quickQuery}
+              onChange={(e) => setQuickQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && quickQuery.trim()) onGoSearch(quickQuery.trim());
+              }}
+              placeholder="Search tracks, artists…"
+            />
+          </div>
           <button
-            key={chip.id}
-            className={`home-chip${activeChip === chip.id ? " active" : ""}`}
-            onClick={() => {
-              setActiveChip(chip.id);
-              if (chip.query) onGoSearch(chip.query);
-            }}
+            className="home-avatar-btn"
+            onClick={onGoProfile}
+            title="Profile & Settings"
+            aria-label="Open Profile and Settings"
           >
-            {chip.label}
+            <IconUser size={16} />
           </button>
-        ))}
+        </div>
+      </header>
+
+      {/* HomeCategoryChips with Progressive Horizontal Edge Fog */}
+      <div className="home-chips-fog">
+        <div className="home-ref-chips" role="tablist" aria-label="Home categories">
+          {HOME_CATEGORIES.map((cat) => {
+            const active = selectedCategory === cat.name;
+            return (
+              <button
+                key={cat.name}
+                role="tab"
+                aria-selected={active}
+                className={`home-ref-chip${active ? " active" : ""}`}
+                onClick={() => {
+                  setSelectedCategory(cat.name);
+                  if (cat.query) onGoSearch(cat.query);
+                }}
+              >
+                {cat.name}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {!loading && quickPicks.length > 0 && (
-        <section className="home-quick-grid" aria-label="Quick picks">
-          {quickPicks.map((track) => (
-            <button key={`qp-${track.video_id}`} className="quick-pick-card" onClick={() => handlePlay(track)}>
-              <div className="qp-art-wrap">
-                <TrackArt
-                  videoId={track.video_id}
-                  source={track.last_source}
-                  title={track.title}
-                  className="qp-art-img"
-                  placeholderClassName="qp-art-fallback"
-                />
-              </div>
-              <div className="qp-meta">
-                <strong>{track.title}</strong>
-                <small>{track.uploader}</small>
-              </div>
-              <span className="qp-play-hover" aria-hidden="true">
-                <IconPlay size={14} />
-              </span>
-            </button>
-          ))}
-        </section>
-      )}
-
+      {/* Empty State */}
       {!loading && shelves.length === 0 && (
         <div className="home-empty-state">
           <h2>Start listening</h2>
-          <p>Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to build your shelves.</p>
+          <p>Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to populate your Obsidian Home shelves.</p>
           <div className="home-empty-actions">
             <button className="obsidian-btn-primary" onClick={() => onGoSearch()}>
               Explore Search
@@ -145,40 +172,134 @@ export function HomeView({ onPlayTrack, onPlayLocalFile, onGoSearch, onGoLibrary
         </div>
       )}
 
-      {shelves.map((shelf) => (
-        <section className="home-shelf" key={shelf.id}>
-          <div className="shelf-header">
-            <div>
-              <h2>{shelf.title}</h2>
-              <span>{shelf.subtitle}</span>
-            </div>
+      {/* 1. HeroShelfSection — 0.92 aspect ratio, 18px corners, bottom gradient scrim */}
+      {heroTracks.length > 0 && (
+        <section className="home-ref-section">
+          <div className="home-ref-heading">
+            <h2>Jump back in</h2>
+            <span>Recently played</span>
           </div>
-          <div className="shelf-square-grid">
-            {shelf.tracks.map((track) => (
-              <button
-                key={`${shelf.id}-${track.video_id}`}
-                className="square-card"
-                onClick={() => handlePlay(track)}
-              >
-                <div className="square-card-art">
+          <div className="home-hero-row">
+            {heroTracks.map((track) => {
+              const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
+              return (
+                <button
+                  key={`hero-${track.video_id}`}
+                  className="home-hero-card"
+                  onClick={() => handlePlay(track)}
+                >
                   <TrackArt
                     videoId={track.video_id}
                     source={track.last_source}
                     title={track.title}
-                    className="square-card-img"
-                    placeholderClassName="square-card-fallback"
+                    className="home-hero-img"
+                    placeholderClassName="home-hero-fallback"
                   />
-                  <span className="square-play-fab" aria-hidden="true">
-                    <IconPlay size={16} />
-                  </span>
-                </div>
-                <strong>{track.title}</strong>
-                <small>{track.uploader}</small>
-              </button>
+                  {isCurrent && (
+                    <span className="home-hero-eq">
+                      <SearchPlayingBars active={isPlaying} />
+                    </span>
+                  )}
+                  <div className="home-hero-scrim">
+                    <strong className={isCurrent ? "is-playing" : ""}>{track.title}</strong>
+                    {track.uploader && <small>{track.uploader}</small>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 2. RecentShelfSection — 4-to-a-column horizontal pager of CompactTrackRow */}
+      {quickPickColumns.length > 0 && (
+        <section className="home-ref-section">
+          <div className="home-ref-heading">
+            <h2>Quick picks</h2>
+            <span>Listen now</span>
+          </div>
+          <div className="home-qp-columns">
+            {quickPickColumns.map((col, colIdx) => (
+              <div className="home-qp-col" key={`qp-col-${colIdx}`}>
+                {col.map((track) => {
+                  const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
+                  return (
+                    <button
+                      key={`qp-${track.video_id}`}
+                      className={`home-compact-row${isCurrent ? " current" : ""}`}
+                      onClick={() => handlePlay(track)}
+                    >
+                      <div className="home-compact-art">
+                        <TrackArt
+                          videoId={track.video_id}
+                          source={track.last_source}
+                          title={track.title}
+                          className="home-compact-img"
+                          placeholderClassName="home-compact-fallback"
+                        />
+                        {isCurrent && (
+                          <span className="home-compact-overlay">
+                            <SearchPlayingBars active={isPlaying} />
+                          </span>
+                        )}
+                      </div>
+                      <div className="home-compact-text">
+                        <strong>{track.title}</strong>
+                        <small>{track.uploader}</small>
+                      </div>
+                      <span className="home-compact-play" aria-hidden="true">
+                        <IconPlay size={14} />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             ))}
           </div>
         </section>
-      ))}
+      )}
+
+      {/* 3. StandardShelfSection — 148x148 square artwork horizontal row */}
+      {repeatTracks.length > 0 && (
+        <section className="home-ref-section">
+          <div className="home-ref-heading">
+            <h2>{shelves[1]?.title || "On repeat"}</h2>
+            <span>{shelves[1]?.subtitle || "Most played in your library"}</span>
+          </div>
+          <div className="home-std-row">
+            {repeatTracks.map((track) => {
+              const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
+              return (
+                <button
+                  key={`std-${track.video_id}`}
+                  className="home-std-card"
+                  onClick={() => handlePlay(track)}
+                >
+                  <div className="home-std-art">
+                    <TrackArt
+                      videoId={track.video_id}
+                      source={track.last_source}
+                      title={track.title}
+                      className="home-std-img"
+                      placeholderClassName="home-std-fallback"
+                    />
+                    {isCurrent && (
+                      <span className="home-std-eq">
+                        <SearchPlayingBars active={isPlaying} />
+                      </span>
+                    )}
+                    <span className="square-play-fab" aria-hidden="true">
+                      <IconPlay size={16} />
+                    </span>
+                  </div>
+                  <strong className={isCurrent ? "is-playing" : ""}>{track.title}</strong>
+                  <small>{track.uploader}</small>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

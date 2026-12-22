@@ -1113,6 +1113,9 @@ export default function App() {
 
           {activeNav === "home" && (
             <HomeView
+              currentTrackId={currentTrack?.videoId ?? null}
+              isPlaying={snapshot.state === "playing"}
+              onGoProfile={() => setActiveNav("profile")}
               onPlayTrack={(videoId, title, artist, source) => void playStoredTrack(videoId, title, artist, source)}
               onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })}
               onGoSearch={(initial) => {
