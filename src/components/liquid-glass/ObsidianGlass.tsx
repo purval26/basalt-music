@@ -1,13 +1,17 @@
 import {
   createContext,
+  useCallback,
   useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { GlassBadge } from "./glass-badge";
 import { GlassButton, type GlassButtonSize } from "./glass-button";
 import { GlassCard } from "./glass-card";
-import { GlassTabs, type GlassTabOption } from "./glass-tabs";
+import type { GlassTabOption } from "./glass-tabs";
 import { RangeSlider } from "./controls/RangeSlider";
 import { Switch } from "./controls/Switch";
 import type { GlassMode } from "./LiquidGlassSurface";
@@ -117,7 +121,6 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange,
   "aria-label": ariaLabel,
   size = "sm",
-  highlightClassName = "bg-black/35 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]",
   className = "",
 }: {
   value: T;
@@ -125,35 +128,89 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange: (value: T) => void;
   "aria-label": string;
   size?: "sm" | "md" | "lg";
-  highlightClassName?: string;
   className?: string;
 }) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") {
-    return (
-      <GlassTabs<T>
-        aria-label={ariaLabel}
-        size={size}
-        value={value}
-        options={options}
-        onValueChange={onValueChange}
-        highlightClassName={highlightClassName}
-        className={className}
-      />
-    );
-  }
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
+  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean; animate: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+    animate: false,
+  });
+
+  const measure = useCallback(
+    (animate: boolean) => {
+      const btn = btnRefs.current.get(value);
+      if (!btn) return;
+      setPill((prev) => {
+        const nextLeft = btn.offsetLeft;
+        const nextWidth = btn.offsetWidth;
+        if (prev.ready && prev.left === nextLeft && prev.width === nextWidth) {
+          return prev;
+        }
+        return {
+          left: nextLeft,
+          width: nextWidth,
+          ready: nextWidth > 0,
+          animate: prev.ready && animate,
+        };
+      });
+    },
+    [value]
+  );
+
+  useLayoutEffect(() => {
+    measure(true);
+  }, [measure, options]);
+
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure(false));
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [measure]);
+
   return (
-    <div className={`ps-fallback-tabs ${className}`} role="radiogroup" aria-label={ariaLabel}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          className={value === o.value ? "active" : ""}
-          onClick={() => onValueChange(o.value)}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div
+      ref={trackRef}
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`obs-tabs obs-tabs--${size} ${className}`}
+    >
+      <span
+        aria-hidden="true"
+        className={`obs-tabs-pill${pill.animate ? " is-animated" : ""}`}
+        style={{
+          width: pill.width,
+          transform: `translate3d(${pill.left}px, 0, 0)`,
+          opacity: pill.ready ? 1 : 0,
+        }}
+      />
+      {options.map((o) => {
+        const selected = o.value === value;
+        return (
+          <button
+            key={o.value}
+            ref={(el) => {
+              if (el) btnRefs.current.set(o.value, el);
+              else btnRefs.current.delete(o.value);
+            }}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-label={o["aria-label"]}
+            className={`obs-tabs-btn${selected ? " is-active" : ""}`}
+            onClick={() => onValueChange(o.value)}
+          >
+            {o.icon && <span className="obs-tabs-icon">{o.icon}</span>}
+            {o.label !== undefined && o.label !== null && o.label !== "" && (
+              <span className="obs-tabs-label">{o.label}</span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

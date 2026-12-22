@@ -200,7 +200,6 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     let selectedColor = 'white'
     /** The track the options sit on, as the clear lens shows it. */
     let track: Rgb = [1, 1, 1]
-    let colorAlpha = 1
     const luminance = (c: readonly number[]) => {
       const [r, g, b] = c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
       return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -339,13 +338,9 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           return false
         }
         const moving = a || b || c || d || e || f || g
-        const posSettled = !a && !b && !c && !d && !f
-        // Hand back to the flat highlight as soon as position settles and press swell has returned,
-        // rather than waiting ~1s for press velocity/pointer light to decay to zero.
-        if (posSettled && !pressed && !apart && press.x <= 0.02) {
-          stop()
-          return false
-        }
+        // The lens has landed, and stays for as long as its light does: handed back to the flat
+        // highlight sooner, the rest of the light would go out in one frame.
+        if (!moving && !pressed && !apart && !engine.lit(view)) stop()
         return moving
       },
       lens: () => {
@@ -356,7 +351,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         if (s < 0.02) return null
         const p = clamp(press.x, -0.12, 1.15)
         const pc = clamp(press.x)
-        const frost = (1 - pc) * (colorAlpha < 0.9 ? Math.max(0.25, colorAlpha) : 1)
+        const frost = 1 - pc
         const padX = 16
         // Room for the larger of the lens and its target: it may travel between sizes.
         const tall = Math.max(target.h, mh.x)
@@ -454,12 +449,11 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       const b = el.getBoundingClientRect()
       if (b.width < 2 || b.height < 2) return null
       const c = engine.resolveColor(getComputedStyle(hl).backgroundColor)
-      colorAlpha = c[3]
+      color = [c[0], c[1], c[2]]
       const s = engine.resolveColor(surfaceColorOf(root.parentElement))
       surface = [s[0], s[1], s[2]]
       const t = engine.resolveColor(getComputedStyle(root).backgroundColor)
       track = [lerp(s[0], t[0], t[3]), lerp(s[1], t[1], t[3]), lerp(s[2], t[2], t[3])]
-      color = [lerp(track[0], c[0], c[3]), lerp(track[1], c[1], c[3]), lerp(track[2], c[2], c[3])]
       const st = getComputedStyle(el)
       if (!active) selectedColor = st.color
       // The corners the highlight shows: its own, or its option's when the option clips it.
