@@ -3,20 +3,26 @@ import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import {
   IconChevronDown,
-  IconLyrics,
-  IconNext,
-  IconPause,
-  IconPlay,
-  IconPrev,
-  IconQueue,
-  IconRepeat,
-  IconShuffle,
+  IconClose,
+  IconHeart,
+  IconMoreVertical,
+  IconPlayerLyrics,
+  IconPlayerNext,
+  IconPlayerPause,
+  IconPlayerPlay,
+  IconPlayerPrev,
+  IconPlayerQueue,
+  IconPlayerRepeat,
+  IconPlayerShuffle,
+  IconPlus,
+  IconSliders,
   IconSparkle,
   IconVolume,
 } from "./Icons";
 import {
   ObsidianGlassBadge,
   ObsidianGlassButton,
+  ObsidianGlassCard,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 
@@ -63,6 +69,8 @@ type Props = {
   onJumpQueue: (index: number) => void;
   formatTime: (ms: number) => string;
   onDirectSeek: (ms: number) => void;
+  isLiked?: boolean;
+  onToggleLike?: () => void;
 };
 
 export function NowPlayingSheet({
@@ -95,45 +103,100 @@ export function NowPlayingSheet({
   onJumpQueue,
   formatTime,
   onDirectSeek,
+  isLiked = false,
+  onToggleLike,
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
+  const [sideOpen, setSideOpen] = useState(true);
+  const [showExtraControls, setShowExtraControls] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+
   if (!open) return null;
 
   const backdropUrl = resolveArtworkUrl(track?.thumbnailUrl, track?.videoId);
+  const safeDuration = Math.max(1, durationMs || 0);
+  const progressPct = durationMs > 0 ? Math.min(100, Math.max(0, (seekValue / safeDuration) * 100)) : 0;
+  const remainingMs = durationMs > 0 ? Math.max(0, durationMs - seekValue) : 0;
+  const qualityLabel = providerBadge || "Standard";
+
+  const handleToggleSide = (target: "lyrics" | "queue") => {
+    if (sideOpen && sideTab === target) {
+      setSideOpen(false);
+    } else {
+      setSideTab(target);
+      setSideOpen(true);
+    }
+  };
 
   return (
     <div className="np-sheet" role="dialog" aria-modal="true" aria-label="Now Playing">
+      {/* Dynamic blurred artwork / Canvas backdrop + FrozenPlayerGlass fallback gradient */}
       <div className="np-sheet-backdrop" aria-hidden="true">
         {canvasEnabled && canvasUrl ? (
           <video className="np-backdrop-media" src={canvasUrl} autoPlay loop muted playsInline />
         ) : backdropUrl ? (
           <img className="np-backdrop-media" src={backdropUrl} alt="" referrerPolicy="no-referrer" />
-        ) : null}
+        ) : (
+          <div className="np-backdrop-fallback" />
+        )}
         <div className="np-backdrop-scrim" />
       </div>
 
+      {/* Top Bar matching PlayerScreen.kt lines 3975-4080 */}
       <div className="np-sheet-topbar">
-        <ObsidianGlassButton onClick={onClose} title="Close Now Playing (Esc)">
-          <IconChevronDown size={18} />
-          <span>Now Playing</span>
+        <ObsidianGlassButton
+          onClick={onClose}
+          title="Close Now Playing (Esc)"
+          aria-label="Close Now Playing"
+          className="np-circle-glass-btn"
+        >
+          <IconChevronDown size={20} />
         </ObsidianGlassButton>
 
+        <span className="np-topbar-center-title">Now Playing</span>
+
         <div className="np-sheet-top-right">
-          {providerBadge && <ObsidianGlassBadge>{providerBadge}</ObsidianGlassBadge>}
           <ObsidianGlassButton
             variant={canvasEnabled && canvasUrl ? "tinted" : "clear"}
             onClick={onToggleCanvas}
             title={canvasStatus.reason || "Toggle Spotify Canvas"}
+            className="np-canvas-pill-btn"
           >
             <IconSparkle size={14} />
             <span>{canvasEnabled && canvasUrl ? "Canvas On" : "Canvas"}</span>
           </ObsidianGlassButton>
+          {onToggleLike ? (
+            <ObsidianGlassButton
+              variant={isLiked ? "tinted" : "clear"}
+              onClick={onToggleLike}
+              title={isLiked ? "Remove from Liked Songs" : "Add to Liked Songs"}
+              aria-label={isLiked ? "Unlike" : "Like"}
+              className="np-circle-glass-btn"
+            >
+              <IconHeart size={18} filled={isLiked} />
+            </ObsidianGlassButton>
+          ) : (
+            <ObsidianGlassButton
+              variant="clear"
+              onClick={() => setShowMenu((v) => !v)}
+              title="More options"
+              aria-label="More options"
+              className="np-circle-glass-btn"
+            >
+              <IconHeart size={18} />
+            </ObsidianGlassButton>
+          )}
         </div>
       </div>
 
-      <div className="np-sheet-grid">
+      {/* Main Desktop Stage: centered hero when sideOpen=false, 2-column when open */}
+      <div className={`np-sheet-grid${sideOpen ? " with-side" : " hero-only"}`}>
         <div className="np-sheet-left">
-          <div className={`np-hero-art-box${state === "playing" ? " playing" : ""}${canvasEnabled && canvasUrl ? " is-canvas" : ""}`}>
+          <div
+            className={`np-hero-art-box${state === "playing" ? " playing" : ""}${
+              canvasEnabled && canvasUrl ? " is-canvas" : ""
+            }`}
+          >
             {canvasEnabled && canvasUrl ? (
               <video className="np-hero-media" src={canvasUrl} autoPlay loop muted playsInline />
             ) : (
@@ -147,135 +210,285 @@ export function NowPlayingSheet({
             )}
           </div>
 
-          <div className="np-hero-info">
-            <h1 title={track?.title || "Nothing Playing"}>{track?.title || "Nothing Playing"}</h1>
-            <p>{track?.artist || "Select a track to begin listening"}</p>
-            {canvasStatus.needsAuth && !canvasUrl && (
-              <button className="np-link-hint" onClick={() => { onClose(); onOpenSources(); }}>
-                Link Spotify sp_dc in Sources & Sync to enable looping Canvas
-              </button>
-            )}
+          {/* Left-aligned title + artist + circular glass More (⋮) button */}
+          <div className="np-hero-meta-row">
+            <div className="np-hero-info">
+              <h1 title={track?.title || "Nothing Playing"}>{track?.title || "Nothing Playing"}</h1>
+              <p title={track?.artist || "Select a track to begin listening"}>
+                {track?.artist || "Select a track to begin listening"}
+              </p>
+            </div>
+            <div className="np-more-anchor">
+              <ObsidianGlassButton
+                onClick={() => setShowMenu((v) => !v)}
+                title="Track options"
+                aria-label="Track options"
+                className="np-circle-glass-btn np-more-btn"
+              >
+                <IconMoreVertical size={18} />
+              </ObsidianGlassButton>
+              {showMenu && (
+                <div className="np-more-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onToggleCanvas();
+                      setShowMenu(false);
+                    }}
+                  >
+                    <IconSparkle size={15} />
+                    <span>{canvasEnabled && canvasUrl ? "Disable Canvas" : "Enable Canvas"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMenu(false);
+                      onClose();
+                      onOpenSources();
+                    }}
+                  >
+                    <IconSliders size={15} />
+                    <span>Sources &amp; Sync</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
+          {canvasStatus.needsAuth && !canvasUrl && (
+            <button
+              className="np-link-hint"
+              onClick={() => {
+                onClose();
+                onOpenSources();
+              }}
+            >
+              Link Spotify sp_dc in Sources &amp; Sync to enable looping Canvas
+            </button>
+          )}
+
+          {/* PlayerProgressRow matching PlayerScreen.kt lines 6509-6760 */}
           <div className="np-hero-seek">
             <input
               aria-label="Seek position"
-              className="obsidian-range"
+              className="np-seek-range"
               type="range"
               min={0}
-              max={durationMs || 1}
+              max={safeDuration}
               step={100}
-              value={Math.min(seekValue, durationMs || 1)}
+              value={Math.min(seekValue, safeDuration)}
               disabled={!track}
+              style={{
+                background: `linear-gradient(to right, rgba(255,255,255,0.96) ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%)`,
+              }}
               onChange={(e) => onSeekChange(Number(e.currentTarget.value))}
               onPointerUp={(e) => onSeekCommit(Number(e.currentTarget.value))}
               onKeyUp={(e) => onSeekCommit(Number(e.currentTarget.value))}
             />
             <div className="np-hero-times">
               <span>{formatTime(seekValue)}</span>
-              <span>{formatTime(durationMs)}</span>
+              <span className="np-quality-center">
+                <ObsidianGlassBadge>{qualityLabel}</ObsidianGlassBadge>
+              </span>
+              <span>{durationMs <= 0 ? "--:--" : `-${formatTime(remainingMs)}`}</span>
             </div>
           </div>
 
+          {/* Primary 3-button transport row matching PlayerScreen.kt & ic_player_*.xml */}
           <div className="np-hero-controls">
             <button
-              className={`np-ctrl-btn${shuffled ? " active" : ""}`}
-              onClick={onToggleShuffle}
+              className="np-ctrl-btn"
+              onClick={onPrev}
               disabled={!queueEntries.length}
-              title="Shuffle"
+              title="Previous"
+              aria-label="Previous"
             >
-              <IconShuffle size={19} />
-            </button>
-            <button className="np-ctrl-btn" onClick={onPrev} disabled={!queueEntries.length} title="Previous">
-              <IconPrev size={24} />
-            </button>
-            <button className="np-ctrl-play" onClick={onPlayPause} disabled={!track} title={state === "playing" ? "Pause" : "Play"}>
-              {state === "playing" ? <IconPause size={26} /> : <IconPlay size={26} />}
-            </button>
-            <button className="np-ctrl-btn" onClick={onNext} disabled={!queueEntries.length} title="Next">
-              <IconNext size={24} />
+              <IconPlayerPrev size={36} />
             </button>
             <button
-              className={`np-ctrl-btn${repeatMode > 0 ? " active" : ""}`}
-              onClick={onToggleRepeat}
-              disabled={!queueEntries.length}
-              title="Repeat"
+              className="np-ctrl-play"
+              onClick={onPlayPause}
+              disabled={!track}
+              title={state === "playing" ? "Pause" : "Play"}
+              aria-label={state === "playing" ? "Pause" : "Play"}
             >
-              <IconRepeat size={19} one={repeatMode === 1} />
+              {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+            </button>
+            <button
+              className="np-ctrl-btn"
+              onClick={onNext}
+              disabled={!queueEntries.length}
+              title="Next"
+              aria-label="Next"
+            >
+              <IconPlayerNext size={36} />
             </button>
           </div>
 
-          <div className="np-hero-volume">
-            <IconVolume size={16} muted={volume <= 0.001} />
-            <input
-              aria-label="Volume"
-              className="obsidian-range"
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={volume}
-              onChange={(e) => onVolumeChange(Number(e.target.value))}
-            />
-            <span>{Math.round(volume * 100)}%</span>
+          {/* Bottom 4-icon circular glass action row matching PlayerScreen.kt lines 10870-11260 */}
+          <div className="np-action-row">
+            <ObsidianGlassButton
+              variant={sideOpen && sideTab === "lyrics" ? "tinted" : "clear"}
+              onClick={() => handleToggleSide("lyrics")}
+              title="Lyrics"
+              aria-label="Lyrics"
+              className="np-action-glass-btn"
+            >
+              <IconPlayerLyrics size={20} />
+            </ObsidianGlassButton>
+
+            <ObsidianGlassButton
+              variant={canvasEnabled && canvasUrl ? "tinted" : "clear"}
+              onClick={onToggleCanvas}
+              title={canvasStatus.reason || "Toggle Canvas"}
+              aria-label="Toggle Canvas"
+              className="np-action-glass-btn"
+            >
+              <IconPlus size={20} />
+            </ObsidianGlassButton>
+
+            <ObsidianGlassButton
+              variant={sideOpen && sideTab === "queue" ? "tinted" : "clear"}
+              onClick={() => handleToggleSide("queue")}
+              title="Up Next Queue"
+              aria-label="Up Next Queue"
+              className="np-action-glass-btn"
+            >
+              <IconPlayerQueue size={20} />
+            </ObsidianGlassButton>
+
+            <ObsidianGlassButton
+              variant={showExtraControls || shuffled || repeatMode > 0 ? "tinted" : "clear"}
+              onClick={() => setShowExtraControls((v) => !v)}
+              title="Shuffle, Repeat & Volume"
+              aria-label="Extra controls"
+              className="np-action-glass-btn"
+            >
+              <IconSliders size={18} />
+            </ObsidianGlassButton>
           </div>
+
+          {/* Expandable Extra Controls: Shuffle, Repeat, Volume */}
+          {showExtraControls && (
+            <div className="np-extra-controls-bar">
+              <ObsidianGlassButton
+                variant={shuffled ? "tinted" : "clear"}
+                onClick={onToggleShuffle}
+                disabled={!queueEntries.length}
+                title={shuffled ? "Shuffle On" : "Shuffle Off"}
+                aria-label="Shuffle"
+                className="np-extra-pill-btn"
+              >
+                <IconPlayerShuffle size={18} />
+              </ObsidianGlassButton>
+
+              <ObsidianGlassButton
+                variant={repeatMode > 0 ? "tinted" : "clear"}
+                onClick={onToggleRepeat}
+                disabled={!queueEntries.length}
+                title={repeatMode === 1 ? "Repeat One" : repeatMode === 2 ? "Repeat All" : "Repeat Off"}
+                aria-label="Repeat"
+                className="np-extra-pill-btn"
+              >
+                <IconPlayerRepeat size={18} one={repeatMode === 1} />
+              </ObsidianGlassButton>
+
+              <div className="np-hero-volume">
+                <IconVolume size={15} muted={volume <= 0.001} />
+                <input
+                  aria-label="Volume"
+                  className="np-seek-range np-vol-range"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={volume}
+                  style={{
+                    background: `linear-gradient(to right, rgba(255,255,255,0.92) ${Math.round(
+                      volume * 100
+                    )}%, rgba(255,255,255,0.2) ${Math.round(volume * 100)}%)`,
+                  }}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                />
+                <span>{Math.round(volume * 100)}%</span>
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="np-sheet-right">
-          <div className="np-side-tabs" style={{ borderBottom: "none", padding: "12px 14px 4px" }}>
-            <ObsidianGlassTabs<"lyrics" | "queue">
-              aria-label="Now Playing side panel"
-              value={sideTab}
-              size="sm"
-              options={[
-                { value: "lyrics", label: "Lyrics", icon: <IconLyrics size={14} /> },
-                { value: "queue", label: `Up Next (${queueEntries.length})`, icon: <IconQueue size={14} /> },
-              ]}
-              onValueChange={setSideTab}
-            />
-          </div>
-
-          <div className="np-side-content">
-            {sideTab === "lyrics" ? (
-              <LyricsPanel
-                track={track}
-                positionMs={positionMs}
-                durationMs={durationMs}
-                isPlaying={state === "playing"}
-                onSeek={onDirectSeek}
+        {sideOpen && (
+          <ObsidianGlassCard className="np-sheet-right" tint={0.14} blur={22}>
+            <div className="np-side-header">
+              <ObsidianGlassTabs<"lyrics" | "queue">
+                aria-label="Now Playing side panel"
+                value={sideTab}
+                size="sm"
+                options={[
+                  { value: "lyrics", label: "Lyrics", icon: <IconPlayerLyrics size={14} /> },
+                  {
+                    value: "queue",
+                    label: `Up Next (${queueEntries.length})`,
+                    icon: <IconPlayerQueue size={14} />,
+                  },
+                ]}
+                onValueChange={setSideTab}
               />
-            ) : queueEntries.length === 0 ? (
-              <div className="inspector-empty">
-                <strong>Queue is empty</strong>
-                <p>Tracks added to your queue will appear here.</p>
-              </div>
-            ) : (
-              <div className="np-queue-list">
-                {queueEntries.map((entry, idx) => (
-                  <button
-                    key={entry.entry}
-                    className={`np-queue-row${idx === activeQueueIndex ? " active" : ""}`}
-                    onClick={() => onJumpQueue(idx)}
-                  >
-                    <TrackArt
-                      src={entry.art}
-                      videoId={entry.videoId || entry.providerId || entry.id}
-                      source={entry.sourceKind}
-                      title={entry.title}
-                    />
-                    <span className="row-text">
-                      <strong>{entry.title}</strong>
-                      <small>{entry.artist}</small>
-                    </span>
-                    <span className="np-queue-dur">
-                      {idx === activeQueueIndex ? "PLAYING" : formatTime((entry.durationSeconds ?? 0) * 1000)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+              <ObsidianGlassButton
+                onClick={() => setSideOpen(false)}
+                title="Collapse panel"
+                aria-label="Collapse panel"
+                className="np-side-close-btn"
+              >
+                <IconClose size={15} />
+              </ObsidianGlassButton>
+            </div>
+
+            <div className="np-side-content">
+              {sideTab === "lyrics" ? (
+                <LyricsPanel
+                  track={track}
+                  positionMs={positionMs}
+                  durationMs={durationMs}
+                  isPlaying={state === "playing"}
+                  onSeek={onDirectSeek}
+                />
+              ) : queueEntries.length === 0 ? (
+                <div className="inspector-empty">
+                  <strong>Queue is empty</strong>
+                  <p>Tracks added to your queue will appear here.</p>
+                </div>
+              ) : (
+                <div className="np-queue-list">
+                  {queueEntries.map((entry, idx) => (
+                    <button
+                      key={entry.entry}
+                      className={`np-queue-row${idx === activeQueueIndex ? " active" : ""}`}
+                      onClick={() => onJumpQueue(idx)}
+                    >
+                      <TrackArt
+                        src={entry.art}
+                        videoId={entry.videoId || entry.providerId || entry.id}
+                        source={entry.sourceKind}
+                        title={entry.title}
+                      />
+                      <span className="row-text">
+                        <strong title={entry.title}>{entry.title}</strong>
+                        <small title={entry.artist}>{entry.artist}</small>
+                      </span>
+                      <span className="np-queue-dur">
+                        {idx === activeQueueIndex
+                          ? "PLAYING"
+                          : formatTime((entry.durationSeconds ?? 0) * 1000)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </ObsidianGlassCard>
+        )}
       </div>
     </div>
   );
