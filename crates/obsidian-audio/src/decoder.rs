@@ -98,6 +98,7 @@ enum DecoderBackend {
         child: Option<Child>,
         stdout: Option<ChildStdout>,
         read_buf: Vec<u8>,
+        remainder: Vec<u8>,
     },
 }
 
@@ -429,6 +430,7 @@ impl AudioDecoder {
                                 child: Some(child),
                                 stdout: Some(stdout),
                                 read_buf: vec![0u8; 16_384],
+                                remainder: Vec::with_capacity(4),
                             },
                             info,
                             pending: VecDeque::new(),
@@ -510,6 +512,7 @@ impl AudioDecoder {
                 progressive,
                 child,
                 stdout,
+                remainder,
                 ..
             } => {
                 *stdout = None;
@@ -539,6 +542,7 @@ impl AudioDecoder {
                 };
                 *child = Some(new_child);
                 *stdout = Some(new_stdout);
+                remainder.clear();
                 self.pending.clear();
                 self.skip_frames = 0;
                 self.eof = false;
@@ -596,7 +600,10 @@ impl AudioDecoder {
                 }
             },
             DecoderBackend::FfmpegPipe {
-                stdout, read_buf, ..
+                stdout,
+                read_buf,
+                remainder,
+                ..
             } => {
                 let Some(pipe) = stdout.as_mut() else {
                     self.eof = true;
@@ -606,14 +613,11 @@ impl AudioDecoder {
                     .read(read_buf)
                     .map_err(|e| format!("Error reading Opus PCM stream: {e}"))?;
                 if n == 0 {
+                    remainder.clear();
                     self.eof = true;
                     return Ok(());
                 }
-                let full_bytes = n - (n % 4);
-                for chunk in read_buf[..full_bytes].chunks_exact(4) {
-                    let sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    self.pending.push_back(sample);
-                }
+                decode_f32_le_aligned(remainder, &read_buf[..n], &mut self.pending);
                 Ok(())
             }
         }
@@ -864,9 +868,55 @@ fn compute_duration_ms(n_frames: Option<u64>, time_base: Option<TimeBase>, sampl
     frames.saturating_mul(1_000) / u64::from(sample_rate)
 }
 
+fn decode_f32_le_aligned(remainder: &mut Vec<u8>, bytes: &[u8], out: &mut VecDeque<f32>) {
+    let mut offset = 0usize;
+    if !remainder.is_empty() {
+        let needed = 4 - remainder.len();
+        if bytes.len() < needed {
+            remainder.extend_from_slice(bytes);
+            return;
+        }
+        remainder.extend_from_slice(&bytes[..needed]);
+        out.push_back(f32::from_le_bytes([
+            remainder[0],
+            remainder[1],
+            remainder[2],
+            remainder[3],
+        ]));
+        remainder.clear();
+        offset = needed;
+    }
+    let slice = &bytes[offset..];
+    let full_bytes = slice.len() - (slice.len() % 4);
+    for chunk in slice[..full_bytes].chunks_exact(4) {
+        out.push_back(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    if full_bytes < slice.len() {
+        remainder.extend_from_slice(&slice[full_bytes..]);
+    }
+}
+
 #[cfg(test)]
 mod remote_source_tests {
     use super::*;
+
+    #[test]
+    fn decode_f32_le_aligned_preserves_partial_samples_across_reads() {
+        let expected = [0.25f32, -0.5f32, 0.75f32, -1.0f32];
+        let mut raw = Vec::with_capacity(expected.len() * 4);
+        for s in expected {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut remainder = Vec::new();
+        let mut out = VecDeque::new();
+        // Split across 1, 2, 3, and 10 byte boundaries.
+        decode_f32_le_aligned(&mut remainder, &raw[..1], &mut out);
+        decode_f32_le_aligned(&mut remainder, &raw[1..3], &mut out);
+        decode_f32_le_aligned(&mut remainder, &raw[3..6], &mut out);
+        decode_f32_le_aligned(&mut remainder, &raw[6..], &mut out);
+        assert!(remainder.is_empty());
+        assert_eq!(out.into_iter().collect::<Vec<_>>(), expected);
+    }
 
     #[test]
     fn compute_duration_ms_respects_mkv_millisecond_time_base() {

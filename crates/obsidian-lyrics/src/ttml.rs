@@ -139,6 +139,19 @@ fn parse_dom(xml: &str) -> Option<Node> {
                     }
                 }
             }
+            Ok(Event::GeneralRef(e)) => {
+                let raw = format!("&{};", String::from_utf8_lossy(e.as_ref()));
+                let decoded = decode_entities(&raw);
+                if !decoded.is_empty() {
+                    if let Some(parent) = stack.last_mut() {
+                        if let Some(Child::Text(prev)) = parent.children.last_mut() {
+                            prev.push_str(&decoded);
+                        } else {
+                            parent.children.push(Child::Text(decoded));
+                        }
+                    }
+                }
+            }
             Ok(Event::Eof) => break,
             Err(_) => return None,
             _ => {}

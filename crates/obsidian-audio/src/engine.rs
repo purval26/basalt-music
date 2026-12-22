@@ -275,11 +275,18 @@ struct SharedState {
 #[derive(Debug)]
 enum Command {
     Play(MediaInput),
-    PlayReady(Result<MediaInput, String>),
+    PlayReady {
+        input: Result<MediaInput, String>,
+        start_position_ms: Option<u64>,
+    },
     QueueNext(MediaInput),
     QueueNextReady {
         generation: u32,
         result: Result<StandbyDeck, String>,
+    },
+    ReconfigureOutput {
+        sample_rate: u32,
+        channels: usize,
     },
     Pause,
     Resume,
@@ -297,6 +304,7 @@ enum MediaInput {
     Remote {
         url: String,
         headers: std::collections::HashMap<String, String>,
+        start_position_ms: Option<u64>,
     },
 }
 impl std::fmt::Debug for MediaInput {
@@ -308,12 +316,17 @@ impl std::fmt::Debug for MediaInput {
                 .field("path", path)
                 .field("ext_hint", ext_hint)
                 .finish(),
-            Self::Remote { url, headers } => {
+            Self::Remote {
+                url,
+                headers,
+                start_position_ms,
+            } => {
                 let safe_url = url.split('?').next().unwrap_or("remote stream");
                 formatter
                     .debug_struct("Remote")
                     .field("endpoint", &safe_url)
                     .field("header_names", &headers.keys().collect::<Vec<_>>())
+                    .field("start_position_ms", start_position_ms)
                     .finish()
             }
         }
@@ -641,7 +654,20 @@ impl AudioEngine {
         url: String,
         headers: std::collections::HashMap<String, String>,
     ) -> Result<(), String> {
-        self.send(Command::Play(MediaInput::Remote { url, headers }))
+        self.play_url_at(url, headers, 0)
+    }
+
+    pub fn play_url_at(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+        start_position_ms: u64,
+    ) -> Result<(), String> {
+        self.send(Command::Play(MediaInput::Remote {
+            url,
+            headers,
+            start_position_ms: (start_position_ms > 0).then_some(start_position_ms),
+        }))
     }
 
     pub fn queue_next_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
@@ -652,7 +678,11 @@ impl AudioEngine {
         url: String,
         headers: std::collections::HashMap<String, String>,
     ) -> Result<(), String> {
-        self.send(Command::QueueNext(MediaInput::Remote { url, headers }))
+        self.send(Command::QueueNext(MediaInput::Remote {
+            url,
+            headers,
+            start_position_ms: None,
+        }))
     }
     pub fn trigger_crossfade(
         &self,
@@ -746,8 +776,16 @@ impl AudioEngine {
         self.output_control
             .send(OutputControl::SwitchMode(mode, tx))
             .map_err(|_| "Audio output thread is unavailable".to_owned())?;
-        rx.recv()
-            .map_err(|_| "Audio output thread dropped mode switch reply".to_owned())?
+        let switch_res = rx
+            .recv()
+            .map_err(|_| "Audio output thread dropped mode switch reply".to_owned())?;
+        let sample_rate = self.shared.output_sample_rate.load(Ordering::Acquire);
+        let channels = self.shared.output_channels.load(Ordering::Acquire);
+        let _ = self.send(Command::ReconfigureOutput {
+            sample_rate,
+            channels,
+        });
+        switch_res
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
@@ -880,8 +918,8 @@ fn run_decode_worker(
     dsp_parameters: Arc<DspParameters>,
     mut processors: Vec<Box<dyn FloatAudioProcessor>>,
 ) {
-    let output_sample_rate = shared.output_sample_rate.load(Ordering::Acquire);
-    let output_channels = shared.output_channels.load(Ordering::Acquire);
+    let mut output_sample_rate = shared.output_sample_rate.load(Ordering::Acquire);
+    let mut output_channels = shared.output_channels.load(Ordering::Acquire);
     let mut decoder: Option<AudioDecoder> = None;
     let mut resampler: Option<SincFixedIn<f32>> = None;
     let mut pending = Vec::<f32>::new();
@@ -897,7 +935,7 @@ fn run_decode_worker(
     let mut standby: Option<StandbyDeck> = None;
     let mut standby_dsp: Option<DspChain> = None;
     let mut fade: Option<FadeState> = None;
-    let channels = output_channels.max(1);
+    let mut channels = output_channels.max(1);
     let mut frame_buf = vec![0.0f32; channels];
     let mut queued_buf = vec![
         QueuedSample {
@@ -938,8 +976,12 @@ fn run_decode_worker(
                     command,
                     &shared,
                     &worker_commands,
-                    output_sample_rate,
-                    output_channels,
+                    &mut output_sample_rate,
+                    &mut output_channels,
+                    &mut channels,
+                    &mut frame_buf,
+                    &mut queued_buf,
+                    &mut mix_loudness,
                     &mut dsp,
                     &mut standby,
                     &mut standby_dsp,
@@ -973,8 +1015,12 @@ fn run_decode_worker(
                         command,
                         &shared,
                         &worker_commands,
-                        output_sample_rate,
-                        output_channels,
+                        &mut output_sample_rate,
+                        &mut output_channels,
+                        &mut channels,
+                        &mut frame_buf,
+                        &mut queued_buf,
+                        &mut mix_loudness,
                         &mut dsp,
                         &mut standby,
                         &mut standby_dsp,
@@ -1267,12 +1313,96 @@ fn run_decode_worker(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn open_active_deck(
+    input: MediaInput,
+    start_position_ms: Option<u64>,
+    shared: &SharedState,
+    output_sample_rate: u32,
+    output_channels: usize,
+    dsp: &mut DspChain,
+    standby: &mut Option<StandbyDeck>,
+    standby_dsp: &mut Option<DspChain>,
+    fade: &mut Option<FadeState>,
+    decoder: &mut Option<AudioDecoder>,
+    resampler: &mut Option<SincFixedIn<f32>>,
+    processors: &mut [Box<dyn FloatAudioProcessor>],
+    pending: &mut Vec<f32>,
+    pending_cursor: &mut usize,
+    eof: &mut bool,
+    input_frames_total: &mut u64,
+    output_frames_total: &mut u64,
+    generation: &mut u32,
+) -> Result<(), String> {
+    dev_log!("opening active deck");
+    shared.fade_requested.store(false, Ordering::Release);
+    shared.standby_ready.store(false, Ordering::Release);
+    *standby = None;
+    *standby_dsp = None;
+    *fade = None;
+    *generation = shared
+        .generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    pending.clear();
+    *pending_cursor = 0;
+    *decoder = None;
+    *resampler = None;
+    *eof = false;
+    *input_frames_total = 0;
+    *output_frames_total = 0;
+    shared.clock.set_state(PlaybackState::Idle);
+    shared.clock.seek(0);
+    shared.producer_done.store(true, Ordering::Release);
+    if let Ok(mut slot) = shared.track.write() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = shared.error.write() {
+        *slot = None;
+    }
+    let mut opened = input.open()?;
+    let track = opened.info().clone();
+    dev_log!(
+        "active deck loaded: rate={} Hz channels={} duration_ms={}",
+        track.sample_rate,
+        track.channels,
+        track.duration_ms
+    );
+    *resampler = build_resampler(track.sample_rate, output_sample_rate, output_channels)?;
+    for processor in processors.iter_mut() {
+        processor.reset();
+        processor.prepare(output_sample_rate, output_channels);
+    }
+    dsp.prepare(output_sample_rate, output_channels);
+    dsp.sync_parameters(&shared.dsp_parameters);
+    if let Ok(mut slot) = shared.track.write() {
+        *slot = Some(track.clone());
+    }
+    shared.producer_done.store(false, Ordering::Release);
+    shared.clock.begin(track.duration_ms);
+    if let Some(start_ms) = start_position_ms.filter(|&ms| ms > 0) {
+        let actual_ms = opened.seek_to_ms(start_ms)?;
+        dev_log!("active deck resumed at {} ms (requested {} ms)", actual_ms, start_ms);
+        *input_frames_total =
+            ((actual_ms as u128 * u128::from(track.sample_rate)) / 1_000) as u64;
+        *output_frames_total =
+            ((actual_ms as u128 * u128::from(output_sample_rate)) / 1_000) as u64;
+        shared.clock.seek(actual_ms);
+    }
+    *decoder = Some(opened);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_command(
     command: Command,
     shared: &SharedState,
     worker_commands: &Sender<Command>,
-    output_sample_rate: u32,
-    output_channels: usize,
+    output_sample_rate: &mut u32,
+    output_channels: &mut usize,
+    channels: &mut usize,
+    frame_buf: &mut Vec<f32>,
+    queued_buf: &mut Vec<QueuedSample>,
+    mix_loudness: &mut LoudnessProcessor,
     dsp: &mut DspChain,
     standby: &mut Option<StandbyDeck>,
     standby_dsp: &mut Option<DspChain>,
@@ -1300,7 +1430,61 @@ fn apply_command(
     };
 
     match command {
-        Command::Play(MediaInput::Remote { url, headers }) => {
+        Command::ReconfigureOutput {
+            sample_rate,
+            channels: new_channels,
+        } => {
+            if sample_rate == 0 || new_channels == 0 {
+                return Ok(());
+            }
+            if sample_rate == *output_sample_rate && new_channels == *output_channels {
+                return Ok(());
+            }
+            dev_log!(
+                "reconfiguring decode worker: {}Hz/{}ch -> {}Hz/{}ch",
+                *output_sample_rate,
+                *output_channels,
+                sample_rate,
+                new_channels
+            );
+            *output_sample_rate = sample_rate;
+            *output_channels = new_channels;
+            *channels = new_channels.max(1);
+            frame_buf.resize(*channels, 0.0);
+            queued_buf.resize(
+                *channels,
+                QueuedSample {
+                    generation: *generation,
+                    value: 0.0,
+                },
+            );
+            shared.fade_requested.store(false, Ordering::Release);
+            shared.standby_ready.store(false, Ordering::Release);
+            *standby = None;
+            *standby_dsp = None;
+            *fade = None;
+            start_new_generation(shared, generation);
+            reset_pending(pending, pending_cursor);
+            mix_loudness.prepare(*output_sample_rate, *output_channels);
+            dsp.prepare(*output_sample_rate, *output_channels);
+            dsp.sync_parameters(&shared.dsp_parameters);
+            for processor in processors.iter_mut() {
+                processor.reset();
+                processor.prepare(*output_sample_rate, *output_channels);
+            }
+            if let Some(active) = decoder.as_ref() {
+                let sr = active.info().sample_rate;
+                *resampler = build_resampler(sr, *output_sample_rate, *output_channels)?;
+                *output_frames_total = ((shared.clock.position_ms() as u128
+                    * u128::from(*output_sample_rate))
+                    / 1_000) as u64;
+            }
+        }
+        Command::Play(MediaInput::Remote {
+            url,
+            headers,
+            start_position_ms,
+        }) => {
             if let Ok(mut slot) = shared.standby_stream.lock() {
                 if let Some(prev) = slot.take() {
                     prev.cancel();
@@ -1313,7 +1497,10 @@ fn apply_command(
                 url,
                 headers,
                 move |res| {
-                    if let Err(error) = commands.send(Command::PlayReady(res)) {
+                    if let Err(error) = commands.send(Command::PlayReady {
+                        input: res,
+                        start_position_ms,
+                    }) {
                         dev_log!("remote progressive ready discarded: {error}");
                     }
                 },
@@ -1321,65 +1508,70 @@ fn apply_command(
             )?;
             dev_log!("remote progressive play stream started in background");
         }
-        Command::PlayReady(Err(error)) => return Err(error),
-        Command::Play(input) | Command::PlayReady(Ok(input)) => {
-            dev_log!("opening active deck");
-            shared.fade_requested.store(false, Ordering::Release);
-            shared.standby_ready.store(false, Ordering::Release);
-            *standby = None;
-            *standby_dsp = None;
-            *fade = None;
-            start_new_generation(shared, generation);
-            reset_pending(pending, pending_cursor);
-            *decoder = None;
-            *resampler = None;
-            *eof = false;
-            *input_frames_total = 0;
-            *output_frames_total = 0;
-            shared.clock.set_state(PlaybackState::Idle);
-            shared.clock.seek(0);
-            shared.producer_done.store(true, Ordering::Release);
-            if let Ok(mut slot) = shared.track.write() {
-                *slot = None;
-            }
-            if let Ok(mut slot) = shared.error.write() {
-                *slot = None;
-            }
-            let opened = input.open()?;
-            let track = opened.info().clone();
-            dev_log!(
-                "active deck loaded: rate={} Hz channels={} duration_ms={}",
-                track.sample_rate,
-                track.channels,
-                track.duration_ms
-            );
-            *resampler = build_resampler(track.sample_rate, output_sample_rate, output_channels)?;
-            for processor in processors.iter_mut() {
-                processor.reset();
-                processor.prepare(output_sample_rate, output_channels);
-            }
-            dsp.prepare(output_sample_rate, output_channels);
-            dsp.sync_parameters(&shared.dsp_parameters);
-            if let Ok(mut slot) = shared.track.write() {
-                *slot = Some(track.clone());
-            }
-            shared.producer_done.store(false, Ordering::Release);
-            shared.clock.begin(track.duration_ms);
-            *decoder = Some(opened);
+        Command::PlayReady {
+            input: Err(error), ..
+        } => return Err(error),
+        Command::Play(input) => {
+            open_active_deck(
+                input,
+                None,
+                shared,
+                *output_sample_rate,
+                *output_channels,
+                dsp,
+                standby,
+                standby_dsp,
+                fade,
+                decoder,
+                resampler,
+                processors,
+                pending,
+                pending_cursor,
+                eof,
+                input_frames_total,
+                output_frames_total,
+                generation,
+            )?;
         }
-        Command::QueueNext(MediaInput::Remote { url, headers }) => {
+        Command::PlayReady {
+            input: Ok(input),
+            start_position_ms,
+        } => {
+            open_active_deck(
+                input,
+                start_position_ms,
+                shared,
+                *output_sample_rate,
+                *output_channels,
+                dsp,
+                standby,
+                standby_dsp,
+                fade,
+                decoder,
+                resampler,
+                processors,
+                pending,
+                pending_cursor,
+                eof,
+                input_frames_total,
+                output_frames_total,
+                generation,
+            )?;
+        }
+        Command::QueueNext(MediaInput::Remote { url, headers, .. }) => {
             shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
+            let standby_sr = *output_sample_rate;
+            let standby_ch = *output_channels;
             spawn_progressive_remote_download(
                 &shared.standby_stream,
                 "standby",
                 url,
                 headers,
                 move |res| {
-                    let result = res.and_then(|ready| {
-                        StandbyDeck::open(ready, output_sample_rate, output_channels)
-                    });
+                    let result =
+                        res.and_then(|ready| StandbyDeck::open(ready, standby_sr, standby_ch));
                     if let Err(error) = commands.send(Command::QueueNextReady {
                         generation: expected_gen,
                         result,
@@ -1395,10 +1587,12 @@ fn apply_command(
             shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
+            let standby_sr = *output_sample_rate;
+            let standby_ch = *output_channels;
             thread::Builder::new()
                 .name("obsidian-standby-prepare".into())
                 .spawn(move || {
-                    let result = StandbyDeck::open(input, output_sample_rate, output_channels);
+                    let result = StandbyDeck::open(input, standby_sr, standby_ch);
                     if let Err(error) = commands.send(Command::QueueNextReady {
                         generation: expected_gen,
                         result,
@@ -1433,7 +1627,7 @@ fn apply_command(
                 deck.cue_ms
             );
             let mut next_dsp = DspChain::default();
-            next_dsp.prepare(output_sample_rate, output_channels);
+            next_dsp.prepare(*output_sample_rate, *output_channels);
             next_dsp.sync_parameters(&shared.dsp_parameters);
             *standby = Some(deck);
             *standby_dsp = Some(next_dsp);
@@ -1487,7 +1681,7 @@ fn apply_command(
                     * u128::from(active_decoder.info().sample_rate))
                     / 1_000) as u64;
                 *output_frames_total =
-                    ((position_ms as u128 * u128::from(output_sample_rate)) / 1_000) as u64;
+                    ((position_ms as u128 * u128::from(*output_sample_rate)) / 1_000) as u64;
                 let actual_ms = active_decoder.seek_to_ms(position_ms)?;
                 dev_log!("seek completed: {} ms", actual_ms);
                 shared.clock.seek(actual_ms);

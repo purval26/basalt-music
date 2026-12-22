@@ -183,7 +183,11 @@ impl LyricLine {
             };
             let word_chars = word.text.chars().count();
             let end_char = start_char + word_chars;
-            let end_byte = (start_byte + word.text.len()).min(self.text.len());
+            let end_byte = self.text[start_byte..]
+                .char_indices()
+                .nth(word_chars)
+                .map(|(rel, _)| start_byte + rel)
+                .unwrap_or(self.text.len());
             if position_ms < word.start_ms {
                 return start_char as f32;
             }

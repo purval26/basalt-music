@@ -530,11 +530,13 @@ fn trigger_stream_fallback_inner(
         {
             Ok(new_stream) => {
                 if let Some(audio) = app.try_state::<AudioEngine>() {
-                    match audio.play_url(new_stream.url.clone(), new_stream.headers.clone()) {
+                    let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
+                    match audio.play_url_at(
+                        new_stream.url.clone(),
+                        new_stream.headers.clone(),
+                        start_ms,
+                    ) {
                         Ok(()) => {
-                            if resume_pos > 1_500 {
-                                let _ = audio.seek(resume_pos);
-                            }
                             record_nerd_stats_remote(&app, &new_stream);
                             if let Some(st) = app.try_state::<ActiveStreamState>() {
                                 if let Ok(mut guard) = st.active.lock() {
@@ -1949,13 +1951,15 @@ async fn resolve_and_play(
                         if let Some(last_pos) = still_current {
                             if let Some(audio) = up_app.try_state::<AudioEngine>() {
                                 let resume_pos = audio.snapshot().position_ms.max(last_pos);
+                                let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
                                 if audio
-                                    .play_url(better.url.clone(), better.headers.clone())
+                                    .play_url_at(
+                                        better.url.clone(),
+                                        better.headers.clone(),
+                                        start_ms,
+                                    )
                                     .is_ok()
                                 {
-                                    if resume_pos > 1_500 {
-                                        let _ = audio.seek(resume_pos);
-                                    }
                                     record_nerd_stats_remote(&up_app, &better);
                                     if let Some(st) = up_app.try_state::<ActiveStreamState>() {
                                         if let Ok(mut g) = st.active.lock() {
