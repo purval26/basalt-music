@@ -373,6 +373,19 @@ struct ActiveStreamState {
     retry_state: Mutex<StreamRetryState>,
     active: Mutex<Option<ActiveStream>>,
     recovering: AtomicBool,
+    play_request_seq: std::sync::atomic::AtomicU64,
+}
+
+impl ActiveStreamState {
+    fn next_play_seq(&self) -> u64 {
+        self.play_request_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn is_current_play_seq(&self, seq: u64) -> bool {
+        self.play_request_seq.load(Ordering::Acquire) == seq
+    }
 }
 
 impl Default for ActiveStreamState {
@@ -381,6 +394,7 @@ impl Default for ActiveStreamState {
             retry_state: Mutex::new(StreamRetryState::new()),
             active: Mutex::new(None),
             recovering: AtomicBool::new(false),
+            play_request_seq: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -859,6 +873,10 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         }
     }
 
+    let req_seq = app
+        .try_state::<ActiveStreamState>()
+        .map(|s| s.next_play_seq())
+        .unwrap_or(0);
     let resolver = {
         let providers = app.state::<ProviderState>();
         let guard = providers
@@ -881,6 +899,13 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         .resolve_for_quality(&candidate, target_quality, false, false)
         .await
         .map_err(|e| e.to_string())?;
+    if app
+        .try_state::<ActiveStreamState>()
+        .is_some_and(|s| !s.is_current_play_seq(req_seq))
+    {
+        dev_log!("discarding superseded play_queue_entry for {:?}", candidate.title);
+        return Ok(());
+    }
     record_nerd_stats_remote(app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
@@ -1787,6 +1812,10 @@ async fn resolve_and_play(
         candidate.source_kind,
         candidate.title
     );
+    let req_seq = app
+        .try_state::<ActiveStreamState>()
+        .map(|s| s.next_play_seq())
+        .unwrap_or(0);
     let video_id = candidate_video_id(&candidate);
     let thumb = candidate.thumbnail_url.clone().unwrap_or_default();
 
@@ -1919,6 +1948,13 @@ async fn resolve_and_play(
             .await
             .map_err(|e| e.to_string())?
     };
+    if app
+        .try_state::<ActiveStreamState>()
+        .is_some_and(|s| !s.is_current_play_seq(req_seq))
+    {
+        dev_log!("discarding superseded resolve_and_play for {:?}", candidate.title);
+        return Ok(stream);
+    }
     record_nerd_stats_remote(&app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
@@ -1952,6 +1988,7 @@ async fn resolve_and_play(
                     Ok(better) if better.quality > initial_quality => {
                         let still_current = up_app
                             .try_state::<ActiveStreamState>()
+                            .filter(|st| st.is_current_play_seq(req_seq))
                             .and_then(|st| {
                                 st.active.lock().ok().and_then(|g| {
                                     g.as_ref()
@@ -2469,8 +2506,8 @@ async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Resu
 }
 
 async fn transition_scheduler_loop(app: AppHandle) {
-    let mut was_playing = false;
-    let mut last_standby_promotions = 0u64;
+    let mut last_standby_promotions = app.state::<AudioEngine>().snapshot().standby_promotions;
+    let mut last_track_completions = app.state::<AudioEngine>().snapshot().track_completions;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let audio = app.state::<AudioEngine>();
@@ -2513,22 +2550,19 @@ async fn transition_scheduler_loop(app: AppHandle) {
                 });
             }
         }
-        if playback.state == obsidian_audio::PlaybackState::Idle {
-            if was_playing {
-                was_playing = false;
-                let scheduler = app.state::<TransitionScheduler>();
-                if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
-                if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
-                if let Err(error) = navigate_next(&app, true).await {
-                    dev_log!("auto-advance on track end failed: {error}");
-                }
+        if playback.track_completions != last_track_completions {
+            last_track_completions = playback.track_completions;
+            let scheduler = app.state::<TransitionScheduler>();
+            if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
+            if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
+            if let Err(error) = navigate_next(&app, true).await {
+                dev_log!("auto-advance on track end failed: {error}");
             }
             continue;
         }
         if playback.state != obsidian_audio::PlaybackState::Playing {
             continue;
         }
-        was_playing = true;
         let queue = app.state::<QueueState>();
         let (current, next) = {
             let Ok(manager) = queue.manager.read() else { continue };

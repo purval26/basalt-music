@@ -76,7 +76,23 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   reducedEffects: false,
   syncedLyrics: true,
   blurUnfocusedLyrics: true,
-  lyricsSources: ["LRCLib", "BiniLyrics", "LyricsPlus", "Unison", "PaxSenix", "LRC.red", "YouTube"],
+  lyricsSources: [
+    "lrc.red",
+    "BiniLyrics",
+    "BetterLyrics",
+    "BetterLyrics Portato",
+    "PaxSenix",
+    "PaxSenix: Spotify",
+    "PaxSenix: Musixmatch",
+    "LyricsPlus",
+    "Unison",
+    "YouTube captions",
+    "YouTube Music",
+    "KuGou",
+    "LRCLIB",
+    "Musixmatch",
+    "Genius",
+  ],
   translationLanguage: "Off",
   lyricsStyle: "apple_music",
   linearProgressBar: false,
@@ -87,34 +103,65 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
 
 const STORAGE_KEY = "obsidian.settings.v1";
 const ALL_LYRICS_SOURCES = [
-  "LRC.red",
+  "lrc.red",
   "BiniLyrics",
   "BetterLyrics",
-  "Portato",
+  "BetterLyrics Portato",
   "PaxSenix",
+  "PaxSenix: Spotify",
+  "PaxSenix: Musixmatch",
   "LyricsPlus",
   "Unison",
-  "Musixmatch",
+  "YouTube captions",
+  "YouTube Music",
   "KuGou",
-  "LRCLib",
-  "YouTube",
+  "LRCLIB",
+  "Musixmatch",
   "Genius",
 ];
 
 const LYRICS_SOURCE_MAP: Record<string, string[]> = {
+  "lrc.red": ["LRC_RED"],
   "LRC.red": ["LRC_RED"],
   BiniLyrics: ["BINI_LYRICS"],
   BetterLyrics: ["BETTER_LYRICS"],
+  "BetterLyrics Portato": ["BETTER_LYRICS_PORTATO"],
   Portato: ["BETTER_LYRICS_PORTATO"],
   PaxSenix: ["PAXSENIX"],
+  "PaxSenix: Spotify": ["PAXSENIX_SPOTIFY"],
+  "PaxSenix: Musixmatch": ["PAXSENIX_MUSIXMATCH"],
   LyricsPlus: ["LYRICS_PLUS"],
   Unison: ["UNISON"],
-  Musixmatch: ["MUSIXMATCH"],
+  "YouTube captions": ["YOUTUBE_TRANSCRIPT"],
+  "YouTube Music": ["YOUTUBE_MUSIC"],
+  YouTube: ["YOUTUBE_TRANSCRIPT", "YOUTUBE_MUSIC"],
   KuGou: ["KUGOU"],
+  LRCLIB: ["LRCLIB"],
   LRCLib: ["LRCLIB"],
-  YouTube: ["YOUTUBE_MUSIC", "YOUTUBE_TRANSCRIPT"],
+  Musixmatch: ["MUSIXMATCH"],
   Genius: ["GENIUS"],
 };
+
+function normalizeSavedLyricsSources(saved: unknown): string[] {
+  if (!Array.isArray(saved)) return DEFAULT_SETTINGS.lyricsSources;
+  const legacyRename: Record<string, string[]> = {
+    "LRC.red": ["lrc.red"],
+    Portato: ["BetterLyrics Portato"],
+    LRCLib: ["LRCLIB"],
+    YouTube: ["YouTube captions", "YouTube Music"],
+  };
+  const out: string[] = [];
+  for (const item of saved) {
+    if (typeof item !== "string") continue;
+    const mapped = legacyRename[item] ?? [item];
+    for (const label of mapped) {
+      if (ALL_LYRICS_SOURCES.includes(label) && !out.includes(label)) {
+        out.push(label);
+      }
+    }
+  }
+  return out.length > 0 ? out : DEFAULT_SETTINGS.lyricsSources;
+}
 
 export function resolveLyricsSourcePreferences(settings?: ObsidianSettings): {
   sources: string[];
@@ -137,7 +184,12 @@ export function loadObsidianSettings(): ObsidianSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      lyricsSources: normalizeSavedLyricsSources(parsed?.lyricsSources),
+    };
   } catch {
     return DEFAULT_SETTINGS;
   }

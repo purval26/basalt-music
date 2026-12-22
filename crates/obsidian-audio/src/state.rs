@@ -155,9 +155,11 @@ pub struct PlaybackSnapshot {
     pub error: Option<String>,
     pub standby_promotions: u64,
     pub standby_ready: bool,
+    pub track_completions: u64,
 }
 
 impl PlaybackSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         clock: &PlaybackClock,
         track: Option<TrackInfo>,
@@ -167,6 +169,7 @@ impl PlaybackSnapshot {
         error: Option<String>,
         standby_promotions: u64,
         standby_ready: bool,
+        track_completions: u64,
     ) -> Self {
         let duration_ms = track.as_ref().map_or(0, |track| track.duration_ms);
         Self {
@@ -180,6 +183,7 @@ impl PlaybackSnapshot {
             error,
             standby_promotions,
             standby_ready,
+            track_completions,
         }
     }
 }

@@ -267,6 +267,8 @@ struct SharedState {
     active_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_promotions: AtomicU64,
+    track_completions: AtomicU64,
+    natural_eof: AtomicBool,
     standby_ready: AtomicBool,
     skip_silence: AtomicBool,
     output_mode: AtomicU8,
@@ -276,6 +278,7 @@ struct SharedState {
 enum Command {
     Play(MediaInput),
     PlayReady {
+        generation: u32,
         input: Result<MediaInput, String>,
         start_position_ms: Option<u64>,
     },
@@ -465,6 +468,8 @@ impl AudioEngine {
             active_stream: std::sync::Mutex::new(None),
             standby_stream: std::sync::Mutex::new(None),
             standby_promotions: AtomicU64::new(0),
+            track_completions: AtomicU64::new(0),
+            natural_eof: AtomicBool::new(false),
             standby_ready: AtomicBool::new(false),
             skip_silence: AtomicBool::new(false),
             output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
@@ -810,6 +815,7 @@ impl AudioEngine {
             error,
             self.shared.standby_promotions.load(Ordering::Acquire),
             self.shared.standby_ready.load(Ordering::Acquire),
+            self.shared.track_completions.load(Ordering::Acquire),
         )
     }
 
@@ -892,6 +898,9 @@ fn fill_output<T>(
     shared.clock.advance_output_frames(rendered_frames);
     if playing && shared.producer_done.load(Ordering::Acquire) && consumer.is_empty() {
         shared.clock.set_state(PlaybackState::Idle);
+        if shared.natural_eof.swap(false, Ordering::AcqRel) {
+            shared.track_completions.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -1238,9 +1247,11 @@ fn run_decode_worker(
                     shared.clock.begin(track.duration_ms);
                     shared.clock.seek(position);
                     shared.standby_promotions.fetch_add(1, Ordering::Release);
+                    shared.natural_eof.store(false, Ordering::Release);
                     shared.producer_done.store(false, Ordering::Release);
                 } else {
                     eof = true;
+                    shared.natural_eof.store(true, Ordering::Release);
                     shared.producer_done.store(true, Ordering::Release);
                 }
             }
@@ -1352,6 +1363,7 @@ fn open_active_deck(
     *output_frames_total = 0;
     shared.clock.set_state(PlaybackState::Idle);
     shared.clock.seek(0);
+    shared.natural_eof.store(false, Ordering::Release);
     shared.producer_done.store(true, Ordering::Release);
     if let Ok(mut slot) = shared.track.write() {
         *slot = None;
@@ -1490,13 +1502,27 @@ fn apply_command(
                     prev.cancel();
                 }
             }
+            shared.fade_requested.store(false, Ordering::Release);
             shared.standby_ready.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
-            // Bump generation so any in-flight QueueNextReady from the cancelled
-            // standby prefetch is discarded as stale rather than interrupting Play.
+            // Silence and detach the outgoing deck immediately while the new remote
+            // track buffers so it cannot glitch or hit EOF during download.
+            reset_pending(pending, pending_cursor);
+            *decoder = None;
+            *resampler = None;
+            *eof = false;
+            *input_frames_total = 0;
+            *output_frames_total = 0;
+            shared.natural_eof.store(false, Ordering::Release);
+            shared.clock.set_state(PlaybackState::Idle);
+            shared.clock.seek(0);
+            // Bump generation so any in-flight PlayReady or QueueNextReady from an earlier
+            // play/standby prefetch is discarded as stale rather than interrupting this Play.
             start_new_generation(shared, generation);
+            shared.producer_done.store(true, Ordering::Release);
+            let expected_gen = *generation;
             let commands = worker_commands.clone();
             spawn_progressive_remote_download(
                 &shared.active_stream,
@@ -1505,6 +1531,7 @@ fn apply_command(
                 headers,
                 move |res| {
                     if let Err(error) = commands.send(Command::PlayReady {
+                        generation: expected_gen,
                         input: res,
                         start_position_ms,
                     }) {
@@ -1516,12 +1543,20 @@ fn apply_command(
             dev_log!("remote progressive play stream started in background");
         }
         Command::PlayReady {
-            input: Err(error), ..
-        } => return Err(error),
-        Command::Play(input) => {
+            generation: expected_gen,
+            input,
+            start_position_ms,
+        } => {
+            if expected_gen != *generation {
+                dev_log!(
+                    "discarding stale PlayReady (expected_gen={expected_gen}, current={generation})"
+                );
+                return Ok(());
+            }
+            let input = input?;
             open_active_deck(
                 input,
-                None,
+                start_position_ms,
                 shared,
                 *output_sample_rate,
                 *output_channels,
@@ -1540,13 +1575,20 @@ fn apply_command(
                 generation,
             )?;
         }
-        Command::PlayReady {
-            input: Ok(input),
-            start_position_ms,
-        } => {
+        Command::Play(input) => {
+            if let Ok(mut slot) = shared.active_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
+            if let Ok(mut slot) = shared.standby_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
             open_active_deck(
                 input,
-                start_position_ms,
+                None,
                 shared,
                 *output_sample_rate,
                 *output_channels,
@@ -1679,6 +1721,7 @@ fn apply_command(
                 processor.reset();
             }
             dsp.reset();
+            shared.natural_eof.store(false, Ordering::Release);
             shared.producer_done.store(true, Ordering::Release);
             shared.clock.seek(0);
             shared.clock.set_state(PlaybackState::Idle);
@@ -1689,6 +1732,7 @@ fn apply_command(
                 start_new_generation(shared, generation);
                 reset_pending(pending, pending_cursor);
                 *eof = false;
+                shared.natural_eof.store(false, Ordering::Release);
                 *input_frames_total = ((position_ms as u128
                     * u128::from(active_decoder.info().sample_rate))
                     / 1_000) as u64;
