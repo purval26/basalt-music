@@ -1,5 +1,6 @@
 @import "tailwindcss/theme.css";
 @import "tailwindcss/utilities.css";
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root {
   font-family: Inter, "Segoe UI", sans-serif;
@@ -3896,4 +3897,180 @@ body {
 
 .lg-modal-copy .muted {
   color: var(--obs-text-muted);
+}
+
+/* === M21: Real WebGL2 Liquid Glass (bilalgursen/liquid-glass) Backdrop & Fallbacks === */
+.profile-view.ps-webgl-backdrop {
+  position: relative;
+  isolation: isolate;
+}
+
+.ps-ambient-mesh {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ps-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(88px);
+  opacity: 0.42;
+}
+
+.ps-orb-a {
+  width: 520px;
+  height: 520px;
+  top: 6%;
+  left: 18%;
+  background: radial-gradient(circle, rgba(194, 186, 174, 0.55) 0%, rgba(138, 130, 117, 0.14) 55%, transparent 75%);
+}
+
+.ps-orb-b {
+  width: 460px;
+  height: 460px;
+  top: 38%;
+  right: 12%;
+  background: radial-gradient(circle, rgba(120, 132, 160, 0.48) 0%, rgba(56, 62, 78, 0.16) 55%, transparent 75%);
+}
+
+.ps-orb-c {
+  width: 540px;
+  height: 540px;
+  bottom: 4%;
+  left: 34%;
+  background: radial-gradient(circle, rgba(240, 235, 225, 0.24) 0%, rgba(105, 92, 78, 0.12) 55%, transparent 75%);
+}
+
+.ps-content-layer {
+  position: relative;
+  z-index: 1;
+}
+
+.ps-real-glass-card {
+  display: block;
+}
+
+.ps-real-glass-inner {
+  width: 100%;
+}
+
+.ps-real-glass-inner > .ps-row + .ps-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ps-real-select {
+  flex-shrink: 0;
+}
+
+.ps-real-slider {
+  width: 240px;
+  flex-shrink: 0;
+}
+
+/* Lightweight Frosted / Pure OLED fallback cards & controls */
+.ps-card-frosted {
+  background: rgba(26, 26, 28, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  overflow: hidden;
+}
+
+.ps-card-pure_oled {
+  background: #0a0a0a;
+  border: 1px solid #1f1f1f;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.ps-card-frosted > .ps-row + .ps-row,
+.ps-card-pure_oled > .ps-row + .ps-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ps-fallback-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.ps-fallback-switch span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #e8e4dc;
+  transition: transform 0.18s ease;
+}
+
+.ps-fallback-switch.on {
+  background: #aea69b;
+  border-color: #aea69b;
+}
+
+.ps-fallback-switch.on span {
+  transform: translateX(20px);
+  background: #0a0a0a;
+}
+
+.ps-fallback-select {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f0ebe1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  outline: none;
+}
+
+.ps-fallback-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0ebe1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ps-fallback-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.ps-fallback-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ps-fallback-tabs button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #9e968b;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+.ps-fallback-tabs button.active {
+  background: #242424;
+  color: #f0ebe1;
 }
