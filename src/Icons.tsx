@@ -399,3 +399,13 @@ export function IconSliders({ size = 20, ...p }: IconProps) {
     </Svg>
   );
 }
+
+export function IconMusicNote({ size = 18, ...p }: IconProps) {
+  return (
+    <Svg size={size} {...p}>
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </Svg>
+  );
+}

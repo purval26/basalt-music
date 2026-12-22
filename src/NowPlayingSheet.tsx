@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import {
   IconChevronDown,
   IconClose,
+  IconDownload,
   IconHeart,
+  IconMoon,
   IconMoreVertical,
+  IconMusicNote,
   IconPlayerLyrics,
   IconPlayerNext,
   IconPlayerPause,
@@ -24,6 +27,19 @@ import {
   ObsidianGlassCard,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  GlassMenu,
+  GlassMenuCheckboxItem,
+  GlassMenuContent,
+  GlassMenuGroup,
+  GlassMenuItem,
+  GlassMenuLabel,
+  GlassMenuSeparator,
+  GlassMenuSub,
+  GlassMenuSubContent,
+  GlassMenuSubTrigger,
+  GlassMenuTrigger,
+} from "@/components/liquid-glass/glass-menu";
 
 type QueueEntryView = {
   entry: string;
@@ -70,7 +86,18 @@ type Props = {
   onDirectSeek: (ms: number) => void;
   isLiked?: boolean;
   onToggleLike?: () => void;
+  onUpgradeQuality?: () => void;
+  onOriginalAudio?: () => void;
+  onDownloadTrack?: () => void;
 };
+
+const SLEEP_PRESETS = [
+  { label: "5 minutes", ms: 5 * 60 * 1000 },
+  { label: "15 minutes", ms: 15 * 60 * 1000 },
+  { label: "30 minutes", ms: 30 * 60 * 1000 },
+  { label: "45 minutes", ms: 45 * 60 * 1000 },
+  { label: "1 hour", ms: 60 * 60 * 1000 },
+] as const;
 
 export function NowPlayingSheet({
   open,
@@ -104,13 +131,83 @@ export function NowPlayingSheet({
   onDirectSeek,
   isLiked = false,
   onToggleLike,
+  onUpgradeQuality,
+  onOriginalAudio,
+  onDownloadTrack,
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
-  const [showMenu, setShowMenu] = useState(false);
+
+  // Sleep Timer state matching PlayerMenuSheetDialog in PlayerScreen.kt
+  const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
+  const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
+  const [sleepRemainingMs, setSleepRemainingMs] = useState(0);
+  const [alertMessage, setAlertMessage] = useState<string | null>(null);
+  const alertTimerRef = useRef<number | null>(null);
+  const trackKey = track?.videoId || track?.title || null;
+  const prevTrackIdRef = useRef<string | null>(trackKey);
+
+  const showAlert = (msg: string) => {
+    setAlertMessage(msg);
+    if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
+    alertTimerRef.current = window.setTimeout(() => setAlertMessage(null), 2400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
+    };
+  }, []);
+
+  // Countdown for duration-based Sleep Timer
+  useEffect(() => {
+    if (!sleepEndAt) {
+      setSleepRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, sleepEndAt - Date.now());
+      setSleepRemainingMs(left);
+      if (left <= 0) {
+        setSleepEndAt(null);
+        setSleepEndOfTrack(false);
+        if (state === "playing") onPlayPause();
+        showAlert("Sleep timer paused playback");
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepEndAt, state, onPlayPause]);
+
+  // Trigger Sleep Timer at end of track
+  useEffect(() => {
+    if (sleepEndOfTrack && prevTrackIdRef.current && trackKey && prevTrackIdRef.current !== trackKey) {
+      setSleepEndOfTrack(false);
+      setSleepEndAt(null);
+      if (state === "playing") onPlayPause();
+      showAlert("Stopped at end of track");
+    }
+    prevTrackIdRef.current = trackKey;
+  }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
 
   if (!open) return null;
+
+  const sleepTimerActive = Boolean(sleepEndAt) || sleepEndOfTrack;
+  const activeEntry = queueEntries[activeQueueIndex];
+  const isLocalTrack = activeEntry?.sourceKind === "local";
+  const isLossless = Boolean(providerBadge && /lossless|hi-res|flac|atmos/i.test(providerBadge));
+  const upgradeSubtitle = isLocalTrack
+    ? "Not available for local files"
+    : isLossless
+    ? `Playing ${providerBadge} · Retry higher`
+    : "Retry lossless / Hi-Res audio";
+  const originalSubtitle = isLocalTrack
+    ? "Already using local audio"
+    : providerBadge?.toLowerCase().includes("youtube")
+    ? "Playing original YouTube audio"
+    : "Switch to real audio without upgrade";
 
   const backdropUrl = resolveArtworkUrl(track?.thumbnailUrl, track?.videoId);
   const isYtLetterbox = Boolean(
@@ -130,6 +227,25 @@ export function NowPlayingSheet({
     }
   };
 
+  const startSleepTimer = (ms: number, label: string) => {
+    setSleepEndOfTrack(false);
+    setSleepEndAt(Date.now() + ms);
+    showAlert(`Sleep timer set for ${label}`);
+  };
+
+  const startSleepEndOfTrack = () => {
+    setSleepEndAt(null);
+    setSleepEndOfTrack(true);
+    showAlert("Will stop at end of track");
+  };
+
+  const cancelSleepTimer = () => {
+    setSleepEndAt(null);
+    setSleepEndOfTrack(false);
+    setSleepRemainingMs(0);
+    showAlert("Sleep timer canceled");
+  };
+
   return (
     <div className="np-sheet" role="dialog" aria-modal="true" aria-label="Now Playing">
       {/* Dynamic blurred artwork / Canvas backdrop + FrozenPlayerGlass fallback gradient */}
@@ -143,6 +259,13 @@ export function NowPlayingSheet({
         )}
         <div className="np-backdrop-scrim" />
       </div>
+
+      {/* Transient pill alert matching PlayerAlertBanner in PlayerScreen.kt */}
+      {alertMessage && (
+        <div className="np-alert-banner" role="status">
+          {alertMessage}
+        </div>
+      )}
 
       {/* Top Bar matching PlayerScreen.kt lines 3975-4080 */}
       <div className="np-sheet-topbar">
@@ -184,9 +307,9 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              onClick={() => setShowMenu((v) => !v)}
-              title="More options"
-              aria-label="More options"
+              onClick={() => showAlert("Connect Liked Songs in Library")}
+              title="Like"
+              aria-label="Like"
               className="np-circle-glass-btn"
             >
               <IconHeart size={20} />
@@ -216,7 +339,7 @@ export function NowPlayingSheet({
             )}
           </div>
 
-          {/* Left-aligned title + artist + circular glass More (⋮) button */}
+          {/* Left-aligned title + artist + real liquid-glass morphing GlassMenu (⋮) */}
           <div className="np-hero-meta-row">
             <div className="np-hero-info">
               <h1 title={track?.title || "Nothing Playing"}>{track?.title || "Nothing Playing"}</h1>
@@ -224,44 +347,131 @@ export function NowPlayingSheet({
                 {track?.artist || "Select a track to begin listening"}
               </p>
             </div>
+
             <div className="np-more-anchor">
-              <ObsidianGlassButton
-                size="md"
-                variant="clear"
-                onClick={() => setShowMenu((v) => !v)}
-                title="Track options"
-                aria-label="Track options"
-                className="np-circle-glass-btn np-more-btn"
-              >
-                <IconMoreVertical size={20} />
-              </ObsidianGlassButton>
-              {showMenu && (
-                <div className="np-more-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleCanvas();
-                      setShowMenu(false);
-                    }}
+              <GlassMenu>
+                <GlassMenuTrigger
+                  aria-label="Options"
+                  title="Track options"
+                  className="w-11 h-11 px-0 np-more-glass-trigger"
+                >
+                  <IconMoreVertical size={20} />
+                </GlassMenuTrigger>
+                <GlassMenuContent
+                  side="top"
+                  align="end"
+                  sideOffset={10}
+                  className="np-glass-menu-content"
+                >
+                  <GlassMenuGroup>
+                    <GlassMenuLabel>Options</GlassMenuLabel>
+
+                    {sleepTimerActive ? (
+                      <GlassMenuItem destructive onSelect={cancelSleepTimer}>
+                        <IconClose size={16} />
+                        <span className="np-menu-item-text">
+                          <span>Cancel Sleep Timer</span>
+                          <small>
+                            {sleepEndOfTrack
+                              ? "Stopping at end of track"
+                              : `${formatTime(sleepRemainingMs)} remaining`}
+                          </small>
+                        </span>
+                      </GlassMenuItem>
+                    ) : (
+                      <GlassMenuSub>
+                        <GlassMenuSubTrigger>
+                          <IconMoon size={16} />
+                          <span>Sleep Timer</span>
+                        </GlassMenuSubTrigger>
+                        <GlassMenuSubContent sideOffset={12} className="np-glass-menu-content">
+                          {SLEEP_PRESETS.map((preset) => (
+                            <GlassMenuItem
+                              key={preset.label}
+                              onSelect={() => startSleepTimer(preset.ms, preset.label)}
+                            >
+                              {preset.label}
+                            </GlassMenuItem>
+                          ))}
+                          <GlassMenuSeparator />
+                          <GlassMenuItem onSelect={startSleepEndOfTrack}>
+                            Stop at end of track
+                          </GlassMenuItem>
+                        </GlassMenuSubContent>
+                      </GlassMenuSub>
+                    )}
+
+                    <GlassMenuItem
+                      disabled={!track}
+                      onSelect={() => {
+                        if (onDownloadTrack) {
+                          onDownloadTrack();
+                        } else {
+                          showAlert(`Download queued: ${track?.title || "Track"}`);
+                        }
+                      }}
+                    >
+                      <IconDownload size={16} />
+                      <span>Download to Folder</span>
+                    </GlassMenuItem>
+
+                    <GlassMenuItem
+                      disabled={!track || isLocalTrack}
+                      onSelect={() => {
+                        if (onUpgradeQuality) {
+                          onUpgradeQuality();
+                        } else {
+                          showAlert("Audio upgrade requested");
+                        }
+                      }}
+                    >
+                      <IconSparkle size={16} />
+                      <span className="np-menu-item-text">
+                        <span>Upgrade Quality</span>
+                        <small>{upgradeSubtitle}</small>
+                      </span>
+                    </GlassMenuItem>
+
+                    <GlassMenuItem
+                      disabled={!track || isLocalTrack}
+                      onSelect={() => {
+                        if (onOriginalAudio) {
+                          onOriginalAudio();
+                        } else {
+                          showAlert("Switched to original audio");
+                        }
+                      }}
+                    >
+                      <IconMusicNote size={16} />
+                      <span className="np-menu-item-text">
+                        <span>Original Audio</span>
+                        <small>{originalSubtitle}</small>
+                      </span>
+                    </GlassMenuItem>
+                  </GlassMenuGroup>
+
+                  <GlassMenuSeparator />
+
+                  <GlassMenuCheckboxItem
+                    value="canvas"
+                    checked={canvasEnabled}
+                    onCheckedChange={() => onToggleCanvas()}
                   >
-                    <IconSparkle size={15} />
-                    <span>{canvasEnabled && canvasUrl ? "Disable Canvas" : "Enable Canvas"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowMenu(false);
+                    <IconSparkle size={16} />
+                    <span>Spotify Canvas</span>
+                  </GlassMenuCheckboxItem>
+
+                  <GlassMenuItem
+                    onSelect={() => {
                       onClose();
                       onOpenSources();
                     }}
                   >
-                    <IconSliders size={15} />
+                    <IconSliders size={16} />
                     <span>Sources &amp; Sync</span>
-                  </button>
-                </div>
-              )}
+                  </GlassMenuItem>
+                </GlassMenuContent>
+              </GlassMenu>
             </div>
           </div>
 
