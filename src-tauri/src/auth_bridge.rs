@@ -858,13 +858,61 @@ impl AuthBridgeState {
             let _ = existing.close();
         }
         let state_cb = self.clone();
+        let challenge_url: url::Url = format!("https://{}/challenge", "monochrome.st")
+            .parse()
+            .map_err(|e| format!("Invalid Monochrome challenge URL: {e}"))?;
+        let bridge_js = format!(
+            r#"(function () {{
+  if (window.__obsidianMonoBridge) return;
+  window.__obsidianMonoBridge = true;
+  var sent = false;
+  var callbackBase = "https://{CALLBACK_HOST}/turnstile?";
+  function deliver(query) {{
+    if (sent) return;
+    sent = true;
+    location.href = callbackBase + query;
+  }}
+  function handle(data) {{
+    if (!data || data.type !== "monochrome-challenge") return false;
+    console.log("[MonochromeBridge]", data.state, data.token ? "(token)" : "");
+    if (data.state === "done" && data.token) {{
+      var tok = String(data.token);
+      if (tok.length >= 10) {{
+        deliver("token=" + encodeURIComponent(tok));
+      }}
+      return true;
+    }}
+    if (data.state === "error") {{
+      deliver("error=" + encodeURIComponent(String(data.message || "Verification failed, please try again.")));
+      return true;
+    }}
+    return false;
+  }}
+  var origPost = Window.prototype.postMessage;
+  Window.prototype.postMessage = function (message, targetOrigin, transfer) {{
+    try {{
+      if (handle(message)) return;
+    }} catch (err) {{
+      console.error("[MonochromeBridge] hook error", err);
+    }}
+    return origPost.apply(this, arguments);
+  }};
+  window.addEventListener("message", function (e) {{
+    try {{
+      handle(e.data);
+    }} catch (err) {{
+      console.error("[MonochromeBridge] listener error", err);
+    }}
+  }}, true);
+}})();"#
+        );
 
         let _win = WebviewWindowBuilder::new(
             app,
             MONOCHROME_WINDOW,
-            WebviewUrl::App("monochrome-challenge.html".into()),
+            WebviewUrl::External(challenge_url),
         )
-        .use_https_scheme(true)
+        .initialization_script(&bridge_js)
         .title("Monochrome Verification")
         .inner_size(480.0, 320.0)
         .visible(interactive)
