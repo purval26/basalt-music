@@ -15,7 +15,7 @@ import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
 import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView";
 import { BottomNavigationDock } from "./components/BottomNavigationDock";
-import { EdgeBeatAura } from "./components/EdgeBeatAura";
+import { EdgeBeatAura, type EdgeAuraMode } from "./components/EdgeBeatAura";
 import {
   LiquidGlassDefs,
   useLiquidGlassPointer,
@@ -211,6 +211,7 @@ export default function App() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [isMusicExpanded, setIsMusicExpanded] = useState(false);
   const [glassMode, setGlassMode] = useState<GlassMode>(() => loadObsidianSettings().glassMode || "liquid_glass");
+  const [edgeAuraMode, setEdgeAuraMode] = useState<EdgeAuraMode>(() => loadObsidianSettings().edgeAuraMode || "subtle");
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [ytPlaylists, setYtPlaylists] = useState<Candidate[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
@@ -1873,6 +1874,8 @@ export default function App() {
                 onToggleCanvas={(enabled) => setCanvasEnabled(enabled)}
                 glassMode={glassMode}
                 onGlassModeChange={setGlassMode}
+                edgeAuraMode={edgeAuraMode}
+                onEdgeAuraModeChange={setEdgeAuraMode}
                 crossfadeMs={crossfadeMs}
                 onCrossfadeMsChange={setCrossfadeMs}
                 crossfadeStyle={crossfadeStyle}
@@ -2242,6 +2245,7 @@ export default function App() {
         active={!nowPlayingOpen && Boolean(effectiveCurrentTrack || snapshot.track)}
         isPlaying={snapshot.state === "playing"}
         artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
+        mode={edgeAuraMode}
       />
 
       <BottomNavigationDock

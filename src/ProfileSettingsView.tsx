@@ -17,6 +17,7 @@ import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
 import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
+import type { EdgeAuraMode } from "@/components/EdgeBeatAura";
 import { normalizeTrackTransitionStyle, type TrackTransitionStyle } from "./ArtworkTransitionCanvas";
 import {
   LYRICS_STYLE_OPTIONS,
@@ -58,6 +59,7 @@ export type ObsidianSettings = {
   lyricsStyle: LyricsStyle;
   linearProgressBar: boolean;
   liveBackground: boolean;
+  edgeAuraMode: EdgeAuraMode;
   immersivePlayerMode: boolean;
   musicChangeTransition: TrackTransitionStyle;
 };
@@ -106,6 +108,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   lyricsStyle: "dynamic",
   linearProgressBar: false,
   liveBackground: true,
+  edgeAuraMode: "subtle",
   immersivePlayerMode: true,
   musicChangeTransition: "sketch",
 };
@@ -200,6 +203,10 @@ export function loadObsidianSettings(): ObsidianSettings {
       lyricsSources: normalizeSavedLyricsSources(parsed?.lyricsSources),
       lyricsStyle: normalizeLyricsStyle(parsed?.lyricsStyle),
       musicChangeTransition: normalizeTrackTransitionStyle(parsed?.musicChangeTransition),
+      edgeAuraMode:
+        parsed?.edgeAuraMode === "off" || parsed?.edgeAuraMode === "subtle" || parsed?.edgeAuraMode === "vivid"
+          ? parsed.edgeAuraMode
+          : "subtle",
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -213,6 +220,8 @@ type Props = {
   onToggleCanvas: (enabled: boolean) => void;
   glassMode: GlassMode;
   onGlassModeChange: (mode: GlassMode) => void;
+  edgeAuraMode: EdgeAuraMode;
+  onEdgeAuraModeChange: (mode: EdgeAuraMode) => void;
   crossfadeMs: number;
   onCrossfadeMsChange: (ms: number) => void;
   crossfadeStyle: string;
@@ -395,6 +404,8 @@ export function ProfileSettingsView({
   onToggleCanvas,
   glassMode,
   onGlassModeChange,
+  edgeAuraMode,
+  onEdgeAuraModeChange,
   crossfadeMs,
   onCrossfadeMsChange,
   crossfadeStyle,
@@ -1286,6 +1297,22 @@ export function ProfileSettingsView({
               subtitle="Dynamic artwork-tinted aura behind player surfaces"
               checked={settings.liveBackground}
               onChange={(v) => update("liveBackground", v)}
+            />
+            <SelectRow
+              glassMode={glassMode}
+              title="Edge Aura"
+              subtitle="Beat-reactive rising edge wisps while playing"
+              value={edgeAuraMode}
+              options={[
+                { value: "off", label: "Off" },
+                { value: "subtle", label: "Subtle" },
+                { value: "vivid", label: "Vivid" },
+              ]}
+              onChange={(v) => {
+                const next = (v === "off" || v === "vivid" ? v : "subtle") as EdgeAuraMode;
+                update("edgeAuraMode", next);
+                onEdgeAuraModeChange(next);
+              }}
             />
             <ToggleRow
               glassMode={glassMode}
