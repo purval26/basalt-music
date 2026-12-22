@@ -684,7 +684,10 @@ export function ProfileSettingsView({
                 { value: "lossless", label: "Lossless (16-bit FLAC)" },
                 { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
               ]}
-              onChange={(v) => update("wifiQuality", v)}
+              onChange={(v) => {
+                update("wifiQuality", v);
+                void invoke("set_audio_quality", { quality: v }).catch(() => {});
+              }}
             />
             <ToggleRow
               glassMode={glassMode}
@@ -749,7 +752,10 @@ export function ProfileSettingsView({
                 { value: "lossless", label: "Lossless (16-bit FLAC)" },
                 { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
               ]}
-              onChange={(v) => update("downloadQuality", v)}
+              onChange={(v) => {
+                update("downloadQuality", v);
+                void invoke("set_download_quality", { quality: v }).catch(() => {});
+              }}
             />
             <div className="ps-row">
               <div className="ps-row-text">

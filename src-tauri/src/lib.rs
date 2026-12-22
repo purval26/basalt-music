@@ -25,8 +25,9 @@ use obsidian_providers::{
     BrowseEntityDetail, ImportReconciliation, ScrapedSpotifyResult,
 };
 use obsidian_providers::{
-    shared_http_client, AudioQualityTier, Cooldowns, GlobalBotBreaker, MusicProvider,
-    ProviderConfig, ResolvedStream, SearchPage, SourceKind, SourceResolver, TrackCandidate,
+    shared_http_client, AudioQuality, AudioQualityTier, Cooldowns, DownloadQuality,
+    GlobalBotBreaker, MusicProvider, ProviderConfig, QualityUpgrade, ResolvedStream, SearchPage,
+    SourceKind, SourceResolver, TrackCandidate,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -290,6 +291,70 @@ struct ProviderState {
     cooldowns: Arc<Cooldowns>,
     config_ready: Arc<tokio::sync::Notify>,
     config_initialized: AtomicBool,
+}
+
+struct QualitySettingsState {
+    streaming_quality: RwLock<AudioQuality>,
+    download_quality: RwLock<DownloadQuality>,
+    upgrade: Arc<QualityUpgrade>,
+}
+
+impl Default for QualitySettingsState {
+    fn default() -> Self {
+        Self {
+            streaming_quality: RwLock::new(AudioQuality::MonochromeLossless),
+            download_quality: RwLock::new(DownloadQuality::Lossless),
+            upgrade: Arc::new(QualityUpgrade::new()),
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct QualityUpgradedPayload {
+    cache_key: String,
+    source_kind: SourceKind,
+    quality: AudioQualityTier,
+    codec: String,
+    resume_position_ms: u64,
+}
+
+#[tauri::command]
+fn get_audio_quality(state: State<'_, QualitySettingsState>) -> AudioQuality {
+    state
+        .streaming_quality
+        .read()
+        .map(|g| *g)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_audio_quality(quality: String, state: State<'_, QualitySettingsState>) -> AudioQuality {
+    let parsed = AudioQuality::from_name(&quality);
+    if let Ok(mut guard) = state.streaming_quality.write() {
+        *guard = parsed;
+    }
+    state.upgrade.on_settings_changed();
+    dev_log!("IPC set_audio_quality quality={parsed:?}");
+    parsed
+}
+
+#[tauri::command]
+fn get_download_quality(state: State<'_, QualitySettingsState>) -> DownloadQuality {
+    state
+        .download_quality
+        .read()
+        .map(|g| *g)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_download_quality(quality: String, state: State<'_, QualitySettingsState>) -> DownloadQuality {
+    let parsed = DownloadQuality::from_name(&quality);
+    if let Ok(mut guard) = state.download_quality.write() {
+        *guard = parsed;
+    }
+    dev_log!("IPC set_download_quality quality={parsed:?}");
+    parsed
 }
 
 #[derive(Clone)]
@@ -1772,10 +1837,50 @@ async fn resolve_and_play(
             retry.on_track_changed(Some(&cache_key));
         }
     }
-    let stream = resolver
-        .resolve(&candidate)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (target_quality, upgrade_mgr) = app
+        .try_state::<QualitySettingsState>()
+        .map(|qs| {
+            let q = qs
+                .streaming_quality
+                .read()
+                .map(|g| *g)
+                .unwrap_or_default();
+            (q, Arc::clone(&qs.upgrade))
+        })
+        .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
+
+    let cached_upgrade = upgrade_mgr.forced_stream(&cache_key);
+    let mut started_fast = false;
+    let stream = if let Some(upgraded) = cached_upgrade {
+        if upgraded.quality <= target_quality.max_tier() {
+            upgraded
+        } else {
+            resolver
+                .resolve_for_quality(&candidate, target_quality, false, false)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    } else if target_quality.is_lossless() && candidate.source_kind != SourceKind::Monochrome {
+        // Fast-start on YouTube so audio starts immediately, then hot-swap to Lossless/Hi-Res in background.
+        match resolver
+            .resolve_for_quality(&candidate, target_quality, false, true)
+            .await
+        {
+            Ok(fast) => {
+                started_fast = true;
+                fast
+            }
+            Err(_) => resolver
+                .resolve_for_quality(&candidate, target_quality, false, false)
+                .await
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        resolver
+            .resolve_for_quality(&candidate, target_quality, false, false)
+            .await
+            .map_err(|e| e.to_string())?
+    };
     record_nerd_stats_remote(&app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
@@ -1783,13 +1888,85 @@ async fn resolve_and_play(
         if let Ok(mut active) = active_state.active.lock() {
             *active = Some(ActiveStream {
                 candidate: candidate.clone(),
-                cache_key,
+                cache_key: cache_key.clone(),
                 url: stream.url.clone(),
                 source_kind: stream.source_kind,
                 direct_youtube: false,
                 last_error_handled: None,
                 last_position_ms: 0,
                 stable_since: None,
+            });
+        }
+    }
+    if started_fast && upgrade_mgr.should_probe_upgrade(&cache_key, &stream, target_quality) {
+        if upgrade_mgr.begin_probe(&cache_key) {
+            let up_app = app.clone();
+            let up_resolver = Arc::clone(&resolver);
+            let up_candidate = candidate.clone();
+            let up_key = cache_key.clone();
+            let up_mgr = Arc::clone(&upgrade_mgr);
+            let initial_quality = stream.quality;
+            tauri::async_runtime::spawn(async move {
+                let res = up_resolver
+                    .resolve_for_quality(&up_candidate, target_quality, true, false)
+                    .await;
+                match res {
+                    Ok(better) if better.quality > initial_quality => {
+                        let still_current = up_app
+                            .try_state::<ActiveStreamState>()
+                            .and_then(|st| {
+                                st.active.lock().ok().and_then(|g| {
+                                    g.as_ref()
+                                        .filter(|a| a.cache_key == up_key)
+                                        .map(|a| a.last_position_ms)
+                                })
+                            });
+                        if let Some(last_pos) = still_current {
+                            if let Some(audio) = up_app.try_state::<AudioEngine>() {
+                                let resume_pos = audio.snapshot().position_ms.max(last_pos);
+                                if audio
+                                    .play_url(better.url.clone(), better.headers.clone())
+                                    .is_ok()
+                                {
+                                    if resume_pos > 1_500 {
+                                        let _ = audio.seek(resume_pos);
+                                    }
+                                    record_nerd_stats_remote(&up_app, &better);
+                                    if let Some(st) = up_app.try_state::<ActiveStreamState>() {
+                                        if let Ok(mut g) = st.active.lock() {
+                                            if let Some(ref mut active) = *g {
+                                                if active.cache_key == up_key {
+                                                    active.url = better.url.clone();
+                                                    active.source_kind = better.source_kind;
+                                                    active.last_position_ms = resume_pos;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _ = up_app.emit(
+                                        "quality-upgraded",
+                                        QualityUpgradedPayload {
+                                            cache_key: up_key.clone(),
+                                            source_kind: better.source_kind,
+                                            quality: better.quality,
+                                            codec: better.codec.clone(),
+                                            resume_position_ms: resume_pos,
+                                        },
+                                    );
+                                    dev_log!(
+                                        "QualityUpgrade hot-swap complete: key={up_key} {:?} -> {:?} resume_ms={resume_pos}",
+                                        initial_quality,
+                                        better.quality
+                                    );
+                                }
+                            }
+                        }
+                        up_mgr.finish_probe(&up_key, Some(better));
+                    }
+                    _ => {
+                        up_mgr.finish_probe(&up_key, None);
+                    }
+                }
             });
         }
     }
@@ -2789,11 +2966,23 @@ async fn save_artwork_if_available(
 #[tauri::command]
 async fn start_download(
     candidate: TrackCandidate,
+    quality: Option<String>,
     app: AppHandle,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
     active: State<'_, ActiveDownloads>,
+    quality_state: State<'_, QualitySettingsState>,
 ) -> Result<(), String> {
+    let dl_quality = quality
+        .as_deref()
+        .map(DownloadQuality::from_name)
+        .unwrap_or_else(|| {
+            quality_state
+                .download_quality
+                .read()
+                .map(|g| *g)
+                .unwrap_or_default()
+        });
     let video_id = candidate_video_id(&candidate);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
@@ -2846,7 +3035,10 @@ async fn start_download(
             None,
             None,
         );
-        let stream = match resolver.resolve(&candidate).await {
+        let stream = match resolver
+            .resolve_for_quality(&candidate, dl_quality.to_audio_quality(), false, false)
+            .await
+        {
             Ok(s) => s,
             Err(error) => {
                 let msg = error.to_string();
@@ -3912,6 +4104,7 @@ pub fn run() {
         .manage(obsidian_lyrics::LyricsTranslator::new())
         .manage(std::sync::Arc::new(TrackAnalyzer::new()))
         .manage(ActiveStreamState::default())
+        .manage(QualitySettingsState::default())
         .invoke_handler(tauri::generate_handler![
             release_main_window,
             log_dev_event,
@@ -3935,6 +4128,10 @@ pub fn run() {
             compute_iso226_contour,
             get_automix_performance_mode,
             set_automix_performance_mode,
+            get_audio_quality,
+            set_audio_quality,
+            get_download_quality,
+            set_download_quality,
             recover_playback_stream,
             analyze_track_file,
             probe_flac_file,

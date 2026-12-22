@@ -1,6 +1,8 @@
 pub mod remote_tester;
 pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_server, test_smb, test_webdav};
 pub mod nerd_stats;
+pub mod quality;
+pub use quality::{AudioQuality, DownloadQuality, QualityUpgrade};
 pub mod spotify;
 pub use spotify::{
     extract_canvas_url_from_json, fetch_spotify_canvas_url, parse_spotify_embed_html,
@@ -1387,7 +1389,30 @@ impl SourceResolver {
         force_fresh: bool,
         direct_youtube_only: bool,
     ) -> Result<ResolvedStream, ProviderError> {
-        let cache_key = candidate_cache_key(candidate);
+        self.resolve_for_quality(
+            candidate,
+            AudioQuality::MonochromeLossless,
+            force_fresh,
+            direct_youtube_only,
+        )
+        .await
+    }
+
+    pub async fn resolve_for_quality(
+        &self,
+        candidate: &TrackCandidate,
+        quality: AudioQuality,
+        force_fresh: bool,
+        direct_youtube_only: bool,
+    ) -> Result<ResolvedStream, ProviderError> {
+        let base_key = candidate_cache_key(candidate);
+        let cache_key = if base_key.is_empty() {
+            String::new()
+        } else if quality == AudioQuality::MonochromeLossless {
+            base_key
+        } else {
+            format!("{base_key}@{}", quality.label())
+        };
         if !cache_key.is_empty() {
             if force_fresh {
                 self.stream_cache.write().await.remove(&cache_key);
@@ -1415,9 +1440,10 @@ impl SourceResolver {
             }
         }
         crate::dev_log!(
-            "resolution started: source={:?} title={:?} force_fresh={force_fresh} direct_youtube={direct_youtube_only}",
+            "resolution started: source={:?} title={:?} target={:?} force_fresh={force_fresh} direct_youtube={direct_youtube_only}",
             candidate.source_kind,
-            candidate.title
+            candidate.title,
+            quality
         );
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
@@ -1442,6 +1468,9 @@ impl SourceResolver {
         }
         for provider in &self.providers {
             if direct_youtube_only && provider.kind() != SourceKind::YouTube {
+                continue;
+            }
+            if !direct_youtube_only && !quality.permits(provider.kind()) {
                 continue;
             }
             match provider.search(&query).await {
@@ -1554,15 +1583,26 @@ impl SourceResolver {
                             stream.source_kind,
                             stream.quality
                         );
-                        if best
-                            .as_ref()
-                            .is_none_or(|current| stream.quality > current.quality)
-                        {
+                        let max_tier = quality.max_tier();
+                        let should_replace = match best.as_ref() {
+                            None => true,
+                            Some(current) => {
+                                let cur_over = current.quality > max_tier;
+                                let new_over = stream.quality > max_tier;
+                                match (cur_over, new_over) {
+                                    (true, false) => true,
+                                    (false, true) => false,
+                                    (false, false) => stream.quality > current.quality,
+                                    (true, true) => stream.quality < current.quality,
+                                }
+                            }
+                        };
+                        if should_replace {
                             best = Some(stream);
                         }
                         if best
                             .as_ref()
-                            .is_some_and(|s| s.quality == AudioQualityTier::HiResLossless)
+                            .is_some_and(|s| s.quality == max_tier)
                         {
                             break;
                         }
@@ -1593,7 +1633,7 @@ impl SourceResolver {
             }
             if best
                 .as_ref()
-                .is_some_and(|s| s.quality == AudioQualityTier::HiResLossless)
+                .is_some_and(|s| s.quality == quality.max_tier())
             {
                 break;
             }
