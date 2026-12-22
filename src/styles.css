@@ -2532,6 +2532,9 @@ body {
   display: grid;
   align-items: center;
   gap: 56px;
+  transition:
+    grid-template-columns 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .np-sheet-grid.with-side {
@@ -2989,17 +2992,7 @@ body {
 }
 
 /* Right Glass Side Panel (Lyrics / Queue) driven by 1:1 spring(0.98, 600) + PlayerScreen coupling */
-.np-sheet-right-slot {
-  height: 100%;
-  min-height: 0;
-  min-width: 0;
-  max-height: calc(100vh - 124px);
-  transform-origin: right center;
-  will-change: transform, opacity;
-}
-
 .np-sheet-right {
-  width: 100%;
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -3009,6 +3002,8 @@ body {
   gap: 14px;
   padding: 18px 22px;
   overflow: hidden;
+  transform-origin: right center;
+  will-change: transform, opacity, filter;
 }
 
 .np-tab-morph {
@@ -3017,17 +3012,19 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  animation: npTabMorphIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: npTabMorphIn 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes npTabMorphIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.985);
+    transform: translateY(12px) scale(0.985);
+    filter: blur(4px);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translateY(0) scale(1);
+    filter: blur(0px);
   }
 }
 
@@ -3054,7 +3051,6 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  contain: layout style;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
@@ -3128,8 +3124,7 @@ body {
     gap: 24px;
     overflow-y: auto;
   }
-  .np-sheet-right,
-  .np-sheet-right-slot {
+  .np-sheet-right {
     max-height: 420px;
   }
 }
