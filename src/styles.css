@@ -5474,6 +5474,18 @@ input:focus-visible {
   box-shadow: inset 0 0 0 1px rgba(82, 229, 154, 0.45);
 }
 
+.dl-pill-sync {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(82, 229, 154, 0.16);
+  border: 1px solid rgba(82, 229, 154, 0.35);
+  color: #52e59a;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+}
+
 .dl-translation-toast {
   position: absolute;
   bottom: 58px;
@@ -5489,6 +5501,78 @@ input:focus-visible {
   font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Searchable liquid-glass TranslationLanguageDialog matching reference-android */
+.tl-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tl-search-icon {
+  position: absolute;
+  left: 12px;
+  width: 16px;
+  height: 16px;
+  color: rgba(255, 255, 255, 0.56);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tl-search-input {
+  width: 100%;
+  padding-left: 36px !important;
+}
+
+.tl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 350px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.tl-row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.tl-row.is-selected {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.tl-check {
+  width: 18px;
+  height: 18px;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.tl-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 13px;
 }
 
 .dl-menu-item {

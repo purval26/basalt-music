@@ -351,7 +351,10 @@ export function ProfileSettingsView({
     const timer = window.setInterval(refresh, 2000);
     return () => window.clearInterval(timer);
   }, [activeSubPage]);
-  const [openModal, setOpenModal] = useState<null | "lyrics_sources" | "update" | "about">(null);
+  const [openModal, setOpenModal] = useState<
+    null | "lyrics_sources" | "translation_language" | "update" | "about"
+  >(null);
+  const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -875,46 +878,25 @@ export function ProfileSettingsView({
                   actionLabel="Choose"
                   onClick={() => setOpenModal("lyrics_sources")}
                 />
-                <SelectRow
+                <ActionRow
                   glassMode={glassMode}
                   title="Translation language"
-                  subtitle={
-                    translationLanguages.length > 0
-                      ? `Translate non-TTML lyrics (${translationLanguages.length} languages)`
-                      : "Translate lyrics when available"
-                  }
-                  value={(() => {
+                  subtitle={(() => {
                     const current = settings.translationLanguage;
-                    if (!current || current === "Off") return "Off";
+                    if (!current || current === "Off") return "App language";
                     const lower = current.toLowerCase();
                     const match = translationLanguages.find(
                       (l) =>
                         l.code.toLowerCase() === lower ||
                         l.fallbackName.toLowerCase() === lower,
                     );
-                    return match ? match.code : current;
+                    return match ? match.fallbackName : current;
                   })()}
-                  options={
-                    translationLanguages.length > 0
-                      ? [
-                          { value: "Off", label: "Off" },
-                          ...translationLanguages.map((l) => ({
-                            value: l.code,
-                            label: l.fallbackName,
-                          })),
-                        ]
-                      : [
-                          { value: "Off", label: "Off" },
-                          { value: "en", label: "English" },
-                          { value: "hi", label: "Hindi" },
-                          { value: "es", label: "Spanish" },
-                          { value: "ja", label: "Japanese" },
-                          { value: "ko", label: "Korean" },
-                          { value: "fr", label: "French" },
-                          { value: "de", label: "German" },
-                        ]
-                  }
-                  onChange={(v) => update("translationLanguage", v)}
+                  actionLabel="Choose"
+                  onClick={() => {
+                    setTranslationQuery("");
+                    setOpenModal("translation_language");
+                  }}
                 />
               </>
             )}
@@ -975,16 +957,20 @@ export function ProfileSettingsView({
           <GlassDialogTitle>
             {openModal === "lyrics_sources"
               ? "Lyrics Sources"
-              : openModal === "update"
-                ? "Check Update"
-                : "About Obsidian Desktop"}
+              : openModal === "translation_language"
+                ? "Translation language"
+                : openModal === "update"
+                  ? "Check Update"
+                  : "About Obsidian Desktop"}
           </GlassDialogTitle>
           <GlassDialogDescription>
             {openModal === "lyrics_sources"
               ? "Choose active providers queried for synced lyrics."
-              : openModal === "update"
-                ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
-                : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
+              : openModal === "translation_language"
+                ? "Search and pick the language lyrics translate into."
+                : openModal === "update"
+                  ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
+                  : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
           </GlassDialogDescription>
 
           {openModal === "lyrics_sources" && (
@@ -1000,6 +986,124 @@ export function ProfileSettingsView({
               ))}
             </div>
           )}
+
+          {openModal === "translation_language" && (() => {
+            const fallbackList = [
+              { code: "en", fallbackName: "English" },
+              { code: "hi", fallbackName: "Hindi" },
+              { code: "es", fallbackName: "Spanish" },
+              { code: "ja", fallbackName: "Japanese" },
+              { code: "ko", fallbackName: "Korean" },
+              { code: "fr", fallbackName: "French" },
+              { code: "de", fallbackName: "German" },
+            ];
+            const pool = translationLanguages.length > 0 ? translationLanguages : fallbackList;
+            const needle = translationQuery.trim().toLowerCase();
+            const showDefault = !needle || "app language".includes(needle);
+            const filtered = needle
+              ? pool.filter(
+                  (l) =>
+                    l.fallbackName.toLowerCase().includes(needle) ||
+                    l.code.toLowerCase().includes(needle),
+                )
+              : pool;
+            const current = (settings.translationLanguage || "").trim().toLowerCase();
+            const isDefaultSelected = !current || current === "off";
+
+            return (
+              <div className="mt-3 flex flex-col gap-3">
+                <div className="tl-search-wrap">
+                  <svg
+                    className="tl-search-icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m20 20-3.5-3.5" />
+                  </svg>
+                  <ObsidianGlassInput
+                    value={translationQuery}
+                    onChange={(e) => setTranslationQuery(e.target.value)}
+                    placeholder="Search languages"
+                    className="tl-search-input"
+                  />
+                </div>
+                <div className="tl-list" role="listbox" aria-label="Translation languages">
+                  {showDefault && (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isDefaultSelected}
+                      className={`tl-row${isDefaultSelected ? " is-selected" : ""}`}
+                      onClick={() => {
+                        update("translationLanguage", "Off");
+                        setOpenModal(null);
+                      }}
+                    >
+                      <span>App language</span>
+                      {isDefaultSelected && (
+                        <svg
+                          className="tl-check"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M20 6 9 17l-5-5" />
+                        </svg>
+                      )}
+                    </button>
+                  )}
+                  {filtered.map((lang) => {
+                    const selected =
+                      !isDefaultSelected &&
+                      (current === lang.code.toLowerCase() ||
+                        current === lang.fallbackName.toLowerCase());
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={`tl-row${selected ? " is-selected" : ""}`}
+                        onClick={() => {
+                          update("translationLanguage", lang.code);
+                          setOpenModal(null);
+                        }}
+                      >
+                        <span>{lang.fallbackName}</span>
+                        {selected && (
+                          <svg
+                            className="tl-check"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M20 6 9 17l-5-5" />
+                          </svg>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {!showDefault && filtered.length === 0 && (
+                    <div className="tl-empty">No matching languages</div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {openModal === "update" && (
             <p className="mt-2 text-sm text-neutral-300">
