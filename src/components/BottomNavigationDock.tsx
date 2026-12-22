@@ -102,13 +102,7 @@ export function BottomNavigationDock({
   const isLiquidGlass = glassMode === "liquid_glass";
 
   const dockRowRef = useRef<HTMLDivElement | null>(null);
-  const playerCapsuleRef = useRef<HTMLDivElement | null>(null);
   const [dockWidth, setDockWidth] = useState(552);
-  const [beatPalette, setBeatPalette] = useState<[string, string, string]>([
-    "#ff4fd8",
-    "#5e7cff",
-    "#2de2e6",
-  ]);
 
   useEffect(() => {
     const el = dockRowRef.current;
@@ -122,86 +116,6 @@ export function BottomNavigationDock({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  // Extract a vibrant 3-stop palette from the track artwork (falls back to harmonic colors)
-  useEffect(() => {
-    if (!artworkUrl) {
-      setBeatPalette(["#ff4fd8", "#5e7cff", "#2de2e6"]);
-      return;
-    }
-    let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      if (cancelled) return;
-      try {
-        const size = 12;
-        const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-        const buckets: Array<{ r: number; g: number; b: number; sat: number }> = [];
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const max = Math.max(r, g, b);
-          const min = Math.min(r, g, b);
-          const sat = max === 0 ? 0 : (max - min) / max;
-          if (max > 48 && sat > 0.18) {
-            buckets.push({ r, g, b, sat });
-          }
-        }
-        buckets.sort((a, b) => b.sat - a.sat);
-        if (buckets.length >= 3) {
-          const boost = (c: { r: number; g: number; b: number }) => {
-            const max = Math.max(c.r, c.g, c.b, 1);
-            const scale = Math.min(1.35, 245 / max);
-            return `rgb(${Math.round(c.r * scale)}, ${Math.round(c.g * scale)}, ${Math.round(c.b * scale)})`;
-          };
-          const c1 = boost(buckets[0]);
-          const c2 = boost(buckets[Math.floor(buckets.length / 3)]);
-          const c3 = boost(buckets[Math.floor((buckets.length * 2) / 3)]);
-          setBeatPalette([c1, c2, c3]);
-        }
-      } catch {
-        // Cross-origin tainted canvas: keep vibrant fallback palette.
-      }
-    };
-    img.src = artworkUrl;
-    return () => {
-      cancelled = true;
-    };
-  }, [artworkUrl]);
-
-  // Drive smooth GPU-composited 3-side beat glow via CSS custom properties (no re-renders)
-  useEffect(() => {
-    const el = playerCapsuleRef.current;
-    if (!el || !hasTrack || !isPlaying) {
-      if (el) {
-        el.style.setProperty("--dock-beat", "0");
-      }
-      return;
-    }
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      const t = (now - start) / 1000;
-      const kick = Math.pow(Math.max(0, Math.sin(t * 6.08)), 6);
-      const mid = 0.5 + 0.5 * Math.sin(t * 2.45 + 0.9);
-      const shimmer = 0.5 + 0.5 * Math.sin(t * 9.3 + 1.7);
-      const beat = Math.min(1, 0.34 + kick * 0.46 + mid * 0.14 + shimmer * 0.06);
-      const angle = (t * 48 + kick * 22) % 360;
-      el.style.setProperty("--dock-beat", beat.toFixed(3));
-      el.style.setProperty("--dock-glow-angle", `${angle.toFixed(1)}deg`);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [hasTrack, isPlaying]);
 
   const effectiveRoute: "home" | "search" | "library" | "profile" = useMemo(() => {
     if (activeNav === "audio" || activeNav === "sources") return "profile";
@@ -391,17 +305,13 @@ export function BottomNavigationDock({
 
         {/* ── PLAYER CIRCLE / PILL ── */}
         <div
-          ref={playerCapsuleRef}
           data-dock-player-pill="true"
           data-glass-host={isLiquidGlass && playerWidth > 0 ? "" : undefined}
-          className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}${hasTrack && isPlaying ? " is-beat-active" : ""}`}
+          className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
           style={{
             width: `${playerWidth}px`,
             opacity: playerWidth === 0 ? 0 : 1,
             pointerEvents: playerWidth === 0 ? "none" : "auto",
-            ["--dock-c1" as string]: beatPalette[0],
-            ["--dock-c2" as string]: beatPalette[1],
-            ["--dock-c3" as string]: beatPalette[2],
           }}
           role="button"
           tabIndex={playerWidth > 0 ? 0 : -1}
@@ -425,9 +335,6 @@ export function BottomNavigationDock({
             }
           }}
         >
-          {hasTrack && playerWidth > 0 && (
-            <span className="dock-beat-glow" aria-hidden="true" />
-          )}
           {isLiquidGlass && playerWidth > 0 && (
             <GlassLayer
               material="clear"
