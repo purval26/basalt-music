@@ -24,6 +24,9 @@ import {
   GlassModeProvider,
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassInput,
+  ObsidianGlassSearch,
+  ObsidianGlassSelect,
   ObsidianGlassSlider,
   ObsidianGlassSwitch,
   ObsidianGlassTabs,
@@ -32,10 +35,13 @@ import {
   IconClose,
   IconDownload,
   IconHeart,
+  IconLayers,
   IconMax,
   IconMin,
+  IconMusicNote,
   IconPlus,
   IconRestore,
+  IconWaveform,
 } from "./Icons";
 
 type TrackInfo = {
@@ -1143,14 +1149,39 @@ export default function App() {
 
               <ObsidianGlassCard className="p-4">
                 <div className="provider-search" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
-                  <div className="path-row">
-                    <input
-                      id="provider-query"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") void search(); }}
-                      placeholder="Search tracks, albums, artists, or playlists…"
-                    />
+                  <div className="path-row" style={{ alignItems: "center" }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <ObsidianGlassSearch
+                        label="Search"
+                        placeholder="Search tracks, albums, artists, or playlists…"
+                        className="w-full"
+                        tempo="quick"
+                        value={query}
+                        onQueryChange={setQuery}
+                        onFallbackSubmit={(q) => { if (q) void search(q); }}
+                        layers={[
+                          {
+                            value: "tracks",
+                            label: "Tracks",
+                            icon: <IconMusicNote size={15} />,
+                            items: searchSuggestions.map((s) => ({ value: s, label: s })),
+                          },
+                          {
+                            value: "monochrome",
+                            label: "Lossless",
+                            icon: <IconWaveform size={15} />,
+                            items: [],
+                          },
+                          {
+                            value: "sources",
+                            label: "All Sources",
+                            icon: <IconLayers size={15} />,
+                            items: [],
+                          },
+                        ]}
+                        onAction={(item) => void search(item.label)}
+                      />
+                    </div>
                     <ObsidianGlassButton onClick={() => void search()} disabled={!query.trim()}>Search</ObsidianGlassButton>
                   </div>
 
@@ -1329,9 +1360,11 @@ export default function App() {
                 {libraryTab === "playlists" && (
                   <div className="library-body">
                     <div className="path-row">
-                      <input
+                      <ObsidianGlassInput
+                        className="flex-1"
+                        aria-label="New playlist name"
                         value={newPlaylistName}
-                        onChange={(e) => setNewPlaylistName(e.target.value)}
+                        onValueChange={setNewPlaylistName}
                         onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }}
                         placeholder="New playlist name"
                       />
@@ -1626,13 +1659,14 @@ export default function App() {
                 <div className="next-track">
                   <span className="eyebrow">NEXT TRACK / AUTOMIX DECK</span>
                   <div className="path-row">
-                    <input
+                    <ObsidianGlassInput
                       id="next-audio-path"
+                      className="flex-1"
                       aria-label="Next track path"
                       value={nextPath}
-                      onChange={(event) => {
-                        setNextPath(event.target.value);
-                        if (event.target.value.trim()) setNextCandidate(null);
+                      onValueChange={(val) => {
+                        setNextPath(val);
+                        if (val.trim()) setNextCandidate(null);
                       }}
                       placeholder="Local path, or click FADE on any search result"
                       spellCheck={false}
@@ -1658,13 +1692,19 @@ export default function App() {
                   <div className="fade-settings">
                     <label>
                       Transition
-                      <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
-                        <option value="gapless">Gapless</option>
-                        <option value="equal_power">Equal power</option>
-                        <option value="dj_sweep">DJ sweep</option>
-                        <option value="dj_bass_handoff">Bass handoff</option>
-                        <option value="dj_echo_ride">Echo ride</option>
-                      </select>
+                      <ObsidianGlassSelect
+                        ariaLabel="Transition"
+                        value={crossfadeStyle}
+                        options={[
+                          { value: "gapless", label: "Gapless" },
+                          { value: "equal_power", label: "Equal power" },
+                          { value: "dj_sweep", label: "DJ sweep" },
+                          { value: "dj_bass_handoff", label: "Bass handoff" },
+                          { value: "dj_echo_ride", label: "Echo ride" },
+                        ]}
+                        onChange={setCrossfadeStyle}
+                        className="!w-44"
+                      />
                     </label>
                     <div style={{ minWidth: 220, flex: 1 }}>
                       <ObsidianGlassSlider
@@ -1713,15 +1753,16 @@ export default function App() {
                   ))}
                 </div>
                 <div className="path-row">
-                  <input
+                  <ObsidianGlassInput
+                    className="flex-1"
                     aria-label="Self-hosted addon URL"
                     value={providerToggles.addon_url ?? ""}
-                    onChange={(e) => setProviderToggles((v) => ({ ...v, addon_url: e.target.value || null }))}
+                    onValueChange={(val) => setProviderToggles((v) => ({ ...v, addon_url: val || null }))}
                     placeholder="Optional self-hosted addon URL"
                   />
-                  <button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>
+                  <ObsidianGlassButton onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>
                     Apply providers
-                  </button>
+                  </ObsidianGlassButton>
                 </div>
               </div>
 

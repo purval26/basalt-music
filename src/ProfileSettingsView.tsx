@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { IconLayers, IconWaveform } from "./Icons";
+import { ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassCard } from "@/components/liquid-glass/glass-card";
 import {
@@ -676,11 +677,12 @@ export function ProfileSettingsView({
                 <strong>Download Location</strong>
                 <small>{settings.downloadLocation}</small>
               </div>
-              <input
-                className="ps-text-input"
+              <ObsidianGlassInput
+                className="w-72"
+                size="sm"
                 aria-label="Download Location"
                 value={settings.downloadLocation}
-                onChange={(e) => update("downloadLocation", e.target.value)}
+                onValueChange={(val) => update("downloadLocation", val)}
               />
             </div>
           </SectionSurface>

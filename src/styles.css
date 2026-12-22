@@ -4601,6 +4601,28 @@ body {
   background: #0a0a0a;
 }
 
+.obs-frosted-input {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #f0ebe1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.obs-frosted-input:focus {
+  border-color: rgba(194, 186, 174, 0.55);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.obs-frosted-input.obs-mode-pure_oled {
+  background: #121212;
+  border-color: #242424;
+}
+
 .ps-fallback-select {
   background: rgba(255, 255, 255, 0.07);
   color: #f0ebe1;

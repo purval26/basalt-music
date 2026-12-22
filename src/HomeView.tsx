@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
-import { IconPlay, IconSearch, IconUser } from "./Icons";
+import { IconMusicNote, IconPlay, IconSearch, IconUser } from "./Icons";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassSearch,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 
@@ -117,17 +118,34 @@ export function HomeView({
         </div>
 
         <div className="home-ref-actions">
-          <div className="home-inline-search">
-            <IconSearch size={15} className="home-search-icon" />
-            <input
-              value={quickQuery}
-              onChange={(e) => setQuickQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && quickQuery.trim()) onGoSearch(quickQuery.trim());
-              }}
-              placeholder="Search tracks, artists…"
-            />
-          </div>
+          <ObsidianGlassSearch
+            label="Quick search"
+            placeholder="Search tracks, artists…"
+            className="w-72"
+            tempo="quick"
+            value={quickQuery}
+            onQueryChange={setQuickQuery}
+            onFallbackSubmit={(q) => { if (q) onGoSearch(q); }}
+            layers={[
+              {
+                value: "tracks",
+                label: "Tracks",
+                icon: <IconMusicNote size={15} />,
+                items: shelves.flatMap((s) => s.tracks).slice(0, 8).map((t) => ({
+                  value: t.video_id,
+                  label: t.title,
+                  description: t.uploader,
+                })),
+              },
+              {
+                value: "search",
+                label: "Search All",
+                icon: <IconSearch size={15} />,
+                items: [],
+              },
+            ]}
+            onAction={(item) => onGoSearch(item.label)}
+          />
           <ObsidianGlassButton
             className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0"
             onClick={onGoProfile}

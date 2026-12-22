@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassInput,
+  ObsidianGlassSelect,
   ObsidianGlassSlider,
   ObsidianGlassSwitch,
 } from "@/components/liquid-glass/ObsidianGlass";
@@ -374,51 +376,61 @@ export function AudioDspPanel({
       <div className="jadoo-grid">
         <label className="jadoo-select">
           Output mode
-          <select
+          <ObsidianGlassSelect
+            ariaLabel="Output mode"
             value={outputMode}
-            onChange={(e) => void switchOutputMode(e.target.value as AudioOutputMode)}
-          >
-            <option value="shared">Shared (CPAL)</option>
-            <option value="wasapiExclusive">WASAPI Exclusive</option>
-          </select>
+            options={[
+              { value: "shared", label: "Shared (CPAL)" },
+              { value: "wasapiExclusive", label: "WASAPI Exclusive" },
+            ]}
+            onChange={(val) => void switchOutputMode(val as AudioOutputMode)}
+            className="!w-full"
+          />
         </label>
 
         <label className="jadoo-select">
           Surround
-          <select
+          <ObsidianGlassSelect
+            ariaLabel="Surround"
             value={settings.surroundMode}
-            onChange={(e) =>
-              updateSettings({ surroundMode: e.target.value as SurroundMode })
-            }
-          >
-            <option value="off">Off</option>
-            <option value="traditional">Traditional</option>
-            <option value="front">Front</option>
-            <option value="wide">Wide</option>
-          </select>
+            options={[
+              { value: "off", label: "Off" },
+              { value: "traditional", label: "Traditional" },
+              { value: "front", label: "Front" },
+              { value: "wide", label: "Wide" },
+            ]}
+            onChange={(val) => updateSettings({ surroundMode: val as SurroundMode })}
+            className="!w-full"
+          />
         </label>
 
         <label className="jadoo-select">
           DBFB Bass
-          <select
+          <ObsidianGlassSelect
+            ariaLabel="DBFB Bass"
             value={settings.dbfbMode}
-            onChange={(e) => updateSettings({ dbfbMode: e.target.value as DbfbMode })}
-          >
-            <option value="off">Off</option>
-            <option value="normal">Normal (+3.5 dB)</option>
-            <option value="high">High (+6.5 dB)</option>
-          </select>
+            options={[
+              { value: "off", label: "Off" },
+              { value: "normal", label: "Normal (+3.5 dB)" },
+              { value: "high", label: "High (+6.5 dB)" },
+            ]}
+            onChange={(val) => updateSettings({ dbfbMode: val as DbfbMode })}
+            className="!w-full"
+          />
         </label>
 
         <label className="jadoo-select">
           HDR Mode
-          <select
+          <ObsidianGlassSelect
+            ariaLabel="HDR Mode"
             value={settings.hdrMode}
-            onChange={(e) => updateSettings({ hdrMode: e.target.value as HdrMode })}
-          >
-            <option value="pure">Pure</option>
-            <option value="restoration">Restoration</option>
-          </select>
+            options={[
+              { value: "pure", label: "Pure" },
+              { value: "restoration", label: "Restoration" },
+            ]}
+            onChange={(val) => updateSettings({ hdrMode: val as HdrMode })}
+            className="!w-full"
+          />
         </label>
       </div>
 
@@ -510,18 +522,13 @@ export function AudioDspPanel({
         <div className="jadoo-sliders analog-rack">
           <label className="jadoo-select">
             Pultec Hz
-            <select
-              value={settings.pultecFreqIndex}
-              onChange={(e) =>
-                updateSettings({ pultecFreqIndex: Number(e.target.value) })
-              }
-            >
-              {PULTEC_LABELS.map((label, idx) => (
-                <option key={label} value={idx}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <ObsidianGlassSelect
+              ariaLabel="Pultec Hz"
+              value={String(settings.pultecFreqIndex)}
+              options={PULTEC_LABELS.map((label, idx) => ({ value: String(idx), label }))}
+              onChange={(val) => updateSettings({ pultecFreqIndex: Number(val) })}
+              className="!w-full"
+            />
           </label>
           <ObsidianGlassSlider
             label={`Boost ${(settings.pultecBoost * 8).toFixed(1)} dB`}
@@ -582,19 +589,21 @@ export function AudioDspPanel({
         <div className="jadoo-grid">
           <label className="jadoo-select">
             Device type
-            <select
+            <ObsidianGlassSelect
+              ariaLabel="Device type"
               value={profiles?.sessionState.deviceType ?? "general"}
-              onChange={(e) =>
+              options={(Object.keys(DEVICE_TYPE_LABELS) as DspDeviceType[]).map((k) => ({
+                value: k,
+                label: DEVICE_TYPE_LABELS[k],
+              }))}
+              onChange={(val) =>
                 void updateDeviceProfile(
-                  e.target.value as DspDeviceType,
+                  val as DspDeviceType,
                   profiles?.sessionState.deviceQualityTier ?? 0.5
                 )
               }
-            >
-              {(Object.keys(DEVICE_TYPE_LABELS) as DspDeviceType[]).map((k) => (
-                <option key={k} value={k}>{DEVICE_TYPE_LABELS[k]}</option>
-              ))}
-            </select>
+              className="!w-full"
+            />
           </label>
           <ObsidianGlassSlider
             label={`Driver quality ${Math.round((profiles?.sessionState.deviceQualityTier ?? 0.5) * 100)}%`}
@@ -611,12 +620,13 @@ export function AudioDspPanel({
           />
         </div>
         <div className="path-row">
-          <input
+          <ObsidianGlassInput
+            className="flex-1"
+            aria-label="Preset name"
             placeholder="Preset name (e.g. Warm Bass)"
             value={presetName}
-            onChange={(e) => setPresetName(e.target.value)}
+            onValueChange={setPresetName}
             onKeyDown={(e) => { if (e.key === "Enter") void handleSavePreset(); }}
-            style={{ flex: 1 }}
           />
           <ObsidianGlassButton onClick={() => void handleSavePreset()} disabled={!presetName.trim()}>
             Save Preset

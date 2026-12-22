@@ -22,6 +22,9 @@ import {
 import { GlassBadge } from "./glass-badge";
 import { GlassButton, type GlassButtonSize } from "./glass-button";
 import { GlassCard } from "./glass-card";
+import { GlassInput, type GlassInputProps } from "./glass-input";
+import { GlassSearch, type GlassSearchProps } from "./glass-search";
+import { GlassSelect, type GlassSelectOption } from "./glass-select";
 import {
   GlassMenu,
   GlassMenuCheckboxItem,
@@ -274,6 +277,137 @@ export function ObsidianGlassSlider({
       step={step}
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
+    />
+  );
+}
+
+export function ObsidianGlassInput({
+  className = "",
+  size = "md",
+  clearable = true,
+  start,
+  end,
+  clearLabel,
+  shake,
+  material,
+  tint,
+  blur,
+  optics,
+  inputClassName,
+  onValueChange,
+  ...rest
+}: GlassInputProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassInput
+        size={size}
+        clearable={clearable}
+        start={start}
+        end={end}
+        clearLabel={clearLabel}
+        shake={shake}
+        material={material}
+        tint={tint}
+        blur={blur}
+        optics={optics}
+        className={className}
+        inputClassName={inputClassName}
+        onValueChange={onValueChange}
+        {...rest}
+      />
+    );
+  }
+  return (
+    <input
+      className={`obs-frosted-input obs-mode-${mode} ${className}`}
+      onChange={(e) => {
+        rest.onChange?.(e);
+        onValueChange?.(e.target.value, e as unknown as never);
+      }}
+      value={rest.value}
+      defaultValue={rest.defaultValue}
+      placeholder={rest.placeholder}
+      type={rest.type}
+      disabled={rest.disabled}
+      spellCheck={rest.spellCheck}
+      id={rest.id}
+      aria-label={rest["aria-label"]}
+      onKeyDown={rest.onKeyDown}
+    />
+  );
+}
+
+export function ObsidianGlassSelect({
+  value,
+  options,
+  onChange,
+  label = "",
+  ariaLabel,
+  className = "!w-48",
+}: {
+  value: string;
+  options: GlassSelectOption[];
+  onChange: (next: string) => void;
+  label?: ReactNode;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassSelect
+        label={label}
+        value={value}
+        options={options}
+        onValueChange={(next) => {
+          if (next) onChange(next);
+        }}
+        className={`!gap-0 ${className}`}
+      />
+    );
+  }
+  return (
+    <select
+      className="ps-fallback-select"
+      aria-label={ariaLabel || (typeof label === "string" && label ? label : "Select")}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      {options.map((o) => (
+        <option key={o.value} value={o.value} disabled={o.disabled}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function ObsidianGlassSearch({
+  value,
+  onFallbackSubmit,
+  className = "",
+  ...props
+}: GlassSearchProps & {
+  value?: string;
+  onFallbackSubmit?: (query: string) => void;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return <GlassSearch className={className} {...props} />;
+  }
+  return (
+    <input
+      className={`obs-frosted-input obs-mode-${mode} ${className}`}
+      aria-label={props.label}
+      placeholder={props.placeholder}
+      value={value ?? ""}
+      onChange={(e) => props.onQueryChange?.(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && onFallbackSubmit) {
+          onFallbackSubmit((value ?? "").trim());
+        }
+      }}
     />
   );
 }
