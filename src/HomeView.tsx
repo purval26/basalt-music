@@ -12,6 +12,7 @@ type HistoryTrack = {
   video_id: string;
   title: string;
   uploader: string;
+  thumbnail_url?: string;
   play_count: number;
   last_source: string;
   timestamp_ms: number;
@@ -193,6 +194,7 @@ export function HomeView({
                   onClick={() => handlePlay(track)}
                 >
                   <TrackArt
+                    src={track.thumbnail_url}
                     videoId={track.video_id}
                     source={track.last_source}
                     title={track.title}
@@ -235,6 +237,7 @@ export function HomeView({
                     >
                       <div className="home-compact-art">
                         <TrackArt
+                          src={track.thumbnail_url}
                           videoId={track.video_id}
                           source={track.last_source}
                           title={track.title}
@@ -281,6 +284,7 @@ export function HomeView({
                 >
                   <div className="home-std-art">
                     <TrackArt
+                      src={track.thumbnail_url}
                       videoId={track.video_id}
                       source={track.last_source}
                       title={track.title}

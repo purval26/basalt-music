@@ -163,7 +163,7 @@ impl Database {
             ON CONFLICT(videoId) DO UPDATE SET
                 title = excluded.title,
                 uploader = excluded.uploader,
-                thumbnailUrl = excluded.thumbnailUrl,
+                thumbnailUrl = CASE WHEN excluded.thumbnailUrl != '' THEN excluded.thumbnailUrl ELSE history.thumbnailUrl END,
                 timestampMs = excluded.timestampMs,
                 timestampStr = excluded.timestampStr,
                 playCount = history.playCount + 1,
