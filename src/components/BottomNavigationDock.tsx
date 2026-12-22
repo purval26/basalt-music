@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconHome, IconLibrary, IconNext, IconPause, IconPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
 import { GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
+import { GlassLens } from "./liquid-glass/glass-lens";
 import { useGlassMode } from "./liquid-glass/ObsidianGlass";
 
 export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
@@ -26,29 +27,29 @@ const CIRCLE_SIZE_PX = 58;
 const DOCK_GLASS_OPTICS: GlassOptics = {
   bendMode: "radial",
   borderColor: "#ffffff",
-  borderAlpha: 0.38,
-  borderWidth: 1,
+  borderAlpha: 0.35,
+  borderWidth: 0.95,
   outlineColor: "#000000",
-  outlineAlpha: 0.25,
+  outlineAlpha: 0.22,
   outlineWidth: 0.2,
   frostMix: 1,
   frostEdge: 1,
-  saturation: 1.65,
-  refraction: 1.15,
-  bendDepth: 0.78,
-  bendCurve: 10,
-  dispersion: 0.08,
+  saturation: 1.6,
+  refraction: 1.1,
+  bendDepth: 0.72,
+  bendCurve: 11,
+  dispersion: 0.04,
   magnify: 0,
-  light: 0.35,
+  light: 0.25,
   cursorLight: true,
   shadow: 0,
   dark: {
     tintColor: "#141418",
-    tint: 0.46,
+    tint: 0.50,
     borderColor: "#ffffff",
-    borderAlpha: 0.42,
+    borderAlpha: 0.38,
     outlineColor: "#000000",
-    outlineAlpha: 0.28,
+    outlineAlpha: 0.24,
   },
 };
 
@@ -168,180 +169,6 @@ export function BottomNavigationDock({
           ? expandedWidth
           : CIRCLE_SIZE_PX;
 
-  // Liquid Selection Pill spring physics state
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const [pillPos, setPillPos] = useState(selectedIndex);
-  const [isDragging, setIsDragging] = useState(false);
-  const [liquidPresence, setLiquidPresence] = useState(0);
-  const [stretch, setStretch] = useState(0);
-
-  const dragStateRef = useRef<{
-    active: boolean;
-    pointerId: number;
-    startX: number;
-    startIndex: number;
-    hasDragged: boolean;
-    lastX: number;
-    lastT: number;
-    velocityX: number;
-  } | null>(null);
-
-  const animRef = useRef<number | null>(null);
-  const posRef = useRef(selectedIndex);
-  const velRef = useRef(0);
-  const targetRef = useRef(selectedIndex);
-  const presenceRef = useRef(0);
-
-  const stopAnim = useCallback(() => {
-    if (animRef.current !== null) {
-      cancelAnimationFrame(animRef.current);
-      animRef.current = null;
-    }
-  }, []);
-
-  const animatePillTo = useCallback(
-    (target: number, initialVel = 0) => {
-      stopAnim();
-      targetRef.current = target;
-      velRef.current = initialVel;
-      presenceRef.current = Math.max(presenceRef.current, 0.9);
-      let lastTime = performance.now();
-
-      const step = (now: number) => {
-        const dt = Math.min(0.04, Math.max(0.001, (now - lastTime) / 1000));
-        lastTime = now;
-
-        const stiffness = 260;
-        const damping = 22;
-        const x = posRef.current - targetRef.current;
-        const acc = -stiffness * x - damping * velRef.current;
-        velRef.current += acc * dt;
-        posRef.current += velRef.current * dt;
-
-        presenceRef.current = Math.max(0, presenceRef.current - dt * 2.4);
-        const dynamicStretch = Math.min(0.16, Math.abs(velRef.current) * 0.025);
-
-        setPillPos(posRef.current);
-        setLiquidPresence(presenceRef.current);
-        setStretch(dynamicStretch);
-
-        const settled = Math.abs(x) < 0.003 && Math.abs(velRef.current) < 0.01 && presenceRef.current < 0.01;
-        if (settled) {
-          posRef.current = targetRef.current;
-          velRef.current = 0;
-          presenceRef.current = 0;
-          setPillPos(targetRef.current);
-          setLiquidPresence(0);
-          setStretch(0);
-          animRef.current = null;
-          return;
-        }
-        animRef.current = requestAnimationFrame(step);
-      };
-
-      animRef.current = requestAnimationFrame(step);
-    },
-    [stopAnim]
-  );
-
-  useEffect(() => {
-    if (!isDragging && Math.abs(targetRef.current - selectedIndex) > 0.005) {
-      animatePillTo(selectedIndex);
-    }
-  }, [selectedIndex, isDragging, animatePillTo]);
-
-  useEffect(() => stopAnim, [stopAnim]);
-
-  const handleTabsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (navState === "PLAYER_EXPANDED") return;
-    const el = trackRef.current;
-    if (!el) return;
-    el.setPointerCapture(e.pointerId);
-    stopAnim();
-    dragStateRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startIndex: posRef.current,
-      hasDragged: false,
-      lastX: e.clientX,
-      lastT: performance.now(),
-      velocityX: 0,
-    };
-  };
-
-  const handleTabsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
-    const el = trackRef.current;
-    if (!drag || !drag.active || drag.pointerId !== e.pointerId || !el) return;
-
-    const rect = el.getBoundingClientRect();
-    const tabWidth = Math.max(1, rect.width / NAV_ITEMS.length);
-    const totalDeltaX = e.clientX - drag.startX;
-
-    if (!drag.hasDragged && Math.abs(totalDeltaX) > 6) {
-      drag.hasDragged = true;
-      setIsDragging(true);
-      presenceRef.current = 1;
-      setLiquidPresence(1);
-    }
-
-    if (drag.hasDragged) {
-      const now = performance.now();
-      const dt = Math.max(1, now - drag.lastT) / 1000;
-      drag.velocityX = (e.clientX - drag.lastX) / dt;
-      drag.lastX = e.clientX;
-      drag.lastT = now;
-
-      const maxIndex = NAV_ITEMS.length - 1;
-      const raw = drag.startIndex + totalDeltaX / tabWidth;
-      // Keep inside bounds with subtle edge resistance (never overflowing out of capsule)
-      const clamped = Math.max(-0.08, Math.min(maxIndex + 0.08, raw));
-
-      posRef.current = clamped;
-      setPillPos(clamped);
-      const s = Math.min(0.14, Math.abs(drag.velocityX / tabWidth) * 0.022);
-      setStretch(s);
-    }
-  };
-
-  const handleTabsPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
-    const el = trackRef.current;
-    if (!drag || drag.pointerId !== e.pointerId || !el) return;
-    if (el.hasPointerCapture(e.pointerId)) {
-      el.releasePointerCapture(e.pointerId);
-    }
-    dragStateRef.current = null;
-
-    const rect = el.getBoundingClientRect();
-    const tabWidth = Math.max(1, rect.width / NAV_ITEMS.length);
-
-    if (!drag.hasDragged) {
-      const relX = e.clientX - rect.left;
-      const tapIndex = Math.max(0, Math.min(NAV_ITEMS.length - 1, Math.floor(relX / tabWidth)));
-      if (tapIndex !== selectedIndex) {
-        onSelectNav(NAV_ITEMS[tapIndex].id);
-      }
-      animatePillTo(tapIndex);
-    } else {
-      setIsDragging(false);
-      const maxIndex = NAV_ITEMS.length - 1;
-      const cur = posRef.current;
-      const velTabs = drag.velocityX / tabWidth;
-      const target =
-        drag.velocityX > 600
-          ? Math.min(maxIndex, Math.floor(cur) + 1)
-          : drag.velocityX < -600
-            ? Math.max(0, Math.floor(cur))
-            : Math.max(0, Math.min(maxIndex, Math.round(cur)));
-      if (target !== selectedIndex) {
-        onSelectNav(NAV_ITEMS[target].id);
-      }
-      animatePillTo(target, velTabs * 0.35);
-    }
-  };
-
   // Quantized ring progress (240 steps, exact Android constant)
   const ringStep = quantizeRingStep(positionMs, durationMs);
   const ringFraction = ringStep / MINI_PLAYER_RING_STEPS;
@@ -363,7 +190,7 @@ export function BottomNavigationDock({
         className="obsidian-nav-dock"
         style={{ gap: `${currentGap}px` }}
       >
-        {/* ── TABS PILL / CIRCLE ── */}
+        {/* ── TABS PILL / CIRCLE (powered by real bilalgursen/liquid-glass GlassLens) ── */}
         <div
           data-glass-host={isLiquidGlass && tabsWidth > 0 ? "" : undefined}
           className={`dock-capsule dock-tabs-capsule rounded-full${tabsIsCircle ? " is-circle" : " is-expanded"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
@@ -378,7 +205,7 @@ export function BottomNavigationDock({
           {isLiquidGlass && tabsWidth > 0 && (
             <GlassLayer
               material="clear"
-              tint={0.46}
+              tint={0.50}
               blur={4}
               live={isMorphing}
               swell={false}
@@ -386,68 +213,53 @@ export function BottomNavigationDock({
             />
           )}
 
-          {/* Expanded tabs bar (padding wrapper ensures pill stays 100% inside track!) */}
+          {/* Expanded tabs bar: GlassLens sits as FIRST child of relative isolate tablist */}
           <div
             className={`dock-tabs-expanded${tabsIsCircle ? " is-hidden" : ""}`}
             aria-hidden={tabsIsCircle}
           >
             <div
-              ref={trackRef}
-              className="dock-tabs-track"
-              onPointerDown={handleTabsPointerDown}
-              onPointerMove={handleTabsPointerMove}
-              onPointerUp={handleTabsPointerUp}
-              onPointerCancel={handleTabsPointerUp}
+              role="tablist"
+              aria-label="Primary navigation"
+              aria-orientation="horizontal"
+              className="relative isolate flex h-full w-full items-center gap-1 rounded-full"
             >
-              {/* LiquidSelectionPill — strictly inside .dock-tabs-track so it NEVER overflows */}
-              <div
-                className={`dock-liquid-pill${isLiquidGlass ? " is-glass" : ""}${liquidPresence > 0.04 ? " is-lifted" : ""}`}
-                aria-hidden="true"
-                style={{
-                  width: `${100 / NAV_ITEMS.length}%`,
-                  transform: `translate3d(${pillPos * 100}%, 0, 0) scale(${1 + 0.04 * liquidPresence + stretch * 0.45}, ${1 + 0.04 * liquidPresence - stretch * 0.28})`,
-                }}
+              <GlassLens
+                value={effectiveRoute}
+                orientation="horizontal"
+                disabled={!isLiquidGlass || tabsIsCircle}
               />
 
-              {NAV_ITEMS.map((item, idx) => {
-                const dist = Math.abs(pillPos - idx);
-                const progress = Math.max(0, Math.min(1, 1 - dist));
+              {NAV_ITEMS.map((item) => {
                 const Icon = item.Icon;
-                const isActive = idx === selectedIndex;
+                const isActive = item.id === effectiveRoute;
 
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    className={`dock-tab-btn${isActive ? " active" : ""}`}
+                    role="tab"
+                    aria-selected={isActive}
                     aria-label={item.title}
-                    aria-current={isActive ? "page" : undefined}
                     title={item.title}
-                    onClick={(e) => e.preventDefault()}
+                    onClick={() => onSelectNav(item.id)}
+                    className={`relative inline-flex h-full flex-1 min-w-0 cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] [&_svg]:shrink-0 ${
+                      isActive
+                        ? "text-[#F0EBE1] [[data-glass-traveling]_&]:text-neutral-400"
+                        : "text-neutral-400 hover:text-white"
+                    }`}
                   >
-                    <span
-                      className="dock-tab-inner"
-                      style={{
-                        transform: `scale(${1 + 0.1 * progress})`,
-                      }}
-                    >
+                    {isActive && (
                       <span
-                        className="dock-tab-icon-wrap"
-                        style={{
-                          color: progress > 0.45 ? "#F0EBE1" : "#7E7E8A",
-                          filter: progress > 0.45 ? "drop-shadow(0 0 8px rgba(240, 235, 225, 0.42))" : "none",
-                        }}
-                      >
-                        <Icon size={22} strokeWidth={isActive ? 2.15 : 1.75} />
-                      </span>
+                        aria-hidden="true"
+                        data-glass-highlight=""
+                        className="absolute inset-0 rounded-full bg-white/15 dark:bg-neutral-700/85 [[data-glass-moving]_&]:opacity-0"
+                      />
+                    )}
+                    <span className="relative z-20 inline-flex items-center justify-center gap-1.5">
+                      <Icon size={22} strokeWidth={isActive ? 2.15 : 1.75} />
                       {showTabLabels && (
-                        <span
-                          className="dock-tab-label"
-                          style={{
-                            opacity: Math.max(0, (progress - 0.3) / 0.7),
-                            maxWidth: progress > 0.1 ? 68 : 0,
-                          }}
-                        >
+                        <span className="text-[13px] font-bold tracking-tight">
                           {item.title}
                         </span>
                       )}
@@ -525,7 +337,7 @@ export function BottomNavigationDock({
           {isLiquidGlass && playerWidth > 0 && (
             <GlassLayer
               material="clear"
-              tint={0.46}
+              tint={0.50}
               blur={4}
               live={isMorphing}
               swell={false}
