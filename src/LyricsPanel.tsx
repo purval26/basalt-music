@@ -366,7 +366,7 @@ export function LyricsPanel({
                 album: target.album || null,
                 sources: prefs.sources.length > 0 ? prefs.sources : null,
                 order: prefs.order.length > 0 ? prefs.order : null,
-                prioritizeSyllableSync: true,
+                prioritizeSyllableSync: loadObsidianSettings().prioritizeSyllableSync ?? true,
               },
             })
           : await invoke<LyricsResult | null>("fetch_lyrics_from_source", {

@@ -44,6 +44,7 @@ export type ObsidianSettings = {
   prioritizeVideoCanvas: boolean;
   reducedEffects: boolean;
   syncedLyrics: boolean;
+  prioritizeSyllableSync: boolean;
   blurUnfocusedLyrics: boolean;
   lyricsSources: string[];
   translationLanguage: string;
@@ -75,6 +76,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   prioritizeVideoCanvas: true,
   reducedEffects: false,
   syncedLyrics: true,
+  prioritizeSyllableSync: true,
   blurUnfocusedLyrics: true,
   lyricsSources: [
     "lrc.red",
@@ -449,11 +451,39 @@ export function ProfileSettingsView({
     return () => window.clearInterval(timer);
   }, [activeSubPage]);
   const [openModal, setOpenModal] = useState<
-    null | "lyrics_sources" | "translation_language" | "update" | "about"
+    null | "lyrics_sources" | "translation_language" | "spotify_canvas" | "update" | "about"
   >(null);
   const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<{
+    spotifySpDcSet: boolean;
+    spotifyTokenReady: boolean;
+    monochromeSessionReady: boolean;
+    youtubeLoggedIn: boolean;
+  } | null>(null);
+  const [authBusy, setAuthBusy] = useState<null | "youtube" | "monochrome" | "spotify">(null);
+  const [spDcInput, setSpDcInput] = useState("");
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setStatusNote(msg);
+    window.setTimeout(() => setStatusNote((prev) => (prev === msg ? null : prev)), 3000);
+  };
+
+  const refreshAuthStatus = () => {
+    void invoke<{
+      spotifySpDcSet: boolean;
+      spotifyTokenReady: boolean;
+      monochromeSessionReady: boolean;
+      youtubeLoggedIn: boolean;
+    }>("get_auth_bridge_status")
+      .then(setAuthStatus)
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshAuthStatus();
+  }, [activeSubPage]);
 
   const subPageTitles: Record<Exclude<typeof activeSubPage, null>, string> = {
     playback: "Playback",
@@ -547,6 +577,40 @@ export function ProfileSettingsView({
 
         {activeSubPage === null && (
           <>
+            {/* ACCOUNT (matches reference ProfileScreen.kt YouTube sign-in UX) */}
+            <section className="ps-section">
+              <div className="ps-section-title">ACCOUNT</div>
+              <SectionSurface glassMode={glassMode}>
+                <ActionRow
+                  glassMode={glassMode}
+                  title="YouTube Music"
+                  subtitle={
+                    authStatus?.youtubeLoggedIn
+                      ? "Signed in · Personalized feed & playlists active"
+                      : "Sign in with Google to load your YouTube Music library"
+                  }
+                  actionLabel={
+                    authBusy === "youtube"
+                      ? "Signing in…"
+                      : authStatus?.youtubeLoggedIn
+                        ? "Re-sign in"
+                        : "Sign in"
+                  }
+                  onClick={() => {
+                    if (authBusy !== null) return;
+                    setAuthBusy("youtube");
+                    void invoke("login_youtube_music")
+                      .then(() => {
+                        refreshAuthStatus();
+                        showToast("Signed in to YouTube Music");
+                      })
+                      .catch((err) => showToast(String(err)))
+                      .finally(() => setAuthBusy(null));
+                  }}
+                />
+              </SectionSurface>
+            </section>
+
             {/* SETTINGS CATEGORY PAGES (1:1 ProfileScreen.kt order) */}
             <section className="ps-section">
               <SectionSurface glassMode={glassMode}>
@@ -840,9 +904,29 @@ export function ProfileSettingsView({
             <ActionRow
               glassMode={glassMode}
               title="Native Lossless Session"
-              subtitle="Configure and verify Monochrome lossless session tokens"
-              actionLabel="Auth Bridge"
-              onClick={onOpenSources}
+              subtitle={
+                authStatus?.monochromeSessionReady
+                  ? "Verified · Lossless session active"
+                  : "Unverified · Verify to unlock Native Lossless streams"
+              }
+              actionLabel={
+                authBusy === "monochrome"
+                  ? "Verifying…"
+                  : authStatus?.monochromeSessionReady
+                    ? "Re-verify"
+                    : "Verify"
+              }
+              onClick={() => {
+                if (authBusy !== null) return;
+                setAuthBusy("monochrome");
+                void invoke("solve_monochrome_turnstile", { interactive: true })
+                  .then(() => {
+                    refreshAuthStatus();
+                    showToast("Native Lossless session verified");
+                  })
+                  .catch((err) => showToast(String(err)))
+                  .finally(() => setAuthBusy(null));
+              }}
             />
           </SectionSurface>
         </section>
@@ -952,9 +1036,18 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="Set up Spotify Canvas"
-                  subtitle="Paste your sp_dc cookie in Sources → Auth Bridge"
-                  actionLabel="Configure"
-                  onClick={onOpenSources}
+                  subtitle={
+                    authStatus?.spotifyTokenReady
+                      ? "Connected · Canvas video loops active"
+                      : authStatus?.spotifySpDcSet
+                        ? "sp_dc saved · Token ready to refresh"
+                        : "Add your sp_dc cookie to enable Canvas video loops"
+                  }
+                  actionLabel={authStatus?.spotifyTokenReady ? "Update" : "Set up"}
+                  onClick={() => {
+                    setSpDcInput("");
+                    setOpenModal("spotify_canvas");
+                  }}
                 />
                 <ToggleRow
                   glassMode={glassMode}
@@ -982,6 +1075,14 @@ export function ProfileSettingsView({
             />
             {settings.syncedLyrics && (
               <>
+                <ToggleRow
+                  glassMode={glassMode}
+                  indent
+                  title="Prioritize word-by-word sync"
+                  subtitle="Wait for syllable-synced lyrics before falling back to line-synced"
+                  checked={settings.prioritizeSyllableSync}
+                  onChange={(v) => update("prioritizeSyllableSync", v)}
+                />
                 <ToggleRow
                   glassMode={glassMode}
                   indent
@@ -1078,19 +1179,58 @@ export function ProfileSettingsView({
               ? "Lyrics Sources"
               : openModal === "translation_language"
                 ? "Translation language"
-                : openModal === "update"
-                  ? "Check Update"
-                  : "About Obsidian Desktop"}
+                : openModal === "spotify_canvas"
+                  ? "Spotify Canvas"
+                  : openModal === "update"
+                    ? "Check Update"
+                    : "About Obsidian Desktop"}
           </GlassDialogTitle>
           <GlassDialogDescription>
             {openModal === "lyrics_sources"
               ? "Choose active providers queried for synced lyrics."
               : openModal === "translation_language"
                 ? "Search and pick the language lyrics translate into."
-                : openModal === "update"
-                  ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
-                  : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
+                : openModal === "spotify_canvas"
+                  ? "Paste your Spotify sp_dc cookie to enable looping Canvas video artwork. Regular playback does not need this."
+                  : openModal === "update"
+                    ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
+                    : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
           </GlassDialogDescription>
+
+          {openModal === "spotify_canvas" && (
+            <div className="mt-3 flex flex-col gap-3">
+              <ObsidianGlassInput
+                type="password"
+                value={spDcInput}
+                onChange={(e) => setSpDcInput(e.target.value)}
+                placeholder="Paste Spotify sp_dc cookie"
+                spellCheck={false}
+              />
+              <div className="flex items-center gap-2">
+                <GlassButton
+                  variant="solid"
+                  disabled={authBusy !== null || !spDcInput.trim()}
+                  onClick={() => {
+                    if (authBusy !== null || !spDcInput.trim()) return;
+                    setAuthBusy("spotify");
+                    const cookie = spDcInput.trim();
+                    void invoke("set_spotify_sp_dc", { spDc: cookie })
+                      .then(() => invoke("harvest_spotify_token"))
+                      .then(() => {
+                        setSpDcInput("");
+                        refreshAuthStatus();
+                        showToast("Spotify Canvas connected");
+                        setOpenModal(null);
+                      })
+                      .catch((err) => showToast(String(err)))
+                      .finally(() => setAuthBusy(null));
+                  }}
+                >
+                  {authBusy === "spotify" ? "Connecting…" : "Save & Connect"}
+                </GlassButton>
+              </div>
+            </div>
+          )}
 
           {openModal === "lyrics_sources" && (
             <div className="mt-3 flex flex-col gap-1 max-h-[340px] overflow-y-auto pr-1">

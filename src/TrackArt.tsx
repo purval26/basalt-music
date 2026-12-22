@@ -1,6 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const SETTINGS_STORAGE_KEY = "obsidian.settings.v1";
+
+type ArtworkTransition = "fade" | "slide" | "scale" | "none";
+
+function readArtworkTransition(): ArtworkTransition {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return "fade";
+    const parsed = JSON.parse(raw) as {
+      musicChangeTransition?: ArtworkTransition;
+      reducedEffects?: boolean;
+    };
+    if (parsed?.reducedEffects) return "none";
+    const mode = parsed?.musicChangeTransition;
+    if (mode === "fade" || mode === "slide" || mode === "scale" || mode === "none") {
+      return mode;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "fade";
+}
 
 export function resolveArtworkUrl(
   thumbnailUrl?: string | null,
@@ -25,6 +47,7 @@ type Props = {
   title?: string;
   className?: string;
   placeholderClassName?: string;
+  transition?: ArtworkTransition;
 };
 
 export function TrackArt({
@@ -34,13 +57,24 @@ export function TrackArt({
   title = "",
   className = "art-thumb",
   placeholderClassName = "art-thumb-fallback",
+  transition,
 }: Props) {
   const resolved = resolveArtworkUrl(src, videoId, source);
   const [failed, setFailed] = useState(false);
+  const [animClass, setAnimClass] = useState<string>("");
+  const prevResolvedRef = useRef<string | null>(resolved);
 
   useEffect(() => {
     setFailed(false);
-  }, [resolved]);
+    if (prevResolvedRef.current === resolved) return;
+    prevResolvedRef.current = resolved;
+    const mode = transition ?? readArtworkTransition();
+    if (mode === "none" || !resolved) {
+      setAnimClass("");
+      return;
+    }
+    setAnimClass(`obs-art-enter-${mode}`);
+  }, [resolved, transition]);
 
   if (!resolved || failed) {
     const letter = (title.trim()[0] || "O").toUpperCase();
@@ -53,9 +87,10 @@ export function TrackArt({
 
   return (
     <img
+      key={resolved}
       src={resolved}
       alt={title || "Track artwork"}
-      className={className}
+      className={animClass ? `${className} ${animClass}` : className}
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
