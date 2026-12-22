@@ -15,6 +15,7 @@ import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
 import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView";
 import { BottomNavigationDock } from "./components/BottomNavigationDock";
+import { EdgeBeatAura } from "./components/EdgeBeatAura";
 import {
   LiquidGlassDefs,
   useLiquidGlassPointer,
@@ -2236,6 +2237,12 @@ export default function App() {
           </aside>
         )}
       </div>
+
+      <EdgeBeatAura
+        active={!nowPlayingOpen && Boolean(effectiveCurrentTrack || snapshot.track)}
+        isPlaying={snapshot.state === "playing"}
+        artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
+      />
 
       <BottomNavigationDock
         activeNav={activeNav}

@@ -5109,6 +5109,45 @@ input:focus-visible {
   pointer-events: none;
 }
 
+/* Full-screen colorful rising edge aura (left, right, bottom; top completely empty) */
+.edge-beat-aura {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  mix-blend-mode: screen;
+  transition: opacity 420ms ease;
+  /* Keep top edge completely empty and dissolve smoothly into center content */
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 24%,
+    rgba(0, 0, 0, 0.55) 48%,
+    #000 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 24%,
+    rgba(0, 0, 0, 0.55) 48%,
+    #000 100%
+  );
+}
+
+.edge-beat-aura.is-active {
+  opacity: 0.92;
+}
+
+.edge-beat-aura-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: blur(22px) saturate(1.35);
+  transform: scale(1.03);
+}
+
 .obsidian-nav-dock {
   display: flex;
   align-items: center;
