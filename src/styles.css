@@ -2356,12 +2356,6 @@ body {
   height: 20px !important;
 }
 
-.np-canvas-pill-btn {
-  display: inline-flex !important;
-  align-items: center;
-  gap: 6px;
-}
-
 .np-flying-title {
   position: fixed;
   top: 0;

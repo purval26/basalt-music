@@ -750,17 +750,6 @@ export function NowPlayingSheet({
         <span className="np-topbar-center-title">Now Playing</span>
 
         <div className="np-sheet-top-right">
-          <ObsidianGlassButton
-            size="md"
-            variant="clear"
-            active={canvasEnabled && Boolean(canvasUrl)}
-            onClick={onToggleCanvas}
-            title={canvasStatus.reason || "Toggle Spotify Canvas"}
-            className={`np-canvas-pill-btn${canvasEnabled && canvasUrl ? " is-active" : ""}`}
-          >
-            <IconSparkle size={15} />
-            <span>{canvasEnabled && canvasUrl ? "Canvas On" : "Canvas"}</span>
-          </ObsidianGlassButton>
           {onToggleLike ? (
             <ObsidianGlassButton
               size="md"
