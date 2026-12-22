@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { IconLayers, IconWaveform } from "./Icons";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassCard } from "@/components/liquid-glass/glass-card";
@@ -116,14 +116,13 @@ type Props = {
 
 function SectionSurface({
   glassMode,
-  hero = false,
   children,
 }: {
   glassMode: GlassMode;
   hero?: boolean;
   children: ReactNode;
 }) {
-  if (glassMode === "liquid_glass" && hero) {
+  if (glassMode === "liquid_glass") {
     return (
       <GlassCard className="ps-real-glass-card w-full rounded-[28px] p-1">
         <div className="ps-real-glass-inner">{children}</div>
@@ -131,7 +130,7 @@ function SectionSurface({
     );
   }
   return (
-    <div className={`ps-card ps-card-${glassMode === "liquid_glass" ? "frosted" : glassMode}`}>
+    <div className={`ps-card ps-card-${glassMode}`}>
       {children}
     </div>
   );
@@ -301,6 +300,7 @@ export function ProfileSettingsView({
   >(null);
   const [openModal, setOpenModal] = useState<null | "lyrics_sources" | "update" | "about">(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const subPageTitles: Record<Exclude<typeof activeSubPage, null>, string> = {
     playback: "Playback",
@@ -405,27 +405,28 @@ export function ProfileSettingsView({
                     setTimeout(() => setStatusNote(null), 2500);
                   }}
                 />
-                <label className="ps-row ps-row-btn">
-                  <div className="ps-row-text">
-                    <strong>Import Data (JSON)</strong>
-                    <small>Restore history and feed from a JSON backup file</small>
-                  </div>
-                  <span className="ps-row-action">Import →</span>
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        onImportBackup(file);
-                        setStatusNote("Backup imported");
-                        setTimeout(() => setStatusNote(null), 2500);
-                      }
-                      e.currentTarget.value = "";
-                    }}
-                  />
-                </label>
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Import Data (JSON)"
+                  subtitle="Restore history and feed from a JSON backup file"
+                  actionLabel="Import"
+                  onClick={() => importInputRef.current?.click()}
+                />
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      onImportBackup(file);
+                      setStatusNote("Backup imported");
+                      setTimeout(() => setStatusNote(null), 2500);
+                    }
+                    e.currentTarget.value = "";
+                  }}
+                />
               </SectionSurface>
             </section>
 
@@ -595,9 +596,8 @@ export function ProfileSettingsView({
             />
             <SelectRow
               glassMode={glassMode}
-              title="On Wi-Fi"
-              badge="In use"
-              subtitle="Preferred streaming quality on Wi-Fi / Ethernet"
+              title="Streaming Quality"
+              subtitle="Preferred streaming quality on network"
               value={settings.wifiQuality}
               options={[
                 { value: "low", label: "Low (96 kbps)" },
@@ -607,20 +607,6 @@ export function ProfileSettingsView({
                 { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
               ]}
               onChange={(v) => update("wifiQuality", v)}
-            />
-            <SelectRow
-              glassMode={glassMode}
-              title="On mobile data"
-              subtitle="Preferred streaming quality on metered connections"
-              value={settings.cellularQuality}
-              options={[
-                { value: "low", label: "Low (96 kbps)" },
-                { value: "normal", label: "Normal (160 kbps)" },
-                { value: "high", label: "High (320 kbps)" },
-                { value: "lossless", label: "Lossless (16-bit FLAC)" },
-                { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
-              ]}
-              onChange={(v) => update("cellularQuality", v)}
             />
             <ToggleRow
               glassMode={glassMode}
@@ -682,14 +668,6 @@ export function ProfileSettingsView({
                 { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
               ]}
               onChange={(v) => update("downloadQuality", v)}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Download over Wi-Fi only"
-              badge={settings.downloadWifiOnly ? "Blocking" : undefined}
-              subtitle="Pause offline downloads when on a metered connection"
-              checked={settings.downloadWifiOnly}
-              onChange={(v) => update("downloadWifiOnly", v)}
             />
             <div className="ps-row">
               <div className="ps-row-text">
@@ -764,14 +742,6 @@ export function ProfileSettingsView({
             />
             {canvasEnabled && (
               <>
-                <ToggleRow
-                  glassMode={glassMode}
-                  indent
-                  title="Stream over cellular"
-                  subtitle="Allow Canvas video fetching on metered networks"
-                  checked={settings.canvasOverCellular}
-                  onChange={(v) => update("canvasOverCellular", v)}
-                />
                 <ToggleRow
                   glassMode={glassMode}
                   indent
