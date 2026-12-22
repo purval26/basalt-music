@@ -21,6 +21,8 @@ macro_rules! dl_log {
 }
 
 pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
+    8 * 1024 * 1024,
+    4 * 1024 * 1024,
     2 * 1024 * 1024,
     1024 * 1024,
     512 * 1024,
@@ -33,10 +35,12 @@ pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
 ];
 
 /// Minimum buffered bytes before progressive playback starts decoding.
-pub const PROGRESSIVE_INITIAL_BYTES: u64 = 512 * 1024;
+/// 4 MiB gives ~18s of 44.1 kHz FLAC headroom so playback does not stall
+/// repeatedly while larger lossless streams ramp up throughput.
+pub const PROGRESSIVE_INITIAL_BYTES: u64 = 4 * 1024 * 1024;
 
 const RETRY_BACKOFF_MS: u64 = 150;
-const COPY_BUF_BYTES: usize = 32 * 1024;
+const COPY_BUF_BYTES: usize = 64 * 1024;
 
 /// Deletes a temporary file only once the last reader/writer drops its handle.
 pub struct TempFileCleanup(PathBuf);

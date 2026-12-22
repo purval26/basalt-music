@@ -257,6 +257,8 @@ struct ProviderState {
     config: RwLock<ProviderConfig>,
     breaker: Arc<GlobalBotBreaker>,
     cooldowns: Arc<Cooldowns>,
+    config_ready: Arc<tokio::sync::Notify>,
+    config_initialized: AtomicBool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -510,6 +512,19 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
 }
 
 async fn resume_saved_playback(app: AppHandle) {
+    // Wait briefly for the frontend's initial set_provider_config IPC so Addon/JioSaavn/session
+    // settings are active before attempting to resolve the saved queue entry.
+    {
+        let providers = app.state::<ProviderState>();
+        if !providers.config_initialized.load(Ordering::Acquire) {
+            let notify = Arc::clone(&providers.config_ready);
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(2_500),
+                notify.notified(),
+            )
+            .await;
+        }
+    }
     let entry = {
         let queue = app.state::<QueueState>();
         let Ok(manager) = queue.manager.read() else {
@@ -2444,6 +2459,8 @@ fn set_provider_config(
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
     );
+    providers.config_initialized.store(true, Ordering::Release);
+    providers.config_ready.notify_waiters();
     Ok(())
 }
 
@@ -2474,6 +2491,8 @@ async fn refresh_monochrome_session(
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
     );
+    providers.config_initialized.store(true, Ordering::Release);
+    providers.config_ready.notify_waiters();
     *providers
         .config
         .write()
@@ -3053,6 +3072,8 @@ async fn solve_monochrome_turnstile(
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
     );
+    providers.config_initialized.store(true, Ordering::Release);
+    providers.config_ready.notify_waiters();
     *providers
         .config
         .write()
@@ -3357,6 +3378,8 @@ pub fn run() {
                 config: RwLock::new(config),
                 breaker,
                 cooldowns,
+                config_ready: Arc::new(tokio::sync::Notify::new()),
+                config_initialized: AtomicBool::new(false),
             });
             let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;

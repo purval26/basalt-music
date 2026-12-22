@@ -677,6 +677,21 @@ impl SourceResolver {
                     let matched: Vec<TrackCandidate> = matches
                         .into_iter()
                         .filter(|item| {
+                            // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
+                            if item.source_kind == SourceKind::YouTube {
+                                let pid = if item.provider_id.is_empty() {
+                                    item.id.as_str()
+                                } else {
+                                    item.provider_id.as_str()
+                                };
+                                if pid.len() != 11
+                                    || !pid
+                                        .chars()
+                                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+                                {
+                                    return false;
+                                }
+                            }
                             if !titles_match(&item.title, &expected) {
                                 return false;
                             }
