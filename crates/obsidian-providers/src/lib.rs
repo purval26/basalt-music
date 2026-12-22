@@ -9,7 +9,7 @@ pub use spotify::{
     parse_spotify_target, parse_youtube_playlist_id, scrape_spotify, ImportReconciliation,
     ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
 };
-pub use nerd_stats::{NerdStatsSnapshot, NerdStatsState};
+pub use nerd_stats::{ClaimedStreamFormat, NerdStatsSnapshot, NerdStatsState};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, OnceLock},
