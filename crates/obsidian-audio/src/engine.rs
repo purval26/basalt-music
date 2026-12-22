@@ -413,7 +413,7 @@ impl MediaInput {
                 state,
                 ext_hint,
             } => AudioDecoder::open_progressive(path, state, ext_hint.as_deref()),
-            Self::Remote { url, headers } => AudioDecoder::open_url(&url, &headers),
+            Self::Remote { url, headers, .. } => AudioDecoder::open_url(&url, &headers),
         }
     }
 }

@@ -140,7 +140,7 @@ fn parse_dom(xml: &str) -> Option<Node> {
                 }
             }
             Ok(Event::GeneralRef(e)) => {
-                let raw = format!("&{};", String::from_utf8_lossy(e.as_ref()));
+                let raw = format!("&{};", e.as_ref());
                 let decoded = decode_entities(&raw);
                 if !decoded.is_empty() {
                     if let Some(parent) = stack.last_mut() {
