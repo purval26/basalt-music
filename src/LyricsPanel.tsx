@@ -2,14 +2,34 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AnchorClock,
-  LyricLineLookup,
+  DYNAMIC_LYRICS,
+  LYRIC_FALLOFF_ALPHA,
+  LYRIC_FALLOFF_BLUR_PX,
   SUPPORTED_LYRICS_SOURCES,
+  activeLyricRows,
   formatLyricsSource,
   isGapLine,
+  lineEndMs,
+  lineSweepFraction,
+  sampleWordHold,
+  scrollLeadMs,
+  stripBracketPunctuation,
+  wordLiftPx,
   wordProgress,
+  type LyricLine,
   type LyricsResult,
   type LyricsSource,
 } from "./lyricsClock";
+import {
+  GlassMenu,
+  GlassMenuContent,
+  GlassMenuGroup,
+  GlassMenuItem,
+  GlassMenuLabel,
+  GlassMenuSeparator,
+  GlassMenuTrigger,
+} from "@/components/liquid-glass/glass-menu";
+import { ObsidianGlassButton } from "@/components/liquid-glass/ObsidianGlass";
 
 export type LyricsTrack = {
   videoId: string;
@@ -28,6 +48,122 @@ type LyricsPanelProps = {
   onSeek: (positionMs: number) => void;
 };
 
+function SweptVoiceLine({
+  line,
+  smoothPos,
+  isActive,
+  isSung,
+  isBrowsing,
+  isBacking = false,
+}: {
+  line: LyricLine;
+  smoothPos: number;
+  isActive: boolean;
+  isSung: boolean;
+  isBrowsing: boolean;
+  isBacking?: boolean;
+}) {
+  const displayText = isBacking ? stripBracketPunctuation(line.text) : line.text;
+  const hasWords = Boolean(line.words && line.words.length > 0);
+  const dimAlpha = isSung ? 1 : DYNAMIC_LYRICS.UNSUNG_ALPHA;
+  const lineGlow = isActive && !isBacking && !isBrowsing ? DYNAMIC_LYRICS.GLOW_ALPHA : 0;
+
+  if (!hasWords || isBrowsing) {
+    // Line-synced or browsing: crisp white when active/sung, UNSUNG_ALPHA otherwise
+    const lit = isSung || isActive ? 1 : DYNAMIC_LYRICS.UNSUNG_ALPHA;
+    return (
+      <span
+        className={`dl-voice${isBacking ? " dl-voice--backing" : ""}`}
+        style={{ color: `rgba(255, 255, 255, ${lit})` }}
+      >
+        {displayText}
+      </span>
+    );
+  }
+
+  const words = line.words!;
+  const end = lineEndMs(line);
+  const fullyRevealed = smoothPos >= end;
+  const notStarted = smoothPos <= line.timeMs && smoothPos < words[0].startMs;
+  const sweepPct = fullyRevealed
+    ? 100
+    : notStarted
+      ? 0
+      : Math.round(lineSweepFraction(line, smoothPos) * 1000) / 10;
+
+  // Render exact 3-layer ObsidianSweptLyricLine stack with per-word lift & held-note bloom
+  return (
+    <span className={`dl-voice dl-voice--swept${isBacking ? " dl-voice--backing" : ""}`}>
+      {words.map((word, wi) => {
+        const wText = isBacking ? stripBracketPunctuation(word.text) : word.text;
+        if (!wText) return null;
+        const pct = fullyRevealed ? 100 : notStarted ? 0 : Math.round(wordProgress(word, smoothPos) * 1000) / 10;
+        const lift = isActive && !isBacking ? wordLiftPx(word, smoothPos) : 0;
+        const [holdScale, holdBloom] = isActive && !isBacking ? sampleWordHold(word, smoothPos) : [1, 0];
+        const isWordActive = pct > 0 && pct < 100;
+        const featherPct = isWordActive ? 16 : 0;
+        const gradEnd = Math.min(100, pct + featherPct);
+        const textShadow =
+          holdBloom > 0.02
+            ? `0 0 ${Math.round(8 + holdBloom * 12)}px rgba(255,255,255,${(holdBloom * 0.72).toFixed(3)})`
+            : lineGlow > 0.02 && pct > 0
+              ? `0 0 ${DYNAMIC_LYRICS.GLOW_RADIUS_PX}px rgba(255,255,255,${(lineGlow * 0.42 * (pct / 100)).toFixed(3)})`
+              : "none";
+
+        return (
+          <span
+            key={`${word.startMs}-${wi}`}
+            className="dl-word"
+            style={{
+              transform:
+                lift > 0.05 || holdScale > 1.002
+                  ? `translateY(${-lift.toFixed(2)}px) scale(${holdScale.toFixed(3)})`
+                  : undefined,
+            }}
+          >
+            {/* 1. Dim unsung base */}
+            <span
+              className="dl-word-dim"
+              style={{ color: `rgba(255, 255, 255, ${dimAlpha})` }}
+            >
+              {wText}
+            </span>
+            {/* 2. Bright sung overlay with feathered horizontal karaoke wipe + sustained note glow */}
+            <span
+              className="dl-word-lit"
+              aria-hidden="true"
+              style={{
+                textShadow,
+                maskImage:
+                  pct <= 0
+                    ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
+                    : pct >= 100
+                      ? "none"
+                      : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
+                WebkitMaskImage:
+                  pct <= 0
+                    ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
+                    : pct >= 100
+                      ? "none"
+                      : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
+                opacity: pct <= 0 ? 0 : 1,
+                // Keep subtle fallback cue for very long sweeps
+                ['--sweep' as string]: `${sweepPct}%`,
+              }}
+            >
+              {wText}
+            </span>
+            {wi < words.length - 1 ? " " : ""}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/**
+ * 1:1 port of reference-android's DynamicLyricsView.kt styled with Liquid Glass.
+ */
 export function LyricsPanel({
   track,
   positionMs,
@@ -40,12 +176,14 @@ export function LyricsPanel({
   const [error, setError] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<LyricsSource | "AUTO">("AUTO");
   const [smoothPos, setSmoothPos] = useState(positionMs);
+  const [browsing, setBrowsing] = useState(false);
 
   const clockRef = useRef(new AnchorClock());
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const userScrollUntilRef = useRef(0);
+  const lineRefs = useRef<Array<HTMLButtonElement | HTMLDivElement | null>>([]);
+  const browseTimerRef = useRef<number | null>(null);
   const lastTrackKeyRef = useRef<string | null>(null);
+  const lastFocusRef = useRef<number>(-1);
 
   const effectiveDurationMs = track && track.durationMs > 0 ? track.durationMs : durationMs;
 
@@ -64,6 +202,12 @@ export function LyricsPanel({
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      if (browseTimerRef.current) window.clearTimeout(browseTimerRef.current);
+    };
+  }, []);
 
   const fetchLyrics = async (
     target: LyricsTrack,
@@ -95,11 +239,12 @@ export function LyricsPanel({
               isrc: null,
             });
       setLyrics(result);
+      lastFocusRef.current = -1;
       if (!result) {
         setError(
           source === "AUTO"
-            ? "No synced lyrics found for this track."
-            : `No lyrics returned by ${formatLyricsSource(source)}.`,
+            ? "No lyrics found"
+            : `No lyrics from ${formatLyricsSource(source)}`,
         );
       }
     } catch (err) {
@@ -124,112 +269,158 @@ export function LyricsPanel({
     void fetchLyrics(track, "AUTO", effectiveDurationMs);
   }, [track?.videoId, track?.title, track?.artist]);
 
-  const lookup = useMemo(
-    () => (lyrics ? new LyricLineLookup(lyrics.lines) : null),
-    [lyrics],
-  );
+  const lines = lyrics?.lines ?? [];
+  const isDuet = useMemo(() => lines.some((l) => l.alignment === "end"), [lines]);
 
-  const activeIndex = useMemo(
-    () => (lookup ? lookup.activeIndexAt(smoothPos) : null),
-    [lookup, smoothPos],
+  // DynamicLyricFocus: keep every unfinished vocal visible (overlapping rows)
+  const activeRows = useMemo(
+    () => (lines.length > 0 ? activeLyricRows(lines, smoothPos) : []),
+    [lines, smoothPos],
   );
+  const scrollLine = activeRows.length > 0 ? activeRows[0] : -1;
 
+  // Anticipatory scrollLead matching DynamicLyricsView.kt (350–500ms)
+  const focusLine = useMemo(() => {
+    if (lines.length === 0) return -1;
+    const lead = scrollLeadMs(lines, smoothPos);
+    const ahead = activeLyricRows(lines, smoothPos + lead);
+    return ahead.length > 0 ? ahead[0] : scrollLine;
+  }, [lines, smoothPos, scrollLine]);
+
+  // Smooth auto-scroll to top-focal offset (like Android topFocalDp)
   useEffect(() => {
-    if (activeIndex === null) return;
-    if (performance.now() < userScrollUntilRef.current) return;
-    const node = lineRefs.current[activeIndex];
-    if (node) {
-      node.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }, [activeIndex]);
+    if (browsing || focusLine < 0 || focusLine === lastFocusRef.current) return;
+    lastFocusRef.current = focusLine;
+    const container = containerRef.current;
+    const node = lineRefs.current[focusLine];
+    if (!container || !node) return;
+    const targetTop = Math.max(0, node.offsetTop - Math.round(container.clientHeight * 0.24));
+    container.scrollTo({ top: targetTop, behavior: "smooth" });
+  }, [focusLine, browsing]);
+
+  const handleUserScroll = () => {
+    setBrowsing(true);
+    if (browseTimerRef.current) window.clearTimeout(browseTimerRef.current);
+    browseTimerRef.current = window.setTimeout(() => {
+      setBrowsing(false);
+    }, 3200);
+  };
 
   if (!track) {
     return (
-      <div className="lyrics-empty">
-        <p>Play a track to fetch synchronized lyrics.</p>
+      <div className="dl-root">
+        <div className="dl-empty">
+          <strong>No lyrics yet</strong>
+          <p>Play a track to see synchronized lyrics.</p>
+        </div>
       </div>
     );
   }
 
+  const activeSourceLabel = lyrics
+    ? formatLyricsSource(lyrics.source)
+    : sourceFilter === "AUTO"
+      ? "Auto"
+      : formatLyricsSource(sourceFilter);
+
   return (
-    <div className="lyrics-panel">
-      <div className="lyrics-toolbar">
-        <div className="lyrics-meta">
-          <strong>{track.title}</strong>
-          <small>
-            {track.artist}
-            {lyrics ? ` · ${formatLyricsSource(lyrics.source)}` : ""}
-          </small>
+    <div className="dl-root">
+      {/* Main viewport with fading top/bottom edges matching Modifier.fadingEdges() */}
+      {loading && !lyrics ? (
+        <div className="dl-empty">
+          <strong>Loading lyrics…</strong>
+          <p>Searching across providers…</p>
         </div>
-        <div className="lyrics-actions">
-          <select
-            aria-label="Lyrics source"
-            className="lyrics-source-select"
-            value={sourceFilter}
-            onChange={(e) => {
-              const next = e.target.value as LyricsSource | "AUTO";
-              setSourceFilter(next);
-              void fetchLyrics(track, next, effectiveDurationMs);
-            }}
-          >
-            <option value="AUTO">Auto (best sync)</option>
-            {SUPPORTED_LYRICS_SOURCES.map((src) => (
-              <option key={src} value={src}>
-                {formatLyricsSource(src)}
-              </option>
-            ))}
-          </select>
-          <button
-            className="secondary-button"
-            disabled={loading}
-            onClick={() => void fetchLyrics(track, sourceFilter, effectiveDurationMs)}
-          >
-            {loading ? "…" : "↻"}
-          </button>
+      ) : !loading && error && !lyrics ? (
+        <div className="dl-empty">
+          <strong>{error}</strong>
+          <p>Try switching providers below</p>
         </div>
-      </div>
-
-      {loading && !lyrics && (
-        <div className="lyrics-empty">
-          <p>Searching lyrics providers…</p>
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="lyrics-empty">
-          <p>{error}</p>
-        </div>
-      )}
-
-      {lyrics && lyrics.lines.length > 0 && (
+      ) : (
         <div
           ref={containerRef}
-          className="lyrics-scroll"
-          onWheel={() => {
-            userScrollUntilRef.current = performance.now() + 4_000;
-          }}
+          className={`dl-scroll${browsing ? " is-browsing" : ""}`}
+          onWheel={handleUserScroll}
+          onTouchMove={handleUserScroll}
         >
-          {lyrics.lines.map((line, index) => {
+          {lines.map((line, index) => {
+            const offset = scrollLine < 0 ? 0 : index - scrollLine;
+            const distance = Math.abs(offset);
+            const isActive = activeRows.includes(index);
+            const step = Math.min(distance, LYRIC_FALLOFF_ALPHA.length - 1);
+            const isSung = offset < 0;
+
+            const blurPx =
+              browsing || isActive ? 0 : LYRIC_FALLOFF_BLUR_PX[step];
+            const lineAlpha = isActive
+              ? 1
+              : browsing
+                ? DYNAMIC_LYRICS.BROWSING_ALPHA
+                : LYRIC_FALLOFF_ALPHA[step];
+
+            // 3-dot instrumental break interlude matching DynamicLyricsView.kt
             if (isGapLine(line)) {
-              const next = lyrics.lines[index + 1];
-              const inGap =
-                smoothPos >= line.timeMs && (!next || smoothPos < next.timeMs);
+              const next = lines[index + 1];
+              const until = next ? next.timeMs : lineEndMs(line);
+              const span = Math.max(1, until - line.timeMs);
+              const through =
+                smoothPos <= line.timeMs
+                  ? 0
+                  : smoothPos >= until
+                    ? 1
+                    : (smoothPos - line.timeMs) / span;
+              const swell = isActive ? 1 : 0;
+
               return (
                 <div
                   key={`gap-${line.timeMs}-${index}`}
-                  className={`lyrics-gap${inGap ? " active" : ""}`}
+                  ref={(el) => {
+                    lineRefs.current[index] = el;
+                  }}
+                  className={`dl-gap-row${isActive ? " is-active" : ""}`}
+                  style={{
+                    height: isActive ? 56 : 0,
+                    opacity: isActive ? lineAlpha : 0,
+                  }}
+                  onClick={() => {
+                    setBrowsing(false);
+                    onSeek(line.timeMs);
+                  }}
+                  role="button"
+                  tabIndex={isActive ? 0 : -1}
+                  aria-label="Instrumental break"
                 >
-                  <span>•</span>
-                  <span>•</span>
-                  <span>•</span>
+                  <div
+                    className="dl-gap-dots"
+                    style={{
+                      transform: `scale(${DYNAMIC_LYRICS.GAP_REST_SCALE + (1 - DYNAMIC_LYRICS.GAP_REST_SCALE) * swell})`,
+                    }}
+                  >
+                    {[0, 1, 2].map((dot) => {
+                      const lit = Math.max(
+                        0,
+                        Math.min(1, through * DYNAMIC_LYRICS.GAP_DOTS - dot),
+                      );
+                      const dotAlpha =
+                        DYNAMIC_LYRICS.GAP_DOT_REST +
+                        (1 - DYNAMIC_LYRICS.GAP_DOT_REST) * lit;
+                      return (
+                        <span
+                          key={dot}
+                          className="dl-gap-dot"
+                          style={{
+                            opacity: dotAlpha,
+                            transform: lit > 0.1 && lit < 0.99 ? "scale(1.12)" : "scale(1)",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
               );
             }
 
-            const isActive = activeIndex === index;
-            const isPast = activeIndex !== null && index < activeIndex;
-            const alignEnd = line.alignment === "end";
-            const words = line.words && line.words.length > 0 ? line.words : null;
+            const alignEnd = isDuet && line.alignment === "end";
 
             return (
               <button
@@ -238,42 +429,110 @@ export function LyricsPanel({
                   lineRefs.current[index] = el;
                 }}
                 type="button"
-                className={`lyrics-line${isActive ? " active" : ""}${isPast ? " past" : ""}${alignEnd ? " align-end" : ""}`}
-                onClick={() => onSeek(line.timeMs)}
+                className={`dl-line${isActive ? " is-active" : ""}${isSung ? " is-sung" : ""}${alignEnd ? " is-end" : ""}`}
+                style={{
+                  opacity: lineAlpha,
+                  filter: blurPx > 0.05 ? `blur(${blurPx}px)` : "none",
+                  paddingLeft: isDuet && alignEnd ? DYNAMIC_LYRICS.DUET_LANE_PX : undefined,
+                  paddingRight: isDuet && !alignEnd ? DYNAMIC_LYRICS.DUET_LANE_PX : undefined,
+                  transformOrigin: alignEnd ? "right center" : "left center",
+                }}
+                onClick={() => {
+                  setBrowsing(false);
+                  onSeek(line.timeMs);
+                }}
               >
-                <span className="lyrics-line-text">
-                  {words && isActive
-                    ? words.map((word, wi) => {
-                        const pct = Math.round(wordProgress(word, smoothPos) * 100);
-                        return (
-                          <span
-                            key={`${word.startMs}-${wi}`}
-                            className="lyrics-word"
-                            style={{
-                              backgroundImage: `linear-gradient(90deg, #f3e0c2 ${pct}%, #6e6353 ${pct}%)`,
-                            }}
-                          >
-                            {word.text}
-                            {wi < words.length - 1 ? " " : ""}
-                          </span>
-                        );
-                      })
-                    : line.text}
-                </span>
+                <SweptVoiceLine
+                  line={line}
+                  smoothPos={smoothPos}
+                  isActive={isActive}
+                  isSung={isSung}
+                  isBrowsing={browsing}
+                />
+
+                {line.background && line.background.text.trim() && (
+                  <span
+                    className="dl-backing"
+                    style={{ opacity: DYNAMIC_LYRICS.BACKING_ALPHA }}
+                  >
+                    <SweptVoiceLine
+                      line={line.background}
+                      smoothPos={smoothPos}
+                      isActive={isActive}
+                      isSung={isSung}
+                      isBrowsing={browsing}
+                      isBacking
+                    />
+                  </span>
+                )}
+
                 {line.romanization && (
-                  <span className="lyrics-sub">{line.romanization}</span>
+                  <span className="dl-sub">{line.romanization}</span>
                 )}
                 {line.translation && (
-                  <span className="lyrics-sub">{line.translation}</span>
-                )}
-                {line.background && line.background.text.trim() && (
-                  <span className="lyrics-bg-vocal">{line.background.text}</span>
+                  <span className="dl-sub">{line.translation}</span>
                 )}
               </button>
             );
           })}
         </div>
       )}
+
+      {/* Floating liquid-glass bottom provider pill matching LyricsProviderPill in DynamicLyricsView.kt */}
+      <div className="dl-pill-dock">
+        <GlassMenu>
+          <GlassMenuTrigger className="dl-provider-pill" aria-label="Switch lyrics provider">
+            <span className={`dl-pill-dot${loading ? " is-loading" : ""}`} />
+            <span className="dl-pill-label">{loading ? "Searching…" : activeSourceLabel}</span>
+            <span className="dl-pill-chevron" aria-hidden="true">▾</span>
+          </GlassMenuTrigger>
+          <GlassMenuContent side="top" align="center" sideOffset={10} className="np-glass-menu-content">
+            <GlassMenuGroup>
+              <GlassMenuLabel>Lyrics Providers</GlassMenuLabel>
+              <GlassMenuItem
+                onSelect={() => {
+                  setSourceFilter("AUTO");
+                  void fetchLyrics(track, "AUTO", effectiveDurationMs);
+                }}
+              >
+                <span className="dl-menu-item">
+                  <span>Auto (best sync)</span>
+                  {sourceFilter === "AUTO" && <span className="dl-menu-check">✓</span>}
+                </span>
+              </GlassMenuItem>
+              <GlassMenuSeparator />
+              {SUPPORTED_LYRICS_SOURCES.map((src) => (
+                <GlassMenuItem
+                  key={src}
+                  onSelect={() => {
+                    setSourceFilter(src);
+                    void fetchLyrics(track, src, effectiveDurationMs);
+                  }}
+                >
+                  <span className="dl-menu-item">
+                    <span>{formatLyricsSource(src)}</span>
+                    {(sourceFilter === src || (sourceFilter === "AUTO" && lyrics?.source === src)) && (
+                      <span className="dl-menu-check">✓</span>
+                    )}
+                  </span>
+                </GlassMenuItem>
+              ))}
+            </GlassMenuGroup>
+          </GlassMenuContent>
+        </GlassMenu>
+
+        <ObsidianGlassButton
+          size="sm"
+          variant="clear"
+          disabled={loading}
+          title="Refresh lyrics"
+          aria-label="Refresh lyrics"
+          className="dl-refresh-btn"
+          onClick={() => void fetchLyrics(track, sourceFilter, effectiveDurationMs)}
+        >
+          ↻
+        </ObsidianGlassButton>
+      </div>
     </div>
   );
 }

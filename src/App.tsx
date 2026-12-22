@@ -12,6 +12,7 @@ import { HomeView } from "./HomeView";
 import { LocalLibraryPanel } from "./LocalLibraryPanel";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
+import { DynamicBackground } from "./DynamicBackground";
 import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView";
 import { BottomNavigationDock } from "./components/BottomNavigationDock";
 import {
@@ -1004,7 +1005,11 @@ export default function App() {
     <GlassModeProvider mode={glassMode}>
       <div className="obsidian-app" data-glass-mode={glassMode}>
         {glassMode === "liquid_glass" && <LiquidGlassDefs />}
-      <div className={`ambient-aura${snapshot.state === "playing" ? " playing" : ""}`} aria-hidden="true" />
+      <DynamicBackground
+        artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? null}
+        playing={snapshot.state === "playing"}
+        variant="ambient"
+      />
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>

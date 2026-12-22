@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
+import { DynamicBackground } from "./DynamicBackground";
 import {
   IconChevronDown,
   IconClose,
@@ -248,14 +249,16 @@ export function NowPlayingSheet({
 
   return (
     <div className="np-sheet" role="dialog" aria-modal="true" aria-label="Now Playing">
-      {/* Dynamic blurred artwork / Canvas backdrop + FrozenPlayerGlass fallback gradient */}
+      {/* Dynamic colored fluid-warp gradient background (FluidWarpBackground.kt / DynamicBackgroundRenderer.kt) */}
       <div className="np-sheet-backdrop" aria-hidden="true">
         {canvasEnabled && canvasUrl ? (
           <video className="np-backdrop-media" src={canvasUrl} autoPlay loop muted playsInline />
-        ) : backdropUrl ? (
-          <img className="np-backdrop-media" src={backdropUrl} alt="" referrerPolicy="no-referrer" />
         ) : (
-          <div className="np-backdrop-fallback" />
+          <DynamicBackground
+            artworkUrl={backdropUrl}
+            playing={state === "playing"}
+            variant="fullscreen"
+          />
         )}
         <div className="np-backdrop-scrim" />
       </div>
