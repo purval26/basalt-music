@@ -4,41 +4,12 @@ import { TrackArt } from "../TrackArt";
 import { GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
 import { useGlassMode } from "./liquid-glass/ObsidianGlass";
 
-const DOCK_GLASS_OPTICS: GlassOptics = {
-  bendMode: "radial",
-  borderColor: "#ffffff",
-  borderAlpha: 0.28,
-  borderWidth: 0.95,
-  outlineColor: "#000000",
-  outlineAlpha: 0.22,
-  outlineWidth: 0.2,
-  frostMix: 1,
-  frostEdge: 1,
-  saturation: 1.5,
-  refraction: 1,
-  bendDepth: 0.72,
-  bendCurve: 11,
-  dispersion: 0,
-  magnify: 0,
-  light: 0.25,
-  cursorLight: true,
-  shadow: 0,
-  dark: {
-    tintColor: "#0c0c10",
-    tint: 0.56,
-    borderColor: "#ffffff",
-    borderAlpha: 0.34,
-    outlineColor: "#000000",
-    outlineAlpha: 0.22,
-  },
-};
-
 export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
 
 export interface DockNavItem {
   id: "home" | "search" | "library" | "profile";
   title: string;
-  Icon: React.ComponentType<{ size?: number; className?: string }>;
+  Icon: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
 }
 
 const NAV_ITEMS: DockNavItem[] = [
@@ -49,6 +20,37 @@ const NAV_ITEMS: DockNavItem[] = [
 ];
 
 const MINI_PLAYER_RING_STEPS = 240;
+const DOCK_GAP_PX = 10;
+const CIRCLE_SIZE_PX = 58;
+
+const DOCK_GLASS_OPTICS: GlassOptics = {
+  bendMode: "radial",
+  borderColor: "#ffffff",
+  borderAlpha: 0.38,
+  borderWidth: 1,
+  outlineColor: "#000000",
+  outlineAlpha: 0.25,
+  outlineWidth: 0.2,
+  frostMix: 1,
+  frostEdge: 1,
+  saturation: 1.65,
+  refraction: 1.15,
+  bendDepth: 0.78,
+  bendCurve: 10,
+  dispersion: 0.08,
+  magnify: 0,
+  light: 0.35,
+  cursorLight: true,
+  shadow: 0,
+  dark: {
+    tintColor: "#141418",
+    tint: 0.46,
+    borderColor: "#ffffff",
+    borderAlpha: 0.42,
+    outlineColor: "#000000",
+    outlineAlpha: 0.28,
+  },
+};
 
 function quantizeRingStep(positionMs: number, durationMs: number): number {
   if (durationMs <= 0 || positionMs <= 0) return 0;
@@ -98,6 +100,22 @@ export function BottomNavigationDock({
   const glassMode = useGlassMode();
   const isLiquidGlass = glassMode === "liquid_glass";
 
+  const dockRowRef = useRef<HTMLDivElement | null>(null);
+  const [dockWidth, setDockWidth] = useState(552);
+
+  useEffect(() => {
+    const el = dockRowRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setDockWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const effectiveRoute: "home" | "search" | "library" | "profile" = useMemo(() => {
     if (activeNav === "audio" || activeNav === "sources") return "profile";
     return activeNav;
@@ -113,13 +131,45 @@ export function BottomNavigationDock({
         ? "PLAYER_EXPANDED"
         : "TABS_EXPANDED";
 
+  // Keep live refraction briefly while capsules are actively morphing width
+  const [isMorphing, setIsMorphing] = useState(false);
+  const prevStateRef = useRef(navState);
+  useEffect(() => {
+    if (prevStateRef.current !== navState) {
+      prevStateRef.current = navState;
+      setIsMorphing(true);
+      const t = window.setTimeout(() => setIsMorphing(false), 480);
+      return () => window.clearTimeout(t);
+    }
+  }, [navState]);
+
   const selectedIndex = Math.max(
     0,
     NAV_ITEMS.findIndex((item) => item.id === effectiveRoute)
   );
 
-  // Liquid Selection Pill physics state
-  const pillRef = useRef<HTMLDivElement | null>(null);
+  // Explicit pixel widths so CSS transitions smoothly morph like Compose animateDp()
+  const expandedWidth = Math.max(CIRCLE_SIZE_PX, dockWidth - DOCK_GAP_PX - CIRCLE_SIZE_PX);
+  const currentGap = navState === "NO_TRACK" || navState === "SECONDARY_SCREEN" ? 0 : DOCK_GAP_PX;
+  const tabsWidth =
+    navState === "NO_TRACK"
+      ? dockWidth
+      : navState === "SECONDARY_SCREEN"
+        ? 0
+        : navState === "PLAYER_EXPANDED"
+          ? CIRCLE_SIZE_PX
+          : expandedWidth;
+  const playerWidth =
+    navState === "NO_TRACK"
+      ? 0
+      : navState === "SECONDARY_SCREEN"
+        ? dockWidth
+        : navState === "PLAYER_EXPANDED"
+          ? expandedWidth
+          : CIRCLE_SIZE_PX;
+
+  // Liquid Selection Pill spring physics state
+  const trackRef = useRef<HTMLDivElement | null>(null);
   const [pillPos, setPillPos] = useState(selectedIndex);
   const [isDragging, setIsDragging] = useState(false);
   const [liquidPresence, setLiquidPresence] = useState(0);
@@ -154,7 +204,7 @@ export function BottomNavigationDock({
       stopAnim();
       targetRef.current = target;
       velRef.current = initialVel;
-      presenceRef.current = Math.max(presenceRef.current, 0.85);
+      presenceRef.current = Math.max(presenceRef.current, 0.9);
       let lastTime = performance.now();
 
       const step = (now: number) => {
@@ -168,13 +218,12 @@ export function BottomNavigationDock({
         velRef.current += acc * dt;
         posRef.current += velRef.current * dt;
 
-        // Smooth decay for liquid presence & stretch
-        presenceRef.current = Math.max(0, presenceRef.current - dt * 2.8);
-        const dynamicStretch = Math.max(-0.18, Math.min(0.18, velRef.current * 0.028));
+        presenceRef.current = Math.max(0, presenceRef.current - dt * 2.4);
+        const dynamicStretch = Math.min(0.16, Math.abs(velRef.current) * 0.025);
 
         setPillPos(posRef.current);
         setLiquidPresence(presenceRef.current);
-        setStretch(Math.abs(dynamicStretch));
+        setStretch(dynamicStretch);
 
         const settled = Math.abs(x) < 0.003 && Math.abs(velRef.current) < 0.01 && presenceRef.current < 0.01;
         if (settled) {
@@ -196,7 +245,7 @@ export function BottomNavigationDock({
   );
 
   useEffect(() => {
-    if (!isDragging && Math.abs(targetRef.current - selectedIndex) > 0.01) {
+    if (!isDragging && Math.abs(targetRef.current - selectedIndex) > 0.005) {
       animatePillTo(selectedIndex);
     }
   }, [selectedIndex, isDragging, animatePillTo]);
@@ -205,7 +254,7 @@ export function BottomNavigationDock({
 
   const handleTabsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (navState === "PLAYER_EXPANDED") return;
-    const el = pillRef.current;
+    const el = trackRef.current;
     if (!el) return;
     el.setPointerCapture(e.pointerId);
     stopAnim();
@@ -223,7 +272,7 @@ export function BottomNavigationDock({
 
   const handleTabsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
-    const el = pillRef.current;
+    const el = trackRef.current;
     if (!drag || !drag.active || drag.pointerId !== e.pointerId || !el) return;
 
     const rect = el.getBoundingClientRect();
@@ -246,23 +295,19 @@ export function BottomNavigationDock({
 
       const maxIndex = NAV_ITEMS.length - 1;
       const raw = drag.startIndex + totalDeltaX / tabWidth;
-      const clamped =
-        raw < 0
-          ? Math.max(-0.35, raw * 0.25)
-          : raw > maxIndex
-            ? maxIndex + Math.min(0.35, (raw - maxIndex) * 0.25)
-            : raw;
+      // Keep inside bounds with subtle edge resistance (never overflowing out of capsule)
+      const clamped = Math.max(-0.08, Math.min(maxIndex + 0.08, raw));
 
       posRef.current = clamped;
       setPillPos(clamped);
-      const s = Math.max(0, Math.min(0.16, Math.abs(drag.velocityX / tabWidth) * 0.025));
+      const s = Math.min(0.14, Math.abs(drag.velocityX / tabWidth) * 0.022);
       setStretch(s);
     }
   };
 
   const handleTabsPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
-    const el = pillRef.current;
+    const el = trackRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !el) return;
     if (el.hasPointerCapture(e.pointerId)) {
       el.releasePointerCapture(e.pointerId);
@@ -307,8 +352,6 @@ export function BottomNavigationDock({
   const activeItem = NAV_ITEMS[selectedIndex] ?? NAV_ITEMS[0];
   const otherItems = NAV_ITEMS.filter((item) => item.id !== activeItem.id);
 
-  const showTabs = navState !== "SECONDARY_SCREEN";
-  const showPlayer = navState !== "NO_TRACK";
   const tabsIsCircle = navState === "PLAYER_EXPANDED";
   const playerIsExpanded = navState === "PLAYER_EXPANDED" || navState === "SECONDARY_SCREEN";
   const showTabLabels = navState === "NO_TRACK";
@@ -316,44 +359,53 @@ export function BottomNavigationDock({
   return (
     <div className="obsidian-nav-dock-wrap" role="region" aria-label="Navigation and mini player dock">
       <div
-        className={`obsidian-nav-dock${navState === "NO_TRACK" || navState === "SECONDARY_SCREEN" ? " single-capsule" : ""}`}
+        ref={dockRowRef}
+        className="obsidian-nav-dock"
+        style={{ gap: `${currentGap}px` }}
       >
         {/* ── TABS PILL / CIRCLE ── */}
-        {showTabs && (
+        <div
+          data-glass-host={isLiquidGlass && tabsWidth > 0 ? "" : undefined}
+          className={`dock-capsule dock-tabs-capsule rounded-full${tabsIsCircle ? " is-circle" : " is-expanded"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
+          style={{
+            width: `${tabsWidth}px`,
+            opacity: tabsWidth === 0 ? 0 : 1,
+            pointerEvents: tabsWidth === 0 ? "none" : "auto",
+          }}
+          aria-label="Primary navigation"
+          aria-hidden={tabsWidth === 0}
+        >
+          {isLiquidGlass && tabsWidth > 0 && (
+            <GlassLayer
+              material="clear"
+              tint={0.46}
+              blur={4}
+              live={isMorphing}
+              swell={false}
+              optics={DOCK_GLASS_OPTICS}
+            />
+          )}
+
+          {/* Expanded tabs bar (padding wrapper ensures pill stays 100% inside track!) */}
           <div
-            data-glass-host={isLiquidGlass ? "" : undefined}
-            className={`dock-capsule dock-tabs-capsule rounded-full${tabsIsCircle ? " is-circle" : " is-expanded"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
-            aria-label="Primary navigation"
+            className={`dock-tabs-expanded${tabsIsCircle ? " is-hidden" : ""}`}
+            aria-hidden={tabsIsCircle}
           >
-            {isLiquidGlass && (
-              <GlassLayer
-                material="clear"
-                tint={0.56}
-                blur={3}
-                live={false}
-                swell={false}
-                optics={DOCK_GLASS_OPTICS}
-              />
-            )}
-            {/* Expanded tabs mode */}
             <div
-              ref={pillRef}
-              className={`dock-tabs-expanded${tabsIsCircle ? " is-hidden" : ""}`}
+              ref={trackRef}
+              className="dock-tabs-track"
               onPointerDown={handleTabsPointerDown}
               onPointerMove={handleTabsPointerMove}
               onPointerUp={handleTabsPointerUp}
               onPointerCancel={handleTabsPointerUp}
             >
-              {/* LiquidSelectionPill */}
+              {/* LiquidSelectionPill — strictly inside .dock-tabs-track so it NEVER overflows */}
               <div
-                className="dock-liquid-pill"
+                className={`dock-liquid-pill${isLiquidGlass ? " is-glass" : ""}${liquidPresence > 0.04 ? " is-lifted" : ""}`}
                 aria-hidden="true"
                 style={{
                   width: `${100 / NAV_ITEMS.length}%`,
-                  transform: `translate3d(${pillPos * 100}%, 0, 0) scale(${(1 + 0.08 * liquidPresence) * (1 + stretch)}, ${(1 + 0.08 * liquidPresence) * (1 - stretch * 0.65)})`,
-                  background: `linear-gradient(180deg, rgba(255,255,255,${(0.13 + 0.07 * liquidPresence).toFixed(3)}) 0%, rgba(255,255,255,${(0.08 + 0.04 * liquidPresence).toFixed(3)}) 100%)`,
-                  borderColor: liquidPresence > 0.02 ? `rgba(255,255,255,${(0.24 * liquidPresence).toFixed(3)})` : "transparent",
-                  boxShadow: liquidPresence > 0.01 ? `0 4px 14px rgba(0,0,0,${(0.4 * liquidPresence).toFixed(3)})` : "none",
+                  transform: `translate3d(${pillPos * 100}%, 0, 0) scale(${1 + 0.04 * liquidPresence + stretch * 0.45}, ${1 + 0.04 * liquidPresence - stretch * 0.28})`,
                 }}
               />
 
@@ -371,10 +423,7 @@ export function BottomNavigationDock({
                     aria-label={item.title}
                     aria-current={isActive ? "page" : undefined}
                     title={item.title}
-                    onClick={(e) => {
-                      // Prevent double-fire when pointer handlers already handled it
-                      e.preventDefault();
-                    }}
+                    onClick={(e) => e.preventDefault()}
                   >
                     <span
                       className="dock-tab-inner"
@@ -385,17 +434,18 @@ export function BottomNavigationDock({
                       <span
                         className="dock-tab-icon-wrap"
                         style={{
-                          color: progress > 0.5 ? "#FFFFFF" : "#8A8A93",
+                          color: progress > 0.45 ? "#F0EBE1" : "#7E7E8A",
+                          filter: progress > 0.45 ? "drop-shadow(0 0 8px rgba(240, 235, 225, 0.42))" : "none",
                         }}
                       >
-                        <Icon size={22} />
+                        <Icon size={22} strokeWidth={isActive ? 2.15 : 1.75} />
                       </span>
                       {showTabLabels && (
                         <span
                           className="dock-tab-label"
                           style={{
-                            opacity: Math.max(0, (progress - 0.35) / 0.65),
-                            maxWidth: progress > 0.1 ? 64 : 0,
+                            opacity: Math.max(0, (progress - 0.3) / 0.7),
+                            maxWidth: progress > 0.1 ? 68 : 0,
                           }}
                         >
                           {item.title}
@@ -406,152 +456,162 @@ export function BottomNavigationDock({
                 );
               })}
             </div>
-
-            {/* Collapsed Tabs Circle (fan of 3 dimmed background icons + active icon on top) */}
-            <button
-              type="button"
-              className={`dock-tabs-circle-btn${tabsIsCircle ? " is-visible" : ""}`}
-              aria-label={`Expand navigation (${activeItem.title})`}
-              title="Expand navigation tabs"
-              onClick={() => onMusicExpandedChange(false)}
-            >
-              {otherItems.map((item, index) => {
-                const offsetPx = (index - 0.5) * 6;
-                const Icon = item.Icon;
-                return (
-                  <span
-                    key={item.id}
-                    className="dock-fan-icon"
-                    aria-hidden="true"
-                    style={{
-                      transform: `translate(${offsetPx}px, ${offsetPx}px)`,
-                    }}
-                  >
-                    <Icon size={16} />
-                  </span>
-                );
-              })}
-              <span className="dock-fan-active-icon">
-                <activeItem.Icon size={24} />
-              </span>
-            </button>
           </div>
-        )}
 
-        {/* ── PLAYER CIRCLE / PILL ── */}
-        {showPlayer && (
-          <div
-            data-glass-host={isLiquidGlass ? "" : undefined}
-            className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-label={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
-            title={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
-            onClick={() => {
-              if (playerIsExpanded) {
-                onExpandFullPlayer();
-              } else {
-                onMusicExpandedChange(true);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                if (playerIsExpanded) onExpandFullPlayer();
-                else onMusicExpandedChange(true);
-              }
+          {/* Collapsed Tabs Circle (click to expand tabs back!) */}
+          <button
+            type="button"
+            className={`dock-tabs-circle-btn${tabsIsCircle ? " is-visible" : ""}`}
+            aria-label={`Expand navigation (${activeItem.title})`}
+            title="Expand navigation tabs"
+            onClick={(e) => {
+              e.stopPropagation();
+              onMusicExpandedChange(false);
             }}
           >
-            {isLiquidGlass && (
-              <GlassLayer
-                material="clear"
-                tint={0.56}
-                blur={3}
-                live={false}
-                swell={false}
-                optics={DOCK_GLASS_OPTICS}
-              />
-            )}
-            {/* Circular Progress Ring (shown when collapsed into 58px circle) */}
-            <svg
-              className={`dock-progress-ring${playerIsExpanded ? " is-hidden" : ""}`}
-              width="58"
-              height="58"
-              viewBox="0 0 58 58"
-              aria-hidden="true"
-            >
+            {otherItems.map((item, index) => {
+              const offsetPx = (index - 0.5) * 6;
+              const Icon = item.Icon;
+              return (
+                <span
+                  key={item.id}
+                  className="dock-fan-icon"
+                  aria-hidden="true"
+                  style={{
+                    transform: `translate(${offsetPx}px, ${offsetPx}px)`,
+                  }}
+                >
+                  <Icon size={16} />
+                </span>
+              );
+            })}
+            <span className="dock-fan-active-icon">
+              <activeItem.Icon size={24} strokeWidth={2.15} />
+            </span>
+          </button>
+        </div>
+
+        {/* ── PLAYER CIRCLE / PILL ── */}
+        <div
+          data-glass-host={isLiquidGlass && playerWidth > 0 ? "" : undefined}
+          className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
+          style={{
+            width: `${playerWidth}px`,
+            opacity: playerWidth === 0 ? 0 : 1,
+            pointerEvents: playerWidth === 0 ? "none" : "auto",
+          }}
+          role="button"
+          tabIndex={playerWidth > 0 ? 0 : -1}
+          aria-hidden={playerWidth === 0}
+          aria-label={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
+          title={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
+          onClick={() => {
+            if (playerWidth === 0) return;
+            if (playerIsExpanded) {
+              onExpandFullPlayer();
+            } else {
+              onMusicExpandedChange(true);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (playerWidth === 0) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (playerIsExpanded) onExpandFullPlayer();
+              else onMusicExpandedChange(true);
+            }
+          }}
+        >
+          {isLiquidGlass && playerWidth > 0 && (
+            <GlassLayer
+              material="clear"
+              tint={0.46}
+              blur={4}
+              live={isMorphing}
+              swell={false}
+              optics={DOCK_GLASS_OPTICS}
+            />
+          )}
+
+          {/* Circular Progress Ring (shown when collapsed into 58px circle) */}
+          <svg
+            className={`dock-progress-ring${playerIsExpanded ? " is-hidden" : ""}`}
+            width="58"
+            height="58"
+            viewBox="0 0 58 58"
+            aria-hidden="true"
+          >
+            <circle
+              cx="29"
+              cy="29"
+              r={ringRadius}
+              fill="none"
+              stroke="rgba(255,255,255,0.20)"
+              strokeWidth="3"
+            />
+            {ringFraction > 0 && (
               <circle
                 cx="29"
                 cy="29"
                 r={ringRadius}
                 fill="none"
-                stroke="rgba(255,255,255,0.16)"
+                stroke="#F0EBE1"
                 strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringDashOffset}
+                transform="rotate(-90 29 29)"
               />
-              {ringFraction > 0 && (
-                <circle
-                  cx="29"
-                  cy="29"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="#FFFFFF"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringDashOffset}
-                  transform="rotate(-90 29 29)"
-                />
-              )}
-            </svg>
+            )}
+          </svg>
 
-            {/* Shared 44×44 Circular Artwork */}
-            <div className={`dock-circle-art${playerIsExpanded ? " is-expanded" : ""}`}>
-              {canvasEnabled && canvasUrl ? (
-                <video className="dock-circle-art-media" src={canvasUrl} autoPlay loop muted playsInline />
-              ) : (
-                <TrackArt
-                  src={artworkUrl}
-                  videoId={videoId}
-                  title={title || "Obsidian"}
-                  className="dock-circle-art-media"
-                  placeholderClassName="dock-circle-art-placeholder"
-                />
-              )}
-              {isBuffering && <span className="dock-art-spinner" aria-hidden="true" />}
-            </div>
+          {/* Shared 44×44 Circular Artwork */}
+          <div className={`dock-circle-art${playerIsExpanded ? " is-expanded" : ""}`}>
+            {canvasEnabled && canvasUrl ? (
+              <video className="dock-circle-art-media" src={canvasUrl} autoPlay loop muted playsInline />
+            ) : (
+              <TrackArt
+                src={artworkUrl}
+                videoId={videoId}
+                title={title || "Obsidian"}
+                className="dock-circle-art-media"
+                placeholderClassName="dock-circle-art-placeholder"
+              />
+            )}
+            {isBuffering && <span className="dock-art-spinner" aria-hidden="true" />}
+          </div>
 
-            {/* Expanded Player Title & Controls */}
-            <div className={`dock-player-expanded-content${playerIsExpanded ? " is-visible" : ""}`}>
-              <span className="dock-player-title">{title || "Now Playing"}</span>
-              <div className="dock-player-actions">
-                <button
-                  type="button"
-                  className="dock-circle-play-btn"
-                  aria-label={isPlaying ? "Pause" : "Play"}
-                  title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPlayPause();
-                  }}
-                >
-                  {isPlaying ? <IconPause size={22} /> : <IconPlay size={22} />}
-                </button>
-                <button
-                  type="button"
-                  className="dock-circle-next-btn"
-                  aria-label="Next track"
-                  title="Next track"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onNext();
-                  }}
-                >
-                  <IconNext size={22} />
-                </button>
-              </div>
+          {/* Expanded Player Title & Controls */}
+          <div className={`dock-player-expanded-content${playerIsExpanded ? " is-visible" : ""}`}>
+            <span className="dock-player-title">{title || "Now Playing"}</span>
+            <div className="dock-player-actions">
+              <button
+                type="button"
+                className="dock-circle-play-btn"
+                aria-label={isPlaying ? "Pause" : "Play"}
+                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlayPause();
+                }}
+              >
+                {isPlaying ? <IconPause size={22} /> : <IconPlay size={22} />}
+              </button>
+              <button
+                type="button"
+                className="dock-circle-next-btn"
+                aria-label="Next track"
+                title="Next track"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNext();
+                }}
+              >
+                <IconNext size={22} />
+              </button>
             </div>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
