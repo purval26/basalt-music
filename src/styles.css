@@ -2362,6 +2362,34 @@ body {
   gap: 6px;
 }
 
+.np-flying-title {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 10002;
+  pointer-events: none;
+  transform-origin: left center;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--obs-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  will-change: transform, opacity;
+}
+
+.np-flying-ctrl {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 10002;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform, opacity;
+}
+
 .np-circle-glass-btn.is-active,
 .np-action-glass-btn.is-active,
 .np-canvas-pill-btn.is-active,

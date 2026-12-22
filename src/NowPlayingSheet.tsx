@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   FLUID_MORPH_CURVE,
+  clamp01,
   computeCoupledLyricsProgress,
   computeMorphArtworkOffset,
   computeMorphBackdropDimAlpha,
+  computeMorphControlsDeckFadeOut,
   computeMorphControlsHandoff,
   computeMorphOpticalGlowAlpha,
   computeMorphSettleDurationMs,
@@ -201,6 +203,10 @@ export function NowPlayingSheet({
   };
 
   const heroArtRef = useRef<HTMLDivElement | null>(null);
+  const heroTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const heroPrevRef = useRef<HTMLButtonElement | null>(null);
+  const heroPlayRef = useRef<HTMLButtonElement | null>(null);
+  const heroNextRef = useRef<HTMLButtonElement | null>(null);
   const seekDraftRef = useRef<number>(seekValue);
   seekDraftRef.current = seekValue;
   const heroTargetRectRef = useRef<MorphRect>({
@@ -211,20 +217,52 @@ export function NowPlayingSheet({
     width: 400,
     height: 400,
   });
+  const heroTitleTargetRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 160,
+    top: 566,
+    width: 340,
+    height: 36,
+  });
+  const heroPrevTargetRef = useRef<{ cx: number; cy: number }>({ cx: 270, cy: 676 });
+  const heroPlayTargetRef = useRef<{ cx: number; cy: number }>({ cx: 360, cy: 676 });
+  const heroNextTargetRef = useRef<{ cx: number; cy: number }>({ cx: 450, cy: 676 });
 
   const sampleHeroTargetRect = () => {
     const el = heroArtRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (r.width > 80 && r.height > 80) {
-      heroTargetRectRef.current = {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-        width: r.width,
-        height: r.height,
-      };
+    if (el) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 80 && r.height > 80) {
+        heroTargetRectRef.current = {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      }
+    }
+    const titleEl = heroTitleRef.current;
+    if (titleEl) {
+      const tr = titleEl.getBoundingClientRect();
+      if (tr.width > 20 && tr.height > 10) {
+        heroTitleTargetRef.current = { left: tr.left, top: tr.top, width: tr.width, height: tr.height };
+      }
+    }
+    const prevEl = heroPrevRef.current;
+    if (prevEl) {
+      const pr = prevEl.getBoundingClientRect();
+      if (pr.width > 10) heroPrevTargetRef.current = { cx: pr.left + pr.width * 0.5, cy: pr.top + pr.height * 0.5 };
+    }
+    const playEl = heroPlayRef.current;
+    if (playEl) {
+      const plr = playEl.getBoundingClientRect();
+      if (plr.width > 10) heroPlayTargetRef.current = { cx: plr.left + plr.width * 0.5, cy: plr.top + plr.height * 0.5 };
+    }
+    const nextEl = heroNextRef.current;
+    if (nextEl) {
+      const nr = nextEl.getBoundingClientRect();
+      if (nr.width > 10) heroNextTargetRef.current = { cx: nr.left + nr.width * 0.5, cy: nr.top + nr.height * 0.5 };
     }
   };
 
@@ -498,6 +536,72 @@ export function NowPlayingSheet({
   const flyingArtH = lerpFloat(startArtSize, targetArt.height, axisP);
   const flyingArtRadius = lerpFloat(startArtSize * 0.5, 26, axisP);
 
+  // Shared-element title & transport flight layers (UnifiedPlayerOverlay.kt:565-820)
+  const isControlsFlying = expansionProgress < 0.97;
+  const sr = startRectRef.current;
+  const handoffOut = computeMorphControlsDeckFadeOut(expansionProgress);
+  const targetTitle = heroTitleTargetRef.current;
+  const targetPrev = heroPrevTargetRef.current;
+  const targetPlay = heroPlayTargetRef.current;
+  const targetNext = heroNextTargetRef.current;
+
+  const titleP = isCircleEntry ? phaseProgress(expansionProgress, 0.2, 0.78) : expansionProgress;
+  const titleEased = evaluateCubicBezier(FLUID_MORPH_CURVE, titleP);
+  const flyingTitleScale = isCircleEntry
+    ? lerpFloat(0.84, 1, titleEased)
+    : lerpFloat(14 / 28, 1, titleEased);
+  const flyingTitleAlpha = isCircleEntry
+    ? phaseProgress(titleP, 0, 0.72) * handoffOut
+    : handoffOut;
+  const flyingTitleX = isCircleEntry
+    ? targetTitle.left
+    : lerpFloat(sr.left + 58, targetTitle.left, titleEased);
+  const flyingTitleY = isCircleEntry
+    ? lerpFloat(targetTitle.top + 26, targetTitle.top, titleEased)
+    : lerpFloat(sr.top + sr.height * 0.5 - targetTitle.height * 0.5, targetTitle.top, titleEased);
+
+  const ctrlP = isCircleEntry ? phaseProgress(expansionProgress, 0.16, 0.88) : expansionProgress;
+  const ctrlEased = evaluateCubicBezier(FLUID_MORPH_CURVE, ctrlP);
+  const bubbleCx = containerGeo.left + containerGeo.width * 0.5;
+  const playOriginCy = lerpFloat(containerGeo.top + containerGeo.height * 0.5, targetPlay.cy, 0.36);
+  const playArc = Math.sin(Math.PI * clamp01(ctrlP));
+  const flyingPlayCx = isCircleEntry
+    ? lerpFloat(bubbleCx, targetPlay.cx, ctrlEased)
+    : lerpFloat(sr.right - 90, targetPlay.cx, ctrlEased);
+  const flyingPlayCy = (isCircleEntry
+    ? lerpFloat(playOriginCy, targetPlay.cy, ctrlEased)
+    : lerpFloat(sr.top + sr.height * 0.5, targetPlay.cy, ctrlEased)) - playArc * 10;
+  const flyingPlayScale = isCircleEntry
+    ? lerpFloat(0.38, 1, ctrlEased) + 0.045 * playArc
+    : lerpFloat(44 / 72, 1, ctrlEased);
+  const flyingPlayAlpha = isCircleEntry
+    ? phaseProgress(ctrlP, 0, 0.48) * handoffOut
+    : handoffOut;
+
+  const wingP = isCircleEntry ? phaseProgress(expansionProgress, 0.24, 0.94) : expansionProgress;
+  const wingEased = evaluateCubicBezier(FLUID_MORPH_CURVE, wingP);
+  const wingArc = Math.sin(Math.PI * clamp01(wingP)) * 8;
+  const playLiveX = lerpFloat(bubbleCx, targetPlay.cx, ctrlEased);
+  const playLiveY = lerpFloat(playOriginCy, targetPlay.cy, ctrlEased);
+  const flyingWingScale = isCircleEntry
+    ? lerpFloat(0.42, 1, wingEased)
+    : lerpFloat(36 / 48, 1, wingEased);
+  const flyingWingAlpha = isCircleEntry
+    ? phaseProgress(wingP, 0, 0.52) * handoffOut
+    : handoffOut;
+  const flyingPrevCx = isCircleEntry
+    ? lerpFloat(playLiveX - 26, targetPrev.cx, wingEased)
+    : lerpFloat(sr.right - 134, targetPrev.cx, wingEased);
+  const flyingPrevCy = (isCircleEntry
+    ? lerpFloat(playLiveY, targetPrev.cy, wingEased)
+    : lerpFloat(sr.top + sr.height * 0.5, targetPrev.cy, wingEased)) - wingArc;
+  const flyingNextCx = isCircleEntry
+    ? lerpFloat(playLiveX + 26, targetNext.cx, wingEased)
+    : lerpFloat(sr.right - 34, targetNext.cx, wingEased);
+  const flyingNextCy = (isCircleEntry
+    ? lerpFloat(playLiveY, targetNext.cy, wingEased)
+    : lerpFloat(sr.top + sr.height * 0.5, targetNext.cy, wingEased)) - wingArc;
+
   return (
     <>
       {/* Continuous atmospheric dimming matching computeMorphBackdropDimAlpha */}
@@ -650,15 +754,24 @@ export function NowPlayingSheet({
           </div>
 
           {/* Left-aligned title + artist + real liquid-glass morphing GlassMenu (⋮) */}
-          <div className="np-hero-meta-row" style={{ opacity: controlsHandoff }}>
+          <div className="np-hero-meta-row">
             <div className="np-hero-info">
-              <h1 title={track?.title || "Nothing Playing"}>{track?.title || "Nothing Playing"}</h1>
-              <p title={track?.artist || "Select a track to begin listening"}>
+              <h1
+                ref={heroTitleRef}
+                title={track?.title || "Nothing Playing"}
+                style={{ opacity: isControlsFlying ? 0 : 1 }}
+              >
+                {track?.title || "Nothing Playing"}
+              </h1>
+              <p
+                title={track?.artist || "Select a track to begin listening"}
+                style={{ opacity: controlsHandoff }}
+              >
                 {track?.artist || "Select a track to begin listening"}
               </p>
             </div>
 
-            <div className="np-more-anchor">
+            <div className="np-more-anchor" style={{ opacity: controlsHandoff }}>
               <GlassMenu>
                 <GlassMenuTrigger
                   aria-label="Options"
@@ -829,31 +942,37 @@ export function NowPlayingSheet({
           </div>
 
           {/* Primary 3-button transport row matching PlayerScreen.kt & ic_player_*.xml */}
-          <div className="np-hero-controls" style={{ opacity: controlsHandoff }}>
+          <div className="np-hero-controls">
             <button
+              ref={heroPrevRef}
               className="np-ctrl-btn"
               onClick={onPrev}
               disabled={!queueEntries.length}
               title="Previous"
               aria-label="Previous"
+              style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
               <IconPlayerPrev size={36} />
             </button>
             <button
+              ref={heroPlayRef}
               className="np-ctrl-play"
               onClick={onPlayPause}
               disabled={!track}
               title={state === "playing" ? "Pause" : "Play"}
               aria-label={state === "playing" ? "Pause" : "Play"}
+              style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
               {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
             </button>
             <button
+              ref={heroNextRef}
               className="np-ctrl-btn"
               onClick={onNext}
               disabled={!queueEntries.length}
               title="Next"
               aria-label="Next"
+              style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
               <IconPlayerNext size={36} />
             </button>
@@ -1084,6 +1203,51 @@ export function NowPlayingSheet({
           />
         )}
       </div>
+    )}
+    {isControlsFlying && track && (
+      <>
+        <div
+          className="np-flying-title"
+          aria-hidden="true"
+          style={{
+            width: targetTitle.width,
+            opacity: flyingTitleAlpha,
+            transform: `translate3d(${flyingTitleX.toFixed(1)}px, ${flyingTitleY.toFixed(1)}px, 0) scale(${flyingTitleScale.toFixed(3)})`,
+          }}
+        >
+          {track.title}
+        </div>
+        <div
+          className="np-flying-ctrl np-ctrl-btn"
+          aria-hidden="true"
+          style={{
+            opacity: flyingWingAlpha,
+            transform: `translate3d(${(flyingPrevCx - 24).toFixed(1)}px, ${(flyingPrevCy - 24).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
+          }}
+        >
+          <IconPlayerPrev size={36} />
+        </div>
+        <div
+          className="np-flying-ctrl np-ctrl-play"
+          aria-hidden="true"
+          style={{
+            opacity: flyingPlayAlpha,
+            transform: `translate3d(${(flyingPlayCx - 36).toFixed(1)}px, ${(flyingPlayCy - 36).toFixed(1)}px, 0) scale(${flyingPlayScale.toFixed(3)})`,
+          }}
+        >
+          {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+        </div>
+        <div
+          className="np-flying-ctrl np-ctrl-btn"
+          aria-hidden="true"
+          style={{
+            opacity: flyingWingAlpha,
+            transform: `translate3d(${(flyingNextCx - 24).toFixed(1)}px, ${(flyingNextCy - 24).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
+          }}
+        >
+          <IconPlayerNext size={36} />
+        </div>
+      </>
     )}
     </>
   );
