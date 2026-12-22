@@ -21,8 +21,6 @@ macro_rules! dl_log {
 }
 
 pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
-    8 * 1024 * 1024,
-    4 * 1024 * 1024,
     2 * 1024 * 1024,
     1024 * 1024,
     512 * 1024,
@@ -35,11 +33,11 @@ pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
 ];
 
 /// Minimum buffered bytes before progressive playback starts decoding.
-/// 4 MiB gives ~18s of 44.1 kHz FLAC headroom so playback does not stall
-/// repeatedly while larger lossless streams ramp up throughput.
-pub const PROGRESSIVE_INITIAL_BYTES: u64 = 4 * 1024 * 1024;
+/// 3 MiB gives ~14s of 44.1 kHz FLAC headroom while keeping startup crisp.
+pub const PROGRESSIVE_INITIAL_BYTES: u64 = 3 * 1024 * 1024;
 
 const RETRY_BACKOFF_MS: u64 = 150;
+const CHUNK_RETRY_ATTEMPTS: usize = 3;
 const COPY_BUF_BYTES: usize = 64 * 1024;
 
 /// Deletes a temporary file only once the last reader/writer drops its handle.
@@ -359,6 +357,7 @@ fn download_remote_inner(
     let mut window_idx = 0usize;
 
     let result: Result<u64, String> = (|| {
+        let mut transient_retries = 0usize;
         loop {
             if is_cancelled(cancel) {
                 return Err("Download cancelled".to_owned());
@@ -384,7 +383,19 @@ fn download_remote_inner(
                 for (key, value) in headers {
                     request = request.header(key, value);
                 }
-                let mut response = request.send().map_err(map_prefetch_error)?;
+                let mut response = match request.send() {
+                    Ok(resp) => resp,
+                    Err(err) if transient_retries < CHUNK_RETRY_ATTEMPTS => {
+                        transient_retries += 1;
+                        let backoff = 250u64 << (transient_retries - 1);
+                        dl_log!(
+                            "remote chunk send error at offset={offset}; retrying in {backoff}ms ({transient_retries}/{CHUNK_RETRY_ATTEMPTS}): {err}"
+                        );
+                        thread::sleep(Duration::from_millis(backoff));
+                        continue;
+                    }
+                    Err(err) => return Err(map_prefetch_error(err)),
+                };
                 let status = response.status();
 
                 if status == reqwest::StatusCode::FORBIDDEN {
@@ -394,6 +405,21 @@ fn download_remote_inner(
                     last_forbidden = Some(status);
                     window_idx += 1;
                     thread::sleep(Duration::from_millis(RETRY_BACKOFF_MS));
+                    continue;
+                }
+                if matches!(
+                    status,
+                    reqwest::StatusCode::BAD_GATEWAY
+                        | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        | reqwest::StatusCode::GATEWAY_TIMEOUT
+                ) && transient_retries < CHUNK_RETRY_ATTEMPTS
+                {
+                    transient_retries += 1;
+                    let backoff = 400u64 << (transient_retries - 1);
+                    dl_log!(
+                        "remote chunk HTTP {status} at offset={offset}; retrying in {backoff}ms ({transient_retries}/{CHUNK_RETRY_ATTEMPTS})"
+                    );
+                    thread::sleep(Duration::from_millis(backoff));
                     continue;
                 }
                 if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
@@ -418,20 +444,46 @@ fn download_remote_inner(
                     if total_len.is_none() {
                         total_len = response.content_length();
                     }
-                    let bytes = copy_with_progress(
+                    let mut written_in_call = 0u64;
+                    let copy_res = copy_with_progress(
                         &mut response,
                         &mut file,
                         0,
                         total_len,
                         cancel,
-                        &mut on_progress,
-                    )?;
-                    file.flush()
-                        .map_err(|error| format!("Unable to flush remote cache file: {error}"))?;
-                    if bytes == 0 {
-                        return Err("Remote track download returned no audio data".into());
+                        &mut |pos, tot| {
+                            written_in_call = pos;
+                            on_progress(pos, tot);
+                        },
+                    );
+                    match copy_res {
+                        Ok(bytes) => {
+                            file.flush().map_err(|error| {
+                                format!("Unable to flush remote cache file: {error}")
+                            })?;
+                            if bytes == 0 {
+                                return Err("Remote track download returned no audio data".into());
+                            }
+                            return Ok(bytes);
+                        }
+                        Err(err)
+                            if !is_cancelled(cancel)
+                                && written_in_call > 0
+                                && transient_retries < CHUNK_RETRY_ATTEMPTS
+                                && err.contains("Unable to buffer remote track") =>
+                        {
+                            transient_retries += 1;
+                            offset = written_in_call;
+                            let backoff = 250u64 << (transient_retries - 1);
+                            dl_log!(
+                                "remote stream reset at offset={offset}; resuming via range in {backoff}ms ({transient_retries}/{CHUNK_RETRY_ATTEMPTS}): {err}"
+                            );
+                            thread::sleep(Duration::from_millis(backoff));
+                            fetched_chunk = true;
+                            break;
+                        }
+                        Err(err) => return Err(err),
                     }
-                    return Ok(bytes);
                 }
                 if status != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(format!("Remote download returned HTTP {status}"));
@@ -459,14 +511,40 @@ fn download_remote_inner(
                         }
                     }
                 }
-                let bytes = copy_with_progress(
+                let mut written_in_chunk = 0u64;
+                let copy_res = copy_with_progress(
                     &mut response,
                     &mut file,
                     offset,
                     total_len,
                     cancel,
-                    &mut on_progress,
-                )?;
+                    &mut |pos, tot| {
+                        written_in_chunk = pos.saturating_sub(offset);
+                        on_progress(pos, tot);
+                    },
+                );
+                let bytes = match copy_res {
+                    Ok(b) => {
+                        transient_retries = 0;
+                        b
+                    }
+                    Err(err)
+                        if !is_cancelled(cancel)
+                            && transient_retries < CHUNK_RETRY_ATTEMPTS
+                            && err.contains("Unable to buffer remote track") =>
+                    {
+                        transient_retries += 1;
+                        offset = offset.saturating_add(written_in_chunk);
+                        let backoff = 250u64 << (transient_retries - 1);
+                        dl_log!(
+                            "remote chunk body error at offset={offset}; retrying in {backoff}ms ({transient_retries}/{CHUNK_RETRY_ATTEMPTS}): {err}"
+                        );
+                        thread::sleep(Duration::from_millis(backoff));
+                        fetched_chunk = true;
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                };
                 if bytes == 0 {
                     if total_len.is_none() {
                         total_len = Some(offset);

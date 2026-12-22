@@ -462,7 +462,83 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
             Value::Object(map) => {
                 for renderer_key in ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"] {
                     let Some(renderer) = map.get(renderer_key) else { continue };
-                    if find_string(renderer, "videoId").is_some() {
+                    // Parse playable WEB_REMIX tracks directly from flexColumns/title so a parent
+                    // musicShelfRenderer title like "Songs" or "Videos" NEVER leaks onto child tracks.
+                    if let Some(vid) = find_string(renderer, "videoId") {
+                        if vid.len() == 11
+                            && vid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                            && !out.iter().any(|candidate| candidate.provider_id == vid)
+                        {
+                            let track_title = text_of(renderer.get("title"))
+                                .or_else(|| {
+                                    text_of(
+                                        renderer["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]
+                                            .get("text"),
+                                    )
+                                });
+                            if let Some(track_title) = track_title {
+                                let subtitle = text_of(
+                                    renderer["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]
+                                        .get("text"),
+                                )
+                                .or_else(|| text_of(renderer.get("subtitle")))
+                                .unwrap_or_default();
+                                let mut artist = String::new();
+                                let mut duration_ms = 0u64;
+                                let mut views = 0u64;
+                                let mut item_type = "song";
+                                for part in subtitle.split(['\u{2022}', '\u{00B7}', '|']).map(str::trim) {
+                                    if part.is_empty() {
+                                        continue;
+                                    }
+                                    let lower = part.to_ascii_lowercase();
+                                    if lower == "video" {
+                                        item_type = "video";
+                                        continue;
+                                    }
+                                    if lower == "song" || lower == "album" || lower == "single" || lower == "ep" {
+                                        continue;
+                                    }
+                                    if lower.contains("view") || lower.contains("play") {
+                                        let parsed_v = parse_views(part);
+                                        if parsed_v > views {
+                                            views = parsed_v;
+                                        }
+                                        continue;
+                                    }
+                                    if part.contains(':') && part.chars().all(|c| c.is_ascii_digit() || c == ':') {
+                                        let parsed_d = parse_duration_ms(part);
+                                        if parsed_d > 0 {
+                                            duration_ms = parsed_d;
+                                        }
+                                        continue;
+                                    }
+                                    if artist.is_empty() {
+                                        artist = part.to_owned();
+                                    }
+                                }
+                                let thumbnail_url = renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+                                    .as_array()
+                                    .and_then(|items| items.last())
+                                    .and_then(|item| item["url"].as_str())
+                                    .map(str::to_owned)
+                                    .or_else(|| Some(format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")));
+                                out.push(TrackCandidate {
+                                    id: vid.clone(),
+                                    title: track_title,
+                                    artist: if artist.is_empty() { "YouTube".into() } else { artist },
+                                    album: String::new(),
+                                    duration_ms,
+                                    source_kind: SourceKind::YouTube,
+                                    provider_id: vid.clone(),
+                                    video_id: Some(vid),
+                                    thumbnail_url,
+                                    views,
+                                    item_type: Some(item_type.into()),
+                                    ..Default::default()
+                                });
+                            }
+                        }
                         continue;
                     }
                     let Some(browse_id) = renderer["navigationEndpoint"]["browseEndpoint"]["browseId"]
@@ -1176,6 +1252,33 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].provider_id, "78iVnV4HU9Y");
         assert_eq!(results[0].title, "Straight Up (Music Video) Karan Aujla");
+    }
+
+    #[test]
+    fn web_remix_shelf_title_songs_does_not_leak_onto_tracks() {
+        let response = serde_json::json!({
+            "contents": [{
+                "musicShelfRenderer": {
+                    "title": { "runs": [{ "text": "Songs" }] },
+                    "contents": [{
+                        "musicResponsiveListItemRenderer": {
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Kangana Tera Ni" }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song \u{2022} Abeer Arora \u{2022} 3:35 \u{2022} 12M plays" }] } } }
+                            ],
+                            "playlistItemData": { "videoId": "abc12345678" }
+                        }
+                    }]
+                }
+            }]
+        });
+        let results = parse_search_candidates(&response);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Kangana Tera Ni");
+        assert_eq!(results[0].artist, "Abeer Arora");
+        assert_eq!(results[0].duration_ms, 215_000);
+        assert_eq!(results[0].views, 12_000_000);
+        assert_eq!(results[0].item_type.as_deref(), Some("song"));
     }
 
     #[test]
