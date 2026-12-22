@@ -345,37 +345,39 @@ export function BottomNavigationDock({
             />
           )}
 
-          {/* Circular Progress Ring (shown when collapsed into 58px circle) */}
-          <svg
-            className={`dock-progress-ring${playerIsExpanded ? " is-hidden" : ""}`}
-            width="58"
-            height="58"
-            viewBox="0 0 58 58"
-            aria-hidden="true"
-          >
-            <circle
-              cx="29"
-              cy="29"
-              r={ringRadius}
-              fill="none"
-              stroke="rgba(255,255,255,0.20)"
-              strokeWidth="3"
-            />
-            {ringFraction > 0 && (
+          {/* Circular Progress Ring (shown only when collapsed into 58px circle) */}
+          {!playerIsExpanded && (
+            <svg
+              className="dock-progress-ring"
+              width="58"
+              height="58"
+              viewBox="0 0 58 58"
+              aria-hidden="true"
+            >
               <circle
                 cx="29"
                 cy="29"
                 r={ringRadius}
                 fill="none"
-                stroke="#F0EBE1"
+                stroke="rgba(255,255,255,0.20)"
                 strokeWidth="3"
-                strokeLinecap="round"
-                strokeDasharray={ringCircumference}
-                strokeDashoffset={ringDashOffset}
-                transform="rotate(-90 29 29)"
               />
-            )}
-          </svg>
+              {ringFraction > 0 && (
+                <circle
+                  cx="29"
+                  cy="29"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="#F0EBE1"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringDashOffset}
+                  transform="rotate(-90 29 29)"
+                />
+              )}
+            </svg>
+          )}
 
           {/* Shared 44×44 Circular Artwork */}
           <div className={`dock-circle-art${playerIsExpanded ? " is-expanded" : ""}`}>

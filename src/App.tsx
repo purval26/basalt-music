@@ -972,6 +972,19 @@ export default function App() {
   const activeQueueIndex = queueSnapshot
     ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
     : -1;
+  const activeQueueEntry = activeQueueIndex >= 0 && queueSnapshot ? queueSnapshot.entries[activeQueueIndex] : null;
+  const effectiveCurrentTrack: LyricsTrack | null =
+    currentTrack ??
+    (activeQueueEntry
+      ? {
+          videoId: activeQueueEntry.videoId || activeQueueEntry.id,
+          title: activeQueueEntry.title,
+          artist: activeQueueEntry.artist,
+          album: activeQueueEntry.album || "",
+          durationMs: (activeQueueEntry.durationSeconds ?? 0) * 1000 || maxDuration,
+          thumbnailUrl: activeQueueEntry.art || null,
+        }
+      : null);
 
   return (
     <GlassModeProvider mode={glassMode}>
@@ -1803,12 +1816,12 @@ export default function App() {
           setActiveNav(id);
           if (id === "library") void refreshLibrary();
         }}
-        hasTrack={Boolean(currentTrack || snapshot.track)}
+        hasTrack={Boolean(effectiveCurrentTrack || snapshot.track)}
         isPlaying={snapshot.state === "playing"}
         isBuffering={false}
-        title={currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Now Playing")}
-        artworkUrl={currentTrack?.thumbnailUrl ?? undefined}
-        videoId={currentTrack?.videoId}
+        title={effectiveCurrentTrack?.title || (snapshot.track ? "Local Audio Track" : "Now Playing")}
+        artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
+        videoId={effectiveCurrentTrack?.videoId}
         canvasUrl={canvasUrl}
         canvasEnabled={canvasEnabled}
         positionMs={shownPosition}
@@ -1827,7 +1840,7 @@ export default function App() {
       <NowPlayingSheet
         open={nowPlayingOpen}
         onClose={() => setNowPlayingOpen(false)}
-        track={currentTrack}
+        track={effectiveCurrentTrack}
         state={snapshot.state}
         positionMs={snapshot.position_ms}
         durationMs={maxDuration}
