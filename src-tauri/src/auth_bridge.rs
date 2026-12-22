@@ -857,57 +857,112 @@ impl AuthBridgeState {
         if let Some(existing) = app.get_webview_window(MONOCHROME_WINDOW) {
             let _ = existing.close();
         }
-
-        let init_script = format!(
-            r#"(function () {{
-  if (window.__obsidianTurnstileHook) return;
-  window.__obsidianTurnstileHook = true;
-  var sent = false;
-  var report = function (tok) {{
-    if (sent || !tok || String(tok).length < 10) return;
-    sent = true;
-    location.href = "https://{CALLBACK_HOST}/turnstile?token=" + encodeURIComponent(String(tok));
-  }};
-  window.addEventListener("message", function (e) {{
-    try {{
-      if (e.origin !== "https://monochrome.st") return;
-      if (!e.data || e.data.type !== "monochrome-challenge") return;
-      if (e.data.state === "done" && e.data.token) {{
-        report(e.data.token);
-      }}
-    }} catch (err) {{}}
-  }});
-  setInterval(function () {{
-    try {{
-      var el = document.querySelector("input[name=\"cf-turnstile-response\"]");
-      if (el && el.value) report(el.value);
-    }} catch (e) {{}}
-  }}, 600);
-}})();"#
+let challenge_host = "https://monochrome.st";
+        let challenge_src = format!("{challenge_host}/challenge");
+        let wrapper_html = format!(
+            r#"<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Monochrome Verification</title>
+  <style>
+    html, body {{
+      margin: 0; padding: 16px; height: 100%; box-sizing: border-box;
+      background: #0a0a0c; color: rgba(255,255,255,0.85);
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    }}
+    iframe {{ border: 0; width: 100%; max-width: 420px; height: 140px; background: transparent; }}
+    .hint {{ font-size: 12px; color: rgba(255,255,255,0.55); text-align: center; }}
+  </style>
+</head>
+<body>
+  <iframe id="mono-frame" src="{challenge_src}" title="Monochrome Check"></iframe>
+  <div id="hint" class="hint">Verifying Monochrome lossless session…</div>
+  <script>
+    (function () {{
+      var sent = false;
+      var sendDone = function (tok) {{
+        if (sent || !tok || String(tok).length < 10) return;
+        sent = true;
+        location.href = "https://{CALLBACK_HOST}/turnstile?token=" + encodeURIComponent(String(tok));
+      }};
+      var sendError = function (msg) {{
+        if (sent) return;
+        sent = true;
+        location.href = "https://{CALLBACK_HOST}/turnstile?error=" + encodeURIComponent(String(msg || "Verification failed, please try again."));
+      }};
+      window.addEventListener("message", function (e) {{
+        try {{
+          var frame = document.getElementById("mono-frame");
+          if (e.origin !== "{challenge_host}") return;
+          if (frame && e.source !== frame.contentWindow) return;
+          if (!e.data || e.data.type !== "monochrome-challenge") return;
+          if (e.data.state === "interactive") {{
+            var hint = document.getElementById("hint");
+            if (hint) hint.textContent = "Complete the verification check above to enable Lossless audio.";
+          }} else if (e.data.state === "done" && e.data.token) {{
+            sendDone(e.data.token);
+          }} else if (e.data.state === "error") {{
+            sendError(e.data.message || "Verification failed, please try again.");
+          }}
+        }} catch (err) {{}}
+      }});
+    }})();
+  </script>
+</body>
+</html>"#
         );
 
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Failed to bind Monochrome challenge loopback server: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let html_bytes = wrapper_html.into_bytes();
+        let server_handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming().take(3) {
+                let Ok(mut sock) = stream else { break };
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    html_bytes.len()
+                );
+                let _ = sock.write_all(header.as_bytes());
+                let _ = sock.write_all(&html_bytes);
+                let _ = sock.flush();
+                if std::str::from_utf8(&buf).is_ok_and(|req| req.contains("GET /challenge")) {
+                    break;
+                }
+            }
+        });
+
         let state_cb = self.clone();
-        let target_url: url::Url = "https://monochrome.st/challenge"
+        let target_url: url::Url = format!("http://127.0.0.1:{port}/challenge")
             .parse()
-            .map_err(|e| format!("Invalid Monochrome challenge URL: {e}"))?;
+            .map_err(|e| format!("Invalid Monochrome loopback URL: {e}"))?;
 
         let _win = WebviewWindowBuilder::new(app, MONOCHROME_WINDOW, WebviewUrl::External(target_url))
             .title("Monochrome Verification")
-            .inner_size(480.0, 560.0)
+            .inner_size(480.0, 320.0)
             .visible(interactive)
             .skip_taskbar(!interactive)
-            .initialization_script(&init_script)
             .on_navigation(move |nav_url| {
                 if nav_url.host_str() == Some(CALLBACK_HOST) && nav_url.path() == "/turnstile" {
-                    if let Some((_, tok)) = nav_url.query_pairs().find(|(k, _)| k == "token") {
-                        let token_str = tok.into_owned();
-                        let st = state_cb.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(tx) = st.monochrome_pending.lock().await.take() {
-                                let _ = tx.send(Ok(token_str));
+                    let token_opt = nav_url.query_pairs().find(|(k, _)| k == "token").map(|(_, v)| v.into_owned());
+                    let error_opt = nav_url.query_pairs().find(|(k, _)| k == "error").map(|(_, v)| v.into_owned());
+                    let st = state_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(tx) = st.monochrome_pending.lock().await.take() {
+                            if let Some(tok) = token_opt {
+                                let _ = tx.send(Ok(tok));
+                            } else {
+                                let _ = tx.send(Err(error_opt.unwrap_or_else(|| "Verification failed, please try again.".to_owned())));
                             }
-                        });
-                    }
+                        }
+                    });
                     return false;
                 }
                 true
@@ -919,6 +974,7 @@ impl AuthBridgeState {
         if let Some(w) = app.get_webview_window(MONOCHROME_WINDOW) {
             let _ = w.close();
         }
+        drop(server_handle);
         match result {
             Ok(Ok(Ok(tok))) => Ok(tok),
             Ok(Ok(Err(e))) => Err(e),
