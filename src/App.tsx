@@ -10,6 +10,7 @@ import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel"
 import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
 import { LocalLibraryPanel } from "./LocalLibraryPanel";
+import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 
 type TrackInfo = {
   sample_rate: number;
@@ -63,7 +64,8 @@ type SavedQueue = {
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
 type LibraryTab = "playlists" | "history" | "downloads" | "local";
 type NavView = "home" | "search" | "library" | "audio" | "sources";
-type RightPanel = "lyrics" | "queue" | null;
+type RightPanel = "now_playing" | "lyrics" | "queue" | null;
+type CanvasFetchResponse = { url: string | null; needsAuth: boolean; reason: string | null };
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
 
@@ -163,6 +165,7 @@ export default function App() {
   const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
   const [canvasEnabled, setCanvasEnabled] = useState(true);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
+  const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
   const [isMaximized, setIsMaximized] = useState(false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
@@ -238,12 +241,14 @@ export default function App() {
       setQueueSnapshot(queue);
       const active = queue.entries.find((entry) => entry.entry === queue.currentEntry);
       if (active) {
+        const vid = active.videoId || active.providerId || active.id;
         setCurrentTrack({
-          videoId: active.videoId || active.providerId || active.id,
+          videoId: vid,
           title: active.title,
           artist: active.artist,
           album: active.album ?? "",
           durationMs: (active.durationSeconds ?? 0) * 1_000,
+          thumbnailUrl: resolveArtworkUrl(active.art, vid, active.sourceKind),
         });
       }
     });
@@ -467,12 +472,14 @@ export default function App() {
         thumbnailUrl: candidate.thumbnail_url ?? null,
       }).catch(() => {});
       const stream = await invoke<{ source_kind: string; quality: string; bitrate: number; codec: string }>("resolve_and_play", { candidate });
+      const vid = candidate.video_id || candidate.provider_id || candidate.id;
       setCurrentTrack({
-        videoId: candidate.video_id || candidate.provider_id || candidate.id,
+        videoId: vid,
         title: candidate.title,
         artist: candidate.artist,
         album: candidate.album,
         durationMs: candidate.duration_ms,
+        thumbnailUrl: resolveArtworkUrl(candidate.thumbnail_url, vid, candidate.source_kind),
       });
       setProviderBadge(`${stream.source_kind.replace("_", " ").toUpperCase()} • ${stream.quality.replace(/_/g, " ").toUpperCase()}${stream.bitrate ? ` • ${Math.round(stream.bitrate / 1000)} KBPS` : stream.codec ? ` • ${stream.codec.toUpperCase()}` : ""}`);
       logUi(`remote-play-started:source=${stream.source_kind} quality=${stream.quality}`);
@@ -909,18 +916,23 @@ export default function App() {
     let active = true;
     if (!canvasEnabled || !currentTrack?.title) {
       setCanvasUrl(null);
+      setCanvasStatus({ needsAuth: false, reason: null });
       return;
     }
-    invoke<string | null>("fetch_spotify_canvas", {
+    invoke<CanvasFetchResponse>("fetch_spotify_canvas", {
       title: currentTrack.title,
       artist: currentTrack.artist || "",
       album: currentTrack.album || "",
     })
-      .then((url) => {
-        if (active) setCanvasUrl(url || null);
+      .then((res) => {
+        if (!active) return;
+        setCanvasUrl(res?.url || null);
+        setCanvasStatus({ needsAuth: Boolean(res?.needsAuth), reason: res?.reason ?? null });
       })
-      .catch(() => {
-        if (active) setCanvasUrl(null);
+      .catch((err) => {
+        if (!active) return;
+        setCanvasUrl(null);
+        setCanvasStatus({ needsAuth: false, reason: String(err) });
       });
     return () => {
       active = false;
@@ -934,7 +946,7 @@ export default function App() {
     else void applySleepTimer(0);
   }
 
-  function toggleRightPanel(panel: "lyrics" | "queue") {
+  function toggleRightPanel(panel: "now_playing" | "lyrics" | "queue") {
     setRightPanel((prev) => (prev === panel ? null : panel));
   }
 
@@ -1152,15 +1164,26 @@ export default function App() {
                     <div className="top-match-card">
                       <small>TOP MATCH</small>
                       <button
+                        className="top-match-btn"
                         onClick={() => {
                           if (isBrowseEntity(results[0])) void openEntityDetail(results[0]);
                           else void playCandidate(results[0]);
                         }}
                       >
+                        <TrackArt
+                          src={results[0].thumbnail_url}
+                          videoId={results[0].video_id || results[0].provider_id}
+                          source={results[0].source_kind}
+                          title={results[0].title}
+                          className="art-top-match"
+                          placeholderClassName="art-top-match art-thumb-fallback"
+                        />
+                        <div className="top-match-text">
                         <strong>{results[0].title}</strong>
                         <span>
                           {results[0].artist} · {isBrowseEntity(results[0]) ? `VIEW ${results[0].item_type?.toUpperCase()} →` : results[0].source_kind.replace("_", " ")}
                         </span>
+                        </div>
                       </button>
                     </div>
                     <div className="search-results">
@@ -1173,9 +1196,17 @@ export default function App() {
                               else void playCandidate(candidate);
                             }}
                           >
-                            <span>
-                              <strong>{candidate.title}</strong>
-                              <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
+                            <span className="row-with-art">
+                              <TrackArt
+                                src={candidate.thumbnail_url}
+                                videoId={candidate.video_id || candidate.provider_id}
+                                source={candidate.source_kind}
+                                title={candidate.title}
+                              />
+                              <span className="row-text">
+                                <strong>{candidate.title}</strong>
+                                <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
+                              </span>
                             </span>
                             <span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span>
                           </button>
@@ -1283,7 +1314,10 @@ export default function App() {
                         {playlistTracks.map((t) => (
                           <div className="library-row library-row-actions" key={t.id}>
                             <button className="result-play" onClick={() => void playPlaylistFrom(playlistTracks.findIndex((track) => track.id === t.id))}>
-                              <span><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
+                              <span className="row-with-art">
+                                <TrackArt src={t.thumbnail_url} videoId={t.video_id} source={t.source} title={t.title} />
+                                <span className="row-text"><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
+                              </span>
                               <span>PLAY →</span>
                             </button>
                             <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
@@ -1310,7 +1344,10 @@ export default function App() {
                                   : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source)
                               }
                             >
-                              <span><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
+                              <span className="row-with-art">
+                                <TrackArt videoId={h.video_id} source={h.last_source} title={h.title} />
+                                <span className="row-text"><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
+                              </span>
                               <span>PLAY →</span>
                             </button>
                           </div>
@@ -1583,6 +1620,9 @@ export default function App() {
           <aside className="right-inspector" aria-label="Inspector">
             <div className="inspector-header">
               <div className="inspector-tabs">
+                <button className={`tab-button${rightPanel === "now_playing" ? " active" : ""}`} onClick={() => setRightPanel("now_playing")}>
+                  Visuals
+                </button>
                 <button className={`tab-button${rightPanel === "queue" ? " active" : ""}`} onClick={() => setRightPanel("queue")}>
                   Queue {queueSnapshot?.entries.length ? `(${queueSnapshot.entries.length})` : ""}
                 </button>
@@ -1594,6 +1634,42 @@ export default function App() {
             </div>
 
             <div className="inspector-body">
+              {rightPanel === "now_playing" && (
+                <section className="now-playing-stage" aria-label="Now playing visuals">
+                  <div className="np-visual-frame">
+                    {canvasEnabled && canvasUrl ? (
+                      <video className="np-canvas-video" src={canvasUrl} autoPlay loop muted playsInline />
+                    ) : (
+                      <TrackArt
+                        src={currentTrack?.thumbnailUrl}
+                        videoId={currentTrack?.videoId}
+                        title={currentTrack?.title || "Obsidian"}
+                        className="np-cover-img"
+                        placeholderClassName="np-cover-placeholder"
+                      />
+                    )}
+                    {canvasEnabled && canvasUrl && <span className="np-canvas-badge">SPOTIFY CANVAS</span>}
+                  </div>
+                  <div className="np-track-meta">
+                    <strong>{currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Nothing Playing")}</strong>
+                    <span>{currentTrack?.artist || "Play any track to view artwork & Canvas"}</span>
+                  </div>
+                  {canvasStatus.reason && !canvasUrl && (
+                    <div className="canvas-hint-card">
+                      <small>{canvasStatus.reason}</small>
+                      {canvasStatus.needsAuth && (
+                        <button
+                          className="secondary-button"
+                          onClick={() => setActiveNav("sources")}
+                        >
+                          Open Sources & Sync →
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {rightPanel === "lyrics" && (
                 <LyricsPanel
                   track={currentTrack}
@@ -1626,9 +1702,12 @@ export default function App() {
                       {queueSnapshot.entries.map((entry, index) => (
                         <div className={`queue-row${index === activeQueueIndex ? " active" : ""}`} key={entry.entry}>
                           <button className="queue-entry" onClick={() => void mutateQueue("jump_to_queue_item", { index })}>
-                            <span>
-                              <strong>{entry.title}</strong>
-                              <small>{entry.artist}{entry.manual ? " · Manual" : ""}</small>
+                            <span className="row-with-art">
+                              <TrackArt src={entry.art} videoId={entry.videoId || entry.providerId || entry.id} source={entry.sourceKind} title={entry.title} />
+                              <span className="row-text">
+                                <strong>{entry.title}</strong>
+                                <small>{entry.artist}{entry.manual ? " · Manual" : ""}</small>
+                              </span>
                             </span>
                             {index === activeQueueIndex ? <em>PLAYING</em> : <small>{formatTime((entry.durationSeconds ?? 0) * 1_000)}</small>}
                           </button>
@@ -1653,13 +1732,23 @@ export default function App() {
 
       <footer className="now-playing-dock" aria-label="Now playing controls">
         <div className="dock-track">
-          <div className="dock-art-wrap">
+          <button
+            className="dock-art-wrap"
+            title="Show artwork & Spotify Canvas in inspector"
+            onClick={() => toggleRightPanel("now_playing")}
+          >
             {canvasEnabled && canvasUrl ? (
               <video className="dock-canvas" src={canvasUrl} autoPlay loop muted playsInline />
             ) : (
-              <div className="dock-art-placeholder" aria-hidden="true">O</div>
+              <TrackArt
+                src={currentTrack?.thumbnailUrl}
+                videoId={currentTrack?.videoId}
+                title={currentTrack?.title || "Obsidian"}
+                className="dock-art"
+                placeholderClassName="dock-art-placeholder"
+              />
             )}
-          </div>
+          </button>
           <div className="dock-meta">
             <strong title={currentTrack?.title || "Nothing Playing"}>
               {currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Nothing Playing")}
@@ -1758,10 +1847,17 @@ export default function App() {
         <div className="dock-utils">
           <button
             className={`dock-chip${canvasEnabled && canvasUrl ? " active" : ""}`}
-            title={canvasUrl ? "Toggle Spotify Canvas preview" : "Spotify Canvas (requires active Spotify session)"}
-            onClick={() => setCanvasEnabled((v) => !v)}
+            title={canvasStatus.reason || (canvasUrl ? "Toggle Spotify Canvas" : "Show Spotify Canvas & Artwork")}
+            onClick={() => {
+              if (canvasStatus.needsAuth) {
+                setRightPanel("now_playing");
+              } else {
+                setCanvasEnabled((v) => !v);
+                setRightPanel("now_playing");
+              }
+            }}
           >
-            Canvas
+            {canvasUrl && canvasEnabled ? "Canvas ●" : "Canvas"}
           </button>
           <button
             className={`dock-chip${sleepRemaining > 0 ? " active" : ""}`}

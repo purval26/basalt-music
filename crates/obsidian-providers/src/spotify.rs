@@ -352,32 +352,122 @@ pub fn extract_canvas_url_from_json(value: &Value) -> Option<String> {
     walk(value)
 }
 
-/// Search Spotify for the track URI and fetch its Canvas `.cnvs.mp4` URL.
-pub async fn fetch_spotify_canvas_url(
-    title: &str,
-    artist: &str,
-    album: Option<&str>,
-    access_token: &str,
-    client_token: Option<&str>,
-) -> Result<Option<String>, ProviderError> {
-    let token = access_token.trim();
-    if token.is_empty() || title.trim().is_empty() {
-        return Ok(None);
-    }
+const SPOTIFY_CANVAZ_CACHE_URL: &str = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases";
 
-    let mut parts = vec![title.trim()];
-    if !artist.trim().is_empty() {
-        parts.push(artist.trim());
+/// Strip noisy YouTube suffixes ("(Official Audio)", "| ...", "- Topic") before Spotify search.
+pub fn clean_spotify_search_query(title: &str, artist: &str, album: Option<&str>) -> String {
+    let mut clean_title = title.split('|').next().unwrap_or(title).trim().to_owned();
+    for tag in [
+        "(Official Audio)",
+        "(Official Video)",
+        "(Official Music Video)",
+        "(Official Lyric Video)",
+        "(Lyric Video)",
+        "(Lyrics)",
+        "(Audio)",
+        "(Visualizer)",
+        "(Full Video)",
+        "[Official Audio]",
+        "[Official Video]",
+        "[Official Music Video]",
+        "[Lyric Video]",
+        "[Lyrics]",
+    ] {
+        if let Some(idx) = clean_title.to_lowercase().find(&tag.to_lowercase()) {
+            clean_title.replace_range(idx..idx + tag.len(), "");
+        }
+    }
+    let clean_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let clean_artist = artist
+        .split('|')
+        .next()
+        .unwrap_or(artist)
+        .replace("- Topic", "")
+        .replace("VEVO", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut parts = Vec::new();
+    if !clean_title.is_empty() {
+        parts.push(clean_title);
+    }
+    if !clean_artist.is_empty()
+        && !parts
+            .first()
+            .map(|t| t.to_lowercase().contains(&clean_artist.to_lowercase()))
+            .unwrap_or(false)
+    {
+        parts.push(clean_artist);
     }
     if let Some(alb) = album.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(alb);
+        if !parts.iter().any(|p| p.eq_ignore_ascii_case(alb)) {
+            parts.push(alb.to_owned());
+        }
     }
-    let q = parts.join(" ");
+    parts.join(" ")
+}
 
-    let client = shared_http_client();
+/// Minimal protobuf encoding for EntityCanvazRequest { repeated EntityCanvaz entities = 1; }
+/// where EntityCanvaz { string entity_uri = 1; }.
+pub fn encode_canvaz_request(track_uri: &str) -> Vec<u8> {
+    let uri_bytes = track_uri.as_bytes();
+    let mut inner = Vec::with_capacity(uri_bytes.len() + 4);
+    inner.push(0x0a); // field 1, wire type 2 (length-delimited)
+    push_varint(&mut inner, uri_bytes.len());
+    inner.extend_from_slice(uri_bytes);
+
+    let mut outer = Vec::with_capacity(inner.len() + 4);
+    outer.push(0x0a); // field 1, wire type 2
+    push_varint(&mut outer, inner.len());
+    outer.extend_from_slice(&inner);
+    outer
+}
+
+fn push_varint(buf: &mut Vec<u8>, mut value: usize) {
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+/// Extract a .cnvs.mp4 URL from raw spclient protobuf bytes.
+pub fn extract_canvas_url_from_bytes(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let prefix = ["http", "s://"].concat();
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(&prefix) {
+        let start = search_from + rel;
+        let end = text[start..]
+            .find(|c: char| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
+            .map(|e| start + e)
+            .unwrap_or(text.len());
+        let candidate = &text[start..end];
+        if candidate.contains(".cnvs.mp4") {
+            return Some(candidate.to_owned());
+        }
+        search_from = start + prefix.len();
+    }
+    None
+}
+
+async fn search_spotify_track_uri(
+    client: &reqwest::Client,
+    q: &str,
+    token: &str,
+    client_token: Option<&str>,
+) -> Result<Option<String>, ProviderError> {
     let mut search_req = client
         .get(format!("{SPOTIFY_API_BASE}/v1/search"))
-        .query(&[("q", q.as_str()), ("type", "track"), ("limit", "5")])
+        .query(&[("q", q), ("type", "track"), ("limit", "5")])
         .header("Authorization", format!("Bearer {token}"))
         .header("User-Agent", SPOTIFY_CANVAS_UA);
     if let Some(ct) = client_token.map(str::trim).filter(|s| !s.is_empty()) {
@@ -392,13 +482,40 @@ pub async fn fetch_spotify_canvas_url(
         )));
     }
     let search_json: Value = search_resp.json().await?;
-    let Some(track_uri) = search_json
+    Ok(search_json
         .pointer("/tracks/items/0/uri")
         .and_then(Value::as_str)
-    else {
+        .map(str::to_owned))
+}
+
+/// Search Spotify for the track URI and fetch its Canvas .cnvs.mp4 URL
+/// via Pathfinder GraphQL with spclient/canvaz-cache protobuf fallback.
+pub async fn fetch_spotify_canvas_url(
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    access_token: &str,
+    client_token: Option<&str>,
+) -> Result<Option<String>, ProviderError> {
+    let token = access_token.trim();
+    if token.is_empty() || title.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let client = shared_http_client();
+    let q_primary = clean_spotify_search_query(title, artist, album);
+    let mut track_uri = search_spotify_track_uri(&client, &q_primary, token, client_token).await?;
+    if track_uri.is_none() && album.map(|a| !a.trim().is_empty()).unwrap_or(false) {
+        let q_fallback = clean_spotify_search_query(title, artist, None);
+        if q_fallback != q_primary && !q_fallback.is_empty() {
+            track_uri = search_spotify_track_uri(&client, &q_fallback, token, client_token).await?;
+        }
+    }
+    let Some(track_uri) = track_uri else {
         return Ok(None);
     };
 
+    // 1. Pathfinder GraphQL canvas query
     let body = serde_json::json!({
         "operationName": "canvas",
         "variables": { "trackUri": track_uri },
@@ -420,12 +537,38 @@ pub async fn fetch_spotify_canvas_url(
         canvas_req = canvas_req.header("Client-Token", ct);
     }
 
-    let canvas_resp = canvas_req.send().await?;
-    if !canvas_resp.status().is_success() {
-        return Ok(None);
+    if let Ok(canvas_resp) = canvas_req.send().await {
+        if canvas_resp.status().is_success() {
+            if let Ok(canvas_json) = canvas_resp.json::<Value>().await {
+                if let Some(url) = extract_canvas_url_from_json(&canvas_json) {
+                    return Ok(Some(url));
+                }
+            }
+        }
     }
-    let canvas_json: Value = canvas_resp.json().await?;
-    Ok(extract_canvas_url_from_json(&canvas_json))
+
+    // 2. Fallback: spclient canvaz-cache protobuf endpoint
+    let proto_body = encode_canvaz_request(&track_uri);
+    let mut sp_req = client
+        .post(SPOTIFY_CANVAZ_CACHE_URL)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", SPOTIFY_CANVAS_UA)
+        .header("Content-Type", "application/x-protobuf")
+        .header("Accept", "application/x-protobuf")
+        .body(proto_body);
+    if let Some(ct) = client_token.map(str::trim).filter(|s| !s.is_empty()) {
+        sp_req = sp_req.header("Client-Token", ct);
+    }
+
+    if let Ok(sp_resp) = sp_req.send().await {
+        if sp_resp.status().is_success() {
+            if let Ok(bytes) = sp_resp.bytes().await {
+                return Ok(extract_canvas_url_from_bytes(&bytes));
+            }
+        }
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -479,6 +622,27 @@ mod tests {
         assert_eq!(parsed.tracks[0].title, "Blinding Lights");
         assert_eq!(parsed.tracks[0].artist, "The Weeknd");
         assert_eq!(parsed.tracks[0].duration_ms, 200_040);
+    }
+
+    #[test]
+    fn cleans_noisy_youtube_titles_for_spotify_canvas() {
+        let q = clean_spotify_search_query(
+            "Straight Up (Official Audio) Karan Aujla | Mxrci | Aujla Szn 1",
+            "Karan Aujla - Topic",
+            None,
+        );
+        assert_eq!(q, "Straight Up Karan Aujla");
+    }
+
+    #[test]
+    fn encodes_canvaz_protobuf_and_extracts_url_from_bytes() {
+        let req = encode_canvaz_request("spotify:track:4cOdK2wGLETKBW3PvgPWqT");
+        assert!(req.len() > 20);
+        let sample = ["\x0a\x3c", "http", "s://canvaz.example/upload/xyz/video/clip.cnvs.mp4", "\x12\x04done"].concat();
+        assert!(extract_canvas_url_from_bytes(sample.as_bytes())
+            .as_deref()
+            .map(|u| u.ends_with("/clip.cnvs.mp4"))
+            .unwrap_or(false));
     }
 
     #[test]

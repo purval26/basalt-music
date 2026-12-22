@@ -861,20 +861,79 @@ struct PlaylistImportResult {
     reconciliation: ImportReconciliation,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CanvasFetchResponse {
+    url: Option<String>,
+    needs_auth: bool,
+    reason: Option<String>,
+}
+
 #[tauri::command]
 async fn fetch_spotify_canvas(
+    app: AppHandle,
     title: String,
     artist: String,
     album: Option<String>,
     auth_bridge: State<'_, auth_bridge::AuthBridgeState>,
-) -> Result<Option<String>, String> {
-    let (access_opt, client_opt) = auth_bridge.spotify_tokens();
-    let Some(access) = access_opt else {
-        return Ok(None);
-    };
-    fetch_spotify_canvas_url(&title, &artist, album.as_deref(), &access, client_opt.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+) -> Result<CanvasFetchResponse, String> {
+    let (mut access_opt, mut client_opt) = auth_bridge.spotify_tokens();
+    if access_opt.is_none() {
+        if auth_bridge.get_spotify_sp_dc().is_some() {
+            dev_log!("Spotify Canvas: auto-harvesting token from saved sp_dc");
+            match auth_bridge.harvest_spotify_token(&app).await {
+                Ok(tok) => {
+                    access_opt = Some(tok.access_token);
+                    if let Ok(ct) = auth_bridge.mint_spotify_client_token().await {
+                        client_opt = Some(ct);
+                    }
+                }
+                Err(e) => {
+                    dev_log!("Spotify Canvas: auto-harvest failed: {e}");
+                    return Ok(CanvasFetchResponse {
+                        url: None,
+                        needs_auth: true,
+                        reason: Some(format!("Spotify session refresh needed: {e}")),
+                    });
+                }
+            }
+        } else {
+            return Ok(CanvasFetchResponse {
+                url: None,
+                needs_auth: true,
+                reason: Some("Link Spotify sp_dc in Sources & Sync → Auth Bridge to enable Canvas.".to_owned()),
+            });
+        }
+    } else if client_opt.is_none() {
+        if let Ok(ct) = auth_bridge.mint_spotify_client_token().await {
+            client_opt = Some(ct);
+        }
+    }
+
+    let access = access_opt.unwrap_or_default();
+    match fetch_spotify_canvas_url(&title, &artist, album.as_deref(), &access, client_opt.as_deref()).await {
+        Ok(Some(url)) => {
+            dev_log!("Spotify Canvas resolved for \"{title}\"");
+            Ok(CanvasFetchResponse {
+                url: Some(url),
+                needs_auth: false,
+                reason: None,
+            })
+        }
+        Ok(None) => Ok(CanvasFetchResponse {
+            url: None,
+            needs_auth: false,
+            reason: Some("No Spotify Canvas available for this track.".to_owned()),
+        }),
+        Err(e) => {
+            dev_log!("Spotify Canvas lookup error for \"{title}\": {e}");
+            Ok(CanvasFetchResponse {
+                url: None,
+                needs_auth: false,
+                reason: Some(e.to_string()),
+            })
+        }
+    }
 }
 
 #[tauri::command]

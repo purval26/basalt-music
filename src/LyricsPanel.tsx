@@ -17,6 +17,7 @@ export type LyricsTrack = {
   artist: string;
   album?: string;
   durationMs: number;
+  thumbnailUrl?: string | null;
 };
 
 type LyricsPanelProps = {

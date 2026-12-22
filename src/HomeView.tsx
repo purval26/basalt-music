@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { TrackArt } from "./TrackArt";
 
 type HistoryTrack = {
   video_id: string;
@@ -107,8 +108,14 @@ export function HomeView({ onPlayTrack, onPlayLocalFile, onGoSearch, onGoLibrary
                 }
               >
                 <div className="shelf-card-art">
-                  <span>{(track.title.trim()[0] || "O").toUpperCase()}</span>
-                </div>
+                    <TrackArt
+                      videoId={track.video_id}
+                      source={track.last_source}
+                      title={track.title}
+                      className="shelf-card-img"
+                      placeholderClassName="shelf-card-letter"
+                    />
+                  </div>
                 <strong title={track.title}>{track.title}</strong>
                 <small title={track.uploader}>
                   {track.uploader || "Unknown"} · {track.play_count}×
