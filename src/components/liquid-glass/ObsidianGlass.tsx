@@ -85,10 +85,11 @@ export function ObsidianGlassButton({
       <GlassButton
         type={type}
         size={size}
-        material={active ? "tinted" : variant}
+        material={variant}
         disabled={disabled}
         title={title}
         aria-label={ariaLabel}
+        data-active={active ? "true" : undefined}
         onClick={onClick}
         className={className}
       >
@@ -116,7 +117,7 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange,
   "aria-label": ariaLabel,
   size = "sm",
-  highlightClassName = "bg-white/20",
+  highlightClassName = "bg-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]",
   className = "",
 }: {
   value: T;

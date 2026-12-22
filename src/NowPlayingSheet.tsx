@@ -893,13 +893,11 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              active={showExtraControls || shuffled || repeatMode > 0}
+              active={showExtraControls}
               onClick={() => setShowExtraControls((v) => !v)}
               title="Shuffle, Repeat & Volume"
               aria-label="Extra controls"
-              className={`np-action-glass-btn${
-                showExtraControls || shuffled || repeatMode > 0 ? " is-active" : ""
-              }`}
+              className={`np-action-glass-btn${showExtraControls ? " is-active" : ""}`}
             >
               <IconSliders size={20} />
             </ObsidianGlassButton>
