@@ -305,6 +305,7 @@ export function BottomNavigationDock({
 
         {/* ── PLAYER CIRCLE / PILL ── */}
         <div
+          data-dock-player-pill="true"
           data-glass-host={isLiquidGlass && playerWidth > 0 ? "" : undefined}
           className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
           style={{

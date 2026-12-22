@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { DynamicBackground } from "./DynamicBackground";
@@ -138,7 +138,109 @@ export function NowPlayingSheet({
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
+  const [sideMounted, setSideMounted] = useState(true);
+  const [sideClosing, setSideClosing] = useState(false);
+  const sideTimerRef = useRef<number | null>(null);
   const [showExtraControls, setShowExtraControls] = useState(false);
+
+  // Morphing open/close state from the bottom navigation dock mini-player capsule
+  const [mounted, setMounted] = useState(open);
+  const [sheetPhase, setSheetPhase] = useState<"entering" | "open" | "closing">(
+    open ? "open" : "entering",
+  );
+  const [morphVars, setMorphVars] = useState<CSSProperties>({});
+  const sheetTimerRef = useRef<number | null>(null);
+
+  const measureDockMorph = (): CSSProperties => {
+    const pill = document.querySelector("[data-dock-player-pill]") as HTMLElement | null;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    if (!pill) {
+      return {
+        "--morph-tx": "0px",
+        "--morph-ty": `${Math.round(vh * 0.42)}px`,
+        "--morph-sx": "0.35",
+        "--morph-sy": "0.12",
+        "--morph-r": "48px",
+      } as CSSProperties;
+    }
+    const rect = pill.getBoundingClientRect();
+    const pillCx = rect.left + rect.width / 2;
+    const pillCy = rect.top + rect.height / 2;
+    const tx = pillCx - vw / 2;
+    const ty = pillCy - vh / 2;
+    const sx = Math.max(0.18, Math.min(0.85, rect.width / Math.max(1, vw)));
+    const sy = Math.max(0.08, Math.min(0.5, rect.height / Math.max(1, vh)));
+    return {
+      "--morph-tx": `${tx.toFixed(1)}px`,
+      "--morph-ty": `${ty.toFixed(1)}px`,
+      "--morph-sx": sx.toFixed(3),
+      "--morph-sy": sy.toFixed(3),
+      "--morph-r": "56px",
+    } as CSSProperties;
+  };
+
+  useEffect(() => {
+    if (sheetTimerRef.current) {
+      window.clearTimeout(sheetTimerRef.current);
+      sheetTimerRef.current = null;
+    }
+    if (open) {
+      setMorphVars(measureDockMorph());
+      setMounted(true);
+      setSheetPhase("entering");
+      const raf1 = window.requestAnimationFrame(() => {
+        const raf2 = window.requestAnimationFrame(() => {
+          setSheetPhase("open");
+        });
+        sheetTimerRef.current = raf2 as unknown as number;
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+      };
+    } else if (mounted) {
+      setMorphVars(measureDockMorph());
+      setSheetPhase("closing");
+      sheetTimerRef.current = window.setTimeout(() => {
+        setMounted(false);
+        sheetTimerRef.current = null;
+      }, 380);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (sheetTimerRef.current) window.clearTimeout(sheetTimerRef.current);
+      if (sideTimerRef.current) window.clearTimeout(sideTimerRef.current);
+    };
+  }, []);
+
+  const openSidePanel = (target: "lyrics" | "queue") => {
+    if (sideTimerRef.current) {
+      window.clearTimeout(sideTimerRef.current);
+      sideTimerRef.current = null;
+    }
+    setSideTab(target);
+    setSideMounted(true);
+    setSideClosing(false);
+    // Let DOM mount before flipping open so CSS transition plays smoothly
+    window.requestAnimationFrame(() => {
+      setSideOpen(true);
+    });
+  };
+
+  const closeSidePanel = () => {
+    if (sideTimerRef.current) {
+      window.clearTimeout(sideTimerRef.current);
+    }
+    setSideClosing(true);
+    setSideOpen(false);
+    sideTimerRef.current = window.setTimeout(() => {
+      setSideMounted(false);
+      setSideClosing(false);
+      sideTimerRef.current = null;
+    }, 380);
+  };
 
   // Sleep Timer state matching PlayerMenuSheetDialog in PlayerScreen.kt
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
@@ -193,7 +295,7 @@ export function NowPlayingSheet({
     prevTrackIdRef.current = trackKey;
   }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const sleepTimerActive = Boolean(sleepEndAt) || sleepEndOfTrack;
   const activeEntry = queueEntries[activeQueueIndex];
@@ -221,10 +323,9 @@ export function NowPlayingSheet({
 
   const handleToggleSide = (target: "lyrics" | "queue") => {
     if (sideOpen && sideTab === target) {
-      setSideOpen(false);
+      closeSidePanel();
     } else {
-      setSideTab(target);
-      setSideOpen(true);
+      openSidePanel(target);
     }
   };
 
@@ -248,7 +349,13 @@ export function NowPlayingSheet({
   };
 
   return (
-    <div className="np-sheet" role="dialog" aria-modal="true" aria-label="Now Playing">
+    <div
+      className={`np-sheet np-sheet--${sheetPhase}`}
+      style={morphVars}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Now Playing"
+    >
       {/* Dynamic colored fluid-warp gradient background (FluidWarpBackground.kt / DynamicBackgroundRenderer.kt) */}
       <div className="np-sheet-backdrop" aria-hidden="true">
         {canvasEnabled && canvasUrl ? (
@@ -645,8 +752,12 @@ export function NowPlayingSheet({
           )}
         </div>
 
-        {sideOpen && (
-          <ObsidianGlassCard className="np-sheet-right" tint={0.58} blur={16}>
+        {sideMounted && (
+          <ObsidianGlassCard
+            className={`np-sheet-right${sideClosing ? " is-closing" : " is-open"}`}
+            tint={0.58}
+            blur={16}
+          >
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"
@@ -665,7 +776,7 @@ export function NowPlayingSheet({
               <ObsidianGlassButton
                 size="sm"
                 variant="clear"
-                onClick={() => setSideOpen(false)}
+                onClick={closeSidePanel}
                 title="Collapse panel"
                 aria-label="Collapse panel"
                 className="np-side-close-btn"
@@ -674,7 +785,8 @@ export function NowPlayingSheet({
               </ObsidianGlassButton>
             </div>
 
-            <div className="np-side-content">
+            <div className="np-side-content" key={sideTab}>
+              <div className="np-tab-morph">
               {sideTab === "lyrics" ? (
                 <LyricsPanel
                   track={track}
@@ -715,6 +827,7 @@ export function NowPlayingSheet({
                   ))}
                 </div>
               )}
+              </div>
             </div>
           </ObsidianGlassCard>
         )}
