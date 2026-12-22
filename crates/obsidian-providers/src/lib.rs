@@ -532,6 +532,71 @@ impl StreamHealthProber {
     }
 }
 
+fn extract_primary_artist(artist: &str) -> &str {
+    let trimmed = artist.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut end = trimmed.len();
+    for sep in [",", "&", "/", ";", " feat.", " feat ", " ft.", " ft ", " x "] {
+        if let Some(pos) = lower.find(sep) {
+            end = end.min(pos);
+        }
+    }
+    trimmed[..end].trim()
+}
+
+fn clean_sibling_title(title: &str) -> &str {
+    let trimmed = title.trim();
+    for sep in [" | ", " (", " [", " - "] {
+        if let Some(pos) = trimmed.find(sep) {
+            let head = trimmed[..pos].trim();
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    trimmed
+}
+
+fn build_sibling_queries(title: &str, artist: &str) -> Vec<String> {
+    let title = title.trim();
+    let cleaned_title = clean_sibling_title(title);
+    let artist = artist.trim();
+    let has_artist = !artist.is_empty() && !artist.eq_ignore_ascii_case("youtube");
+    let primary_artist = if has_artist {
+        extract_primary_artist(artist)
+    } else {
+        ""
+    };
+
+    let mut queries = Vec::with_capacity(4);
+    let mut push_unique = |q: String| {
+        let trimmed = q.trim().to_owned();
+        if !trimmed.is_empty() && !queries.iter().any(|existing| existing.eq_ignore_ascii_case(&trimmed)) {
+            queries.push(trimmed);
+        }
+    };
+
+    if !primary_artist.is_empty() {
+        push_unique(format!("{cleaned_title} {primary_artist}"));
+        if cleaned_title != title {
+            push_unique(format!("{title} {primary_artist}"));
+        }
+        if primary_artist != artist {
+            push_unique(format!("{title} {artist}"));
+        }
+    } else {
+        push_unique(title.to_owned());
+    }
+    if !cleaned_title.is_empty() {
+        push_unique(cleaned_title.to_owned());
+    }
+    push_unique(title.to_owned());
+    queries
+}
+
 fn fold_match_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_space = true;
@@ -1447,10 +1512,12 @@ impl SourceResolver {
         );
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
-        let query = format!("{} {}", candidate.title, candidate.artist);
+        let query_list = build_sibling_queries(&candidate.title, &candidate.artist);
         let expected = fold_match_text(&candidate.title);
         let artist_hint = fold_match_text(&candidate.artist);
+        let primary_artist_hint = fold_match_text(extract_primary_artist(&candidate.artist));
         let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
+        let expected_duration_ms = candidate.duration_ms;
         let mut siblings = vec![candidate.clone()];
         if direct_youtube_only {
             if let Some(vid) = candidate.video_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1473,52 +1540,74 @@ impl SourceResolver {
             if !direct_youtube_only && !quality.permits(provider.kind()) {
                 continue;
             }
-            match provider.search(&query).await {
-                Ok(matches) => {
-                    let total = matches.len();
-                    let matched: Vec<TrackCandidate> = matches
-                        .into_iter()
-                        .filter(|item| {
-                            // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
-                            if item.source_kind == SourceKind::YouTube {
-                                let pid = if item.provider_id.is_empty() {
-                                    item.id.as_str()
-                                } else {
-                                    item.provider_id.as_str()
-                                };
-                                if pid.len() != 11
-                                    || !pid
-                                        .chars()
-                                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-                                {
+            let mut matched_for_provider = Vec::new();
+            let mut last_total = 0usize;
+            for query in &query_list {
+                match provider.search(query).await {
+                    Ok(matches) => {
+                        last_total = matches.len();
+                        let matched: Vec<TrackCandidate> = matches
+                            .into_iter()
+                            .filter(|item| {
+                                // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
+                                if item.source_kind == SourceKind::YouTube {
+                                    let pid = if item.provider_id.is_empty() {
+                                        item.id.as_str()
+                                    } else {
+                                        item.provider_id.as_str()
+                                    };
+                                    if pid.len() != 11
+                                        || !pid.chars().all(|ch| {
+                                            ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
+                                        })
+                                    {
+                                        return false;
+                                    }
+                                }
+                                if !titles_match(&item.title, &expected) {
                                     return false;
                                 }
-                            }
-                            if !titles_match(&item.title, &expected) {
-                                return false;
-                            }
-                            let item_title_exact = fold_match_text(&item.title) == expected;
-                            let item_artist = fold_match_text(&item.artist);
-                            !has_artist_hint
-                                || item_title_exact
-                                || item_artist.is_empty()
-                                || item_artist == "youtube"
-                                || item_artist.contains(&artist_hint)
-                                || artist_hint.contains(&item_artist)
-                        })
-                        .collect();
-                    crate::dev_log!(
-                        "sibling search: source={:?} results={total} matched={}",
-                        provider.kind(),
-                        matched.len()
-                    );
-                    siblings.extend(matched);
+                                if expected_duration_ms > 0 && item.duration_ms > 0 {
+                                    let diff = item.duration_ms.abs_diff(expected_duration_ms);
+                                    if diff > 15_000 {
+                                        return false;
+                                    }
+                                }
+                                if !has_artist_hint {
+                                    return true;
+                                }
+                                let item_artist = fold_match_text(&item.artist);
+                                if item_artist.is_empty() || item_artist == "youtube" {
+                                    return true;
+                                }
+                                item_artist.contains(&artist_hint)
+                                    || artist_hint.contains(&item_artist)
+                                    || (!primary_artist_hint.is_empty()
+                                        && (item_artist.contains(&primary_artist_hint)
+                                            || primary_artist_hint.contains(&item_artist)))
+                            })
+                            .collect();
+                        if !matched.is_empty() {
+                            matched_for_provider = matched;
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        crate::dev_log!(
+                            "sibling search failed: source={:?} query={:?} error={error}",
+                            provider.kind(),
+                            query
+                        );
+                        break;
+                    }
                 }
-                Err(error) => crate::dev_log!(
-                    "sibling search failed: source={:?} error={error}",
-                    provider.kind()
-                ),
             }
+            crate::dev_log!(
+                "sibling search: source={:?} results={last_total} matched={}",
+                provider.kind(),
+                matched_for_provider.len()
+            );
+            siblings.extend(matched_for_provider);
         }
         let mut seen_siblings = std::collections::HashSet::<(SourceKind, String)>::new();
         siblings.retain(|item| {

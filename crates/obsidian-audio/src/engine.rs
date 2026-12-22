@@ -1490,6 +1490,13 @@ fn apply_command(
                     prev.cancel();
                 }
             }
+            shared.standby_ready.store(false, Ordering::Release);
+            *standby = None;
+            *standby_dsp = None;
+            *fade = None;
+            // Bump generation so any in-flight QueueNextReady from the cancelled
+            // standby prefetch is discarded as stale rather than interrupting Play.
+            start_new_generation(shared, generation);
             let commands = worker_commands.clone();
             spawn_progressive_remote_download(
                 &shared.active_stream,
@@ -1614,7 +1621,12 @@ fn apply_command(
         }
         Command::QueueNextReady {
             result: Err(error), ..
-        } => return Err(error),
+        } => {
+            dev_log!("standby prefetch failed (non-fatal): {error}");
+            shared.standby_ready.store(false, Ordering::Release);
+            *standby = None;
+            *standby_dsp = None;
+        }
         Command::QueueNextReady {
             result: Ok(deck), ..
         } => {

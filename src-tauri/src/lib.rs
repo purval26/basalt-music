@@ -400,6 +400,9 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
         return;
     };
     if let Some(err) = snap.error.as_deref() {
+        if err.eq_ignore_ascii_case("Download cancelled") {
+            return;
+        }
         let _ = trigger_stream_fallback_inner(app.clone(), err.to_owned(), snap.position_ms, false);
         return;
     }
@@ -487,7 +490,15 @@ fn trigger_stream_fallback_inner(
         return false;
     }
 
-    let resume_pos = position_ms.max(snapshot.last_position_ms);
+    let raw_resume = position_ms.max(snapshot.last_position_ms);
+    let duration_cap = app
+        .try_state::<AudioEngine>()
+        .and_then(|audio| audio.snapshot().track.map(|t| t.duration_ms))
+        .filter(|&d| d > 0);
+    let resume_pos = match duration_cap {
+        Some(dur) if raw_resume >= dur.saturating_sub(2_000) => 0,
+        _ => raw_resume,
+    };
     let direct_youtube = snapshot.direct_youtube
         || snapshot.source_kind != SourceKind::YouTube
         || decision.attempt >= 2;

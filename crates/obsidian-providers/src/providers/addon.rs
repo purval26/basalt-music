@@ -55,6 +55,13 @@ pub fn extract_track_array(v: &Value) -> Vec<&Value> {
         if let Some(arr) = v[*key].as_array() {
             return arr.iter().collect();
         }
+        if v[*key].is_object() {
+            for inner_key in TOP_KEYS {
+                if let Some(arr) = v[*key][*inner_key].as_array() {
+                    return arr.iter().collect();
+                }
+            }
+        }
     }
     for wrapper in ["data", "result", "payload", "response"] {
         if let Some(arr) = v[wrapper].as_array() {
@@ -64,6 +71,13 @@ pub fn extract_track_array(v: &Value) -> Vec<&Value> {
             for key in TOP_KEYS {
                 if let Some(arr) = v[wrapper][*key].as_array() {
                     return arr.iter().collect();
+                }
+                if v[wrapper][*key].is_object() {
+                    for inner_key in TOP_KEYS {
+                        if let Some(arr) = v[wrapper][*key][*inner_key].as_array() {
+                            return arr.iter().collect();
+                        }
+                    }
                 }
             }
         }
