@@ -61,6 +61,7 @@ export function ObsidianGlassButton({
   className = "",
   size = "sm",
   variant = "clear",
+  active = false,
   onClick,
   disabled,
   title,
@@ -71,6 +72,7 @@ export function ObsidianGlassButton({
   className?: string;
   size?: GlassButtonSize;
   variant?: "clear" | "tinted";
+  active?: boolean;
   onClick?: () => void;
   disabled?: boolean;
   title?: string;
@@ -83,7 +85,7 @@ export function ObsidianGlassButton({
       <GlassButton
         type={type}
         size={size}
-        material={variant}
+        material={active ? "tinted" : variant}
         disabled={disabled}
         title={title}
         aria-label={ariaLabel}
@@ -114,6 +116,7 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange,
   "aria-label": ariaLabel,
   size = "sm",
+  highlightClassName = "bg-white/20",
   className = "",
 }: {
   value: T;
@@ -121,6 +124,7 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange: (value: T) => void;
   "aria-label": string;
   size?: "sm" | "md" | "lg";
+  highlightClassName?: string;
   className?: string;
 }) {
   const mode = useGlassMode();
@@ -132,6 +136,7 @@ export function ObsidianGlassTabs<T extends string>({
         value={value}
         options={options}
         onValueChange={onValueChange}
+        highlightClassName={highlightClassName}
         className={className}
       />
     );

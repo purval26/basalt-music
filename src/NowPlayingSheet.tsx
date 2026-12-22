@@ -576,6 +576,7 @@ export function NowPlayingSheet({
           <ObsidianGlassButton
             size="md"
             variant="clear"
+            active={canvasEnabled && Boolean(canvasUrl)}
             onClick={onToggleCanvas}
             title={canvasStatus.reason || "Toggle Spotify Canvas"}
             className={`np-canvas-pill-btn${canvasEnabled && canvasUrl ? " is-active" : ""}`}
@@ -587,6 +588,7 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
+              active={isLiked}
               onClick={onToggleLike}
               title={isLiked ? "Remove from Liked Songs" : "Add to Liked Songs"}
               aria-label={isLiked ? "Unlike" : "Like"}
@@ -855,6 +857,7 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
+              active={sideOpen && sideTab === "lyrics"}
               onClick={() => handleToggleSide("lyrics")}
               title="Lyrics"
               aria-label="Lyrics"
@@ -866,6 +869,7 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
+              active={canvasEnabled && Boolean(canvasUrl)}
               onClick={onToggleCanvas}
               title={canvasStatus.reason || "Toggle Canvas"}
               aria-label="Toggle Canvas"
@@ -877,6 +881,7 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
+              active={sideOpen && sideTab === "queue"}
               onClick={() => handleToggleSide("queue")}
               title="Up Next Queue"
               aria-label="Up Next Queue"
@@ -888,6 +893,7 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
+              active={showExtraControls || shuffled || repeatMode > 0}
               onClick={() => setShowExtraControls((v) => !v)}
               title="Shuffle, Repeat & Volume"
               aria-label="Extra controls"
@@ -899,54 +905,64 @@ export function NowPlayingSheet({
             </ObsidianGlassButton>
           </div>
 
-          {/* Expandable Extra Controls: Shuffle, Repeat, Volume */}
-          {showExtraControls && (
-            <div className="np-extra-controls-bar">
-              <ObsidianGlassButton
-                size="sm"
-                variant="clear"
-                onClick={onToggleShuffle}
-                disabled={!queueEntries.length}
-                title={shuffled ? "Shuffle On" : "Shuffle Off"}
-                aria-label="Shuffle"
-                className={`np-extra-pill-btn${shuffled ? " is-active" : ""}`}
-              >
-                <IconPlayerShuffle size={18} />
-              </ObsidianGlassButton>
+          {/* Expandable Extra Controls: Shuffle, Repeat, Volume (animated morph + real WebGL2 glass) */}
+          <div
+            className={`np-extra-controls-wrap${showExtraControls ? " is-open" : ""}`}
+            aria-hidden={!showExtraControls}
+            style={{ opacity: showExtraControls ? controlsHandoff : 0 }}
+          >
+            <div className="np-extra-controls-inner">
+              <ObsidianGlassCard tint={0.04} blur={14} className="np-extra-controls-bar">
+                <div className="np-extra-controls-row">
+                  <ObsidianGlassButton
+                    size="sm"
+                    variant="clear"
+                    active={shuffled}
+                    onClick={onToggleShuffle}
+                    disabled={!queueEntries.length}
+                    title={shuffled ? "Shuffle On" : "Shuffle Off"}
+                    aria-label="Shuffle"
+                    className={`np-extra-pill-btn${shuffled ? " is-active" : ""}`}
+                  >
+                    <IconPlayerShuffle size={18} />
+                  </ObsidianGlassButton>
 
-              <ObsidianGlassButton
-                size="sm"
-                variant="clear"
-                onClick={onToggleRepeat}
-                disabled={!queueEntries.length}
-                title={repeatMode === 1 ? "Repeat One" : repeatMode === 2 ? "Repeat All" : "Repeat Off"}
-                aria-label="Repeat"
-                className={`np-extra-pill-btn${repeatMode > 0 ? " is-active" : ""}`}
-              >
-                <IconPlayerRepeat size={18} one={repeatMode === 1} />
-              </ObsidianGlassButton>
+                  <ObsidianGlassButton
+                    size="sm"
+                    variant="clear"
+                    active={repeatMode > 0}
+                    onClick={onToggleRepeat}
+                    disabled={!queueEntries.length}
+                    title={repeatMode === 1 ? "Repeat One" : repeatMode === 2 ? "Repeat All" : "Repeat Off"}
+                    aria-label="Repeat"
+                    className={`np-extra-pill-btn${repeatMode > 0 ? " is-active" : ""}`}
+                  >
+                    <IconPlayerRepeat size={18} one={repeatMode === 1} />
+                  </ObsidianGlassButton>
 
-              <div className="np-hero-volume">
-                <IconVolume size={15} muted={volume <= 0.001} />
-                <input
-                  aria-label="Volume"
-                  className="np-seek-range np-vol-range"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={volume}
-                  style={{
-                    background: `linear-gradient(to right, rgba(255,255,255,0.92) ${Math.round(
-                      volume * 100
-                    )}%, rgba(255,255,255,0.2) ${Math.round(volume * 100)}%)`,
-                  }}
-                  onChange={(e) => onVolumeChange(Number(e.target.value))}
-                />
-                <span>{Math.round(volume * 100)}%</span>
-              </div>
+                  <div className="np-hero-volume">
+                    <IconVolume size={15} muted={volume <= 0.001} />
+                    <input
+                      aria-label="Volume"
+                      className="np-seek-range np-vol-range"
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={volume}
+                      style={{
+                        background: `linear-gradient(to right, rgba(255,255,255,0.92) ${Math.round(
+                          volume * 100
+                        )}%, rgba(255,255,255,0.2) ${Math.round(volume * 100)}%)`,
+                      }}
+                      onChange={(e) => onVolumeChange(Number(e.target.value))}
+                    />
+                    <span>{Math.round(volume * 100)}%</span>
+                  </div>
+                </div>
+              </ObsidianGlassCard>
             </div>
-          )}
+          </div>
         </div>
 
         {isLyricsVisible && (
