@@ -4571,3 +4571,370 @@ body {
 .dock-circle-next-btn:active {
   transform: scale(0.92);
 }
+
+/* === M37: 1:1 Settings Hub & Playback Screens (1000482327.jpg / 1000482329.jpg) === */
+
+.profile-view.obs-set-root {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 12px 18px 110px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.obs-set-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.obs-set-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 2px 0;
+}
+
+.obs-set-hub-title {
+  margin: 0;
+  font-family: "ObsidianDisplay", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.obs-set-sub-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0 8px;
+}
+
+.obs-set-back-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-left: -8px;
+  transition: background 140ms ease;
+}
+
+.obs-set-back-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.obs-set-sub-title {
+  margin: 0;
+  font-family: "ObsidianDisplay", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+}
+
+/* Profile card at top of Settings Hub */
+.obs-set-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.obs-set-avatar {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 30%, rgba(168, 85, 247, 0.45), rgba(30, 20, 48, 0.95));
+  border: 1px solid rgba(192, 132, 252, 0.35);
+  color: #f5f3ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.obs-set-profile-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.obs-set-profile-meta strong {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+}
+
+.obs-set-profile-meta span {
+  font-size: 13.5px;
+  color: #8a8a93;
+}
+
+.obs-set-logout-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border: 0;
+  background: transparent;
+  color: #ef4444;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.obs-set-logout-btn:hover {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+/* Hub primary navigation rows */
+.obs-set-nav-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 2px;
+}
+
+.obs-set-hub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 18px 8px;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+  border-radius: 14px;
+  transition: background 140ms ease;
+  text-align: left;
+}
+
+.obs-set-hub-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.obs-set-hub-label {
+  font-size: 16.5px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.obs-set-chevron {
+  color: #7c7c85;
+  flex-shrink: 0;
+}
+
+/* Section groups & flat lists */
+.obs-set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.obs-set-group-label {
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: #8a8a93;
+  text-transform: uppercase;
+}
+
+.obs-set-inline-label {
+  margin-top: 14px;
+}
+
+.obs-set-flat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.obs-set-divider {
+  height: 1px;
+  margin: 8px 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Compact icon-badge row */
+.obs-set-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  border-radius: 14px;
+  text-align: left;
+  transition: background 140ms ease;
+}
+
+.obs-set-row.is-clickable {
+  cursor: pointer;
+}
+
+.obs-set-row.is-clickable:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.obs-set-row.is-indent {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.obs-set-icon-badge {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.11);
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.obs-set-indent-spacer {
+  width: 40px;
+  height: 1px;
+  flex: 0 0 40px;
+}
+
+.obs-set-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.obs-set-row-title {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: #f4f4f5;
+  line-height: 1.3;
+}
+
+.obs-set-row-sub {
+  font-size: 12.5px;
+  color: #8a8a93;
+  line-height: 1.35;
+}
+
+.obs-set-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.obs-set-row-value {
+  font-size: 14px;
+  color: #8a8a93;
+  white-space: nowrap;
+}
+
+.obs-set-material-row {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-bottom: 14px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* White pill toggle matching 1000482329.jpg */
+.obs-pill-switch {
+  position: relative;
+  width: 52px;
+  height: 30px;
+  flex: 0 0 52px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.obs-pill-switch.on {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+
+.obs-pill-switch-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #8a8a93;
+  transform: translateX(3px);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease;
+}
+
+.obs-pill-switch.on .obs-pill-switch-thumb {
+  background: #000000;
+  transform: translateX(24px);
+}
+
+/* Option picker list inside GlassDialog */
+.obs-set-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.obs-set-picker-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #e4e4e7;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.obs-set-picker-opt:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.obs-set-picker-opt.active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.obs-set-picker-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #ffffff;
+}

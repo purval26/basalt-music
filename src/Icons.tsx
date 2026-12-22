@@ -359,3 +359,107 @@ export function IconMoreVert({ size = 20, ...p }: IconProps) {
     </svg>
   );
 }
+
+export function IconChevronRight(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="m9 6 6 6-6 6" />
+    </Svg>
+  );
+}
+
+export function IconArrowLeft(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M19 12H5" />
+      <path d="m11 18-6-6 6-6" />
+    </Svg>
+  );
+}
+
+export function IconLogOut(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <path d="m16 17 5-5-5-5" />
+      <path d="M21 12H9" />
+    </Svg>
+  );
+}
+
+export function IconSliders(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 7h6" />
+      <path d="M14 7h6" />
+      <circle cx="12" cy="7" r="2" />
+      <path d="M4 17h10" />
+      <path d="M18 17h2" />
+      <circle cx="16" cy="17" r="2" />
+      <path d="M4 12h3" />
+      <path d="M11 12h9" />
+      <circle cx="9" cy="12" r="2" />
+    </Svg>
+  );
+}
+
+export function IconVolumeOff(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M11 5 6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3l4.5 4V5Z" />
+      <path d="m22 9-6 6" />
+      <path d="m16 9 6 6" />
+    </Svg>
+  );
+}
+
+export function IconSpatial(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3" y="6" width="18" height="12" rx="3" />
+      <circle cx="12" cy="12" r="2.6" />
+      <path d="M7.8 9.2a4.8 4.8 0 0 0 0 5.6" />
+      <path d="M16.2 9.2a4.8 4.8 0 0 1 0 5.6" />
+    </Svg>
+  );
+}
+
+export function IconGauge(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M5.6 17.4a8.5 8.5 0 1 1 12.8 0" />
+      <path d="M12 13l4-3.5" />
+      <circle cx="12" cy="13" r="1.4" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+export function IconUpload(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 16V5" />
+      <path d="m7.5 9.5 4.5-4.5 4.5 4.5" />
+      <path d="M4 19h16" />
+    </Svg>
+  );
+}
+
+export function IconSmartphone(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.2" />
+      <path d="M12 14V9" />
+      <path d="m9.5 11.5 2.5 2.5 2.5-2.5" />
+    </Svg>
+  );
+}
+
+export function IconInfo(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <circle cx="12" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
