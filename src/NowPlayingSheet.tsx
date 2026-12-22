@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   FLUID_MORPH_CURVE,
   clamp01,
@@ -201,6 +201,10 @@ export function NowPlayingSheet({
   };
 
   const heroArtRef = useRef<HTMLDivElement | null>(null);
+  const artFlipRef = useRef<HTMLDivElement | null>(null);
+  const controlsFlipRef = useRef<HTMLDivElement | null>(null);
+  const prevLyricsVisibleRef = useRef<boolean | null>(null);
+  const prevFlipRectsRef = useRef<{ art: DOMRect; controls: DOMRect } | null>(null);
   const heroTitleRef = useRef<HTMLHeadingElement | null>(null);
   const heroPrevRef = useRef<HTMLButtonElement | null>(null);
   const heroPlayRef = useRef<HTMLButtonElement | null>(null);
@@ -514,6 +518,49 @@ export function NowPlayingSheet({
   const isLyricsVisible =
     effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
 
+  // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
+  useLayoutEffect(() => {
+    const artEl = artFlipRef.current;
+    const ctrlEl = controlsFlipRef.current;
+    if (!mounted || !artEl || !ctrlEl) {
+      prevLyricsVisibleRef.current = null;
+      prevFlipRectsRef.current = null;
+      return;
+    }
+    const nextArt = artEl.getBoundingClientRect();
+    const nextCtrl = ctrlEl.getBoundingClientRect();
+    const prevVis = prevLyricsVisibleRef.current;
+    const prevRects = prevFlipRectsRef.current;
+    prevLyricsVisibleRef.current = isLyricsVisible;
+
+    if (
+      prevVis !== null &&
+      prevVis !== isLyricsVisible &&
+      prevRects &&
+      expansionProgress > 0.85 &&
+      !isCollapsingToDock &&
+      nextArt.width > 40 &&
+      nextCtrl.width > 40
+    ) {
+      const animateFlip = (el: HTMLElement, from: DOMRect, to: DOMRect) => {
+        const dx = from.left - to.left;
+        const dy = from.top - to.top;
+        const sx = from.width / to.width;
+        const sy = from.height / to.height;
+        el.style.transition = "none";
+        el.style.transformOrigin = "top left";
+        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        void el.offsetWidth;
+        el.style.transition = "transform 460ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+      };
+      animateFlip(artEl, prevRects.art, nextArt);
+      animateFlip(ctrlEl, prevRects.controls, nextCtrl);
+    }
+
+    prevFlipRectsRef.current = { art: nextArt, controls: nextCtrl };
+  }, [mounted, isLyricsVisible, expansionProgress, isCollapsingToDock]);
+
   // Shared-element artwork flight layer (PlayerScreen.kt:11869-11904)
   const isArtFlying = expansionProgress < 0.995;
   const isCircleEntry = entryModeRef.current === "CIRCLE";
@@ -720,19 +767,20 @@ export function NowPlayingSheet({
         </div>
       </div>
 
-      {/* Main Desktop Stage: centered hero when lyricsProgress=0, smooth 2-column when > 0 */}
+      {/* Main Desktop Stage: artwork left + controls right when closed; stacked left + glass panel right when open */}
       <div
         className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
         style={{
           gridTemplateColumns: isLyricsVisible
-            ? `minmax(340px, 460px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
-            : "minmax(320px, 500px)",
-          gap: `${Math.round(56 * lyricsProgress)}px`,
+            ? `minmax(340px, 440px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
+            : "minmax(0, 940px)",
+          gap: `${Math.round(52 * lyricsProgress)}px`,
         }}
       >
         <div className="np-sheet-left">
-          <div
-            ref={heroArtRef}
+          <div ref={artFlipRef} className="np-hero-art-flip">
+            <div
+              ref={heroArtRef}
             className={`np-hero-art-box${state === "playing" ? " playing" : ""}${
               canvasEnabled && canvasUrl ? " is-canvas" : ""
             }`}
@@ -750,7 +798,9 @@ export function NowPlayingSheet({
               />
             )}
           </div>
+          </div>
 
+          <div ref={controlsFlipRef} className="np-hero-controls-stack">
           {/* Left-aligned title + artist + real liquid-glass morphing GlassMenu (⋮) */}
           <div className="np-hero-meta-row">
             <div className="np-hero-info">
@@ -1084,6 +1134,7 @@ export function NowPlayingSheet({
                 </div>
               </ObsidianGlassCard>
             </div>
+          </div>
           </div>
         </div>
 
