@@ -435,6 +435,7 @@ impl AuthBridgeState {
         obsidian_providers::set_youtube_visitor_data(cleaned_visitor);
     }
 
+    #[allow(dead_code)]
     pub fn set_youtube_session(&self, cookie: Option<String>, visitor_data: Option<String>) {
         self.set_youtube_session_full(
             cookie,
