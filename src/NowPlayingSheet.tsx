@@ -41,11 +41,11 @@ import {
   IconVolume,
 } from "./Icons";
 import {
-  GlassModeProvider,
   ObsidianGlassButton,
   ObsidianGlassCard,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
+import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import {
   GlassMenu,
   GlassMenuCheckboxItem,
@@ -426,7 +426,6 @@ export function NowPlayingSheet({
     backdropUrl && /i\.ytimg\.com\/vi\/[^/]+\/(hqdefault|mqdefault|default)\.jpg/i.test(backdropUrl)
   );
   const safeDuration = Math.max(1, durationMs || 0);
-  const progressPct = durationMs > 0 ? Math.min(100, Math.max(0, (seekValue / safeDuration) * 100)) : 0;
   const remainingMs = durationMs > 0 ? Math.max(0, durationMs - seekValue) : 0;
   const qualityLabel = providerBadge || "Standard";
 
@@ -500,7 +499,7 @@ export function NowPlayingSheet({
   const flyingArtRadius = lerpFloat(startArtSize * 0.5, 26, axisP);
 
   return (
-    <GlassModeProvider mode="frosted">
+    <>
       {/* Continuous atmospheric dimming matching computeMorphBackdropDimAlpha */}
       <div
         className="np-morph-dim"
@@ -789,27 +788,29 @@ export function NowPlayingSheet({
             </button>
           )}
 
-          {/* PlayerProgressRow: clean glass track with thumb pill hidden until hover/drag/seek */}
-          <div className="np-hero-seek" style={{ opacity: controlsHandoff }}>
-            <input
-              aria-label="Seek position"
-              className="np-seek-range np-seek-range--hide-rest"
-              type="range"
-              min={0}
-              max={safeDuration}
-              step={100}
+          {/* PlayerProgressRow: real liquid-glass RangeSlider with resting thumb hidden until drag/seek */}
+          <div
+            className="np-hero-seek"
+            style={{
+              opacity: controlsHandoff * (track ? 1 : 0.45),
+              pointerEvents: track ? "auto" : "none",
+            }}
+          >
+            <RangeSlider
               value={Math.min(seekValue, safeDuration)}
-              disabled={!track}
-              style={{
-                background: `linear-gradient(to right, rgba(255,255,255,0.96) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
-              }}
-              onChange={(e) => {
-                const nextVal = Number(e.currentTarget.value);
+              min={0}
+              max={Math.max(1, safeDuration)}
+              step={100}
+              size="sm"
+              label=""
+              showValue={false}
+              hideRestThumb
+              color="#ffffff"
+              onChange={(nextVal) => {
                 seekDraftRef.current = nextVal;
                 onSeekChange(nextVal);
               }}
-              onPointerUp={(e) => onSeekCommit(Number(e.currentTarget.value))}
-              onKeyUp={(e) => onSeekCommit(Number(e.currentTarget.value))}
+              onCommit={(finalVal) => onSeekCommit(finalVal)}
             />
             <div className="np-hero-times">
               <span>{formatTime(seekValue)}</span>
@@ -1063,6 +1064,6 @@ export function NowPlayingSheet({
         )}
       </div>
     )}
-    </GlassModeProvider>
+    </>
   );
 }

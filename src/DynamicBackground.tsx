@@ -250,7 +250,7 @@ export function DynamicBackground({
       depth: false,
       stencil: false,
       powerPreference: "low-power",
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: true,
     });
     if (!gl) {
       setUseDomFallback(true);
@@ -411,14 +411,7 @@ export function DynamicBackground({
     let simTime = 0;
     let lastNow = performance.now();
 
-    const frame = (now: number) => {
-      rafId = window.requestAnimationFrame(frame);
-      if (document.hidden) {
-        lastNow = now;
-        return;
-      }
-      // Cap at ~30fps for fluid warp (completely smooth for slow noise & saves GPU for liquid glass)
-      if (now - lastDraw < 32) return;
+    const drawFrame = (now: number) => {
       const dt = Math.min(0.1, (now - lastNow) / 1000);
       lastNow = now;
       lastDraw = now;
@@ -462,6 +455,18 @@ export function DynamicBackground({
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     };
 
+    const frame = (now: number) => {
+      rafId = window.requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastNow = now;
+        return;
+      }
+      // Cap at ~30fps for fluid warp (completely smooth for slow noise & saves GPU for liquid glass)
+      if (now - lastDraw < 32) return;
+      drawFrame(now);
+    };
+
+    drawFrame(performance.now());
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
   }, [webglReady, useDomFallback, playing, variant]);

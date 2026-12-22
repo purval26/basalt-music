@@ -19,6 +19,7 @@ import { useElementSize, useSyncedState, type Theme } from './shared'
 export type RangeSliderProps = {
   value?: number
   onChange?: (value: number) => void
+  onCommit?: (value: number) => void
   min?: number
   max?: number
   step?: number
@@ -61,6 +62,7 @@ const trackHeights = { sm: 8, md: 12, lg: 18, xl: 26 }
 export function RangeSlider({
   value = 50,
   onChange,
+  onCommit,
   min = 0,
   max = 100,
   step = 1,
@@ -148,9 +150,9 @@ export function RangeSlider({
       if (hideRestThumb && vis <= 0.01) {
         return {
           ...lens,
+          visible: false,
           hx: 0,
           hy: 0,
-          opacity: 0,
           x: MARGIN.x + x,
           y: MARGIN.top,
           stretchX: 1,
@@ -176,9 +178,13 @@ export function RangeSlider({
     },
   })
 
+  const latestValue = useRef(current)
+  latestValue.current = current
   const setFraction = (f: number) => {
     const raw = min + saturate(f) * (max - min)
-    setCurrent(scrubTo(raw, { min, max, step }).value)
+    const next = scrubTo(raw, { min, max, step }).value
+    latestValue.current = next
+    setCurrent(next)
   }
   const localX = (e: PointerEvent<HTMLDivElement>) => e.clientX - e.currentTarget.getBoundingClientRect().left
 
@@ -208,7 +214,12 @@ export function RangeSlider({
     const d = drag.current
     if (d && e.pointerId !== d.id) return
     // A touch the page took for a scroll leaves the value as it found it.
-    if (d && e.type === 'pointercancel' && !d.moved) setCurrent(d.before)
+    if (d && e.type === 'pointercancel' && !d.moved) {
+      latestValue.current = d.before
+      setCurrent(d.before)
+    } else if (d && e.type === 'pointerup') {
+      onCommit?.(latestValue.current)
+    }
     drag.current = null
     sim.current.pressed = false
   }
