@@ -628,7 +628,7 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
                 continuation_token.as_deref(),
             )
             .await;
-        let next_continuation = radio_page.continuation;
+        let next_continuation = radio_page.continuation_token;
         let candidates = radio_page.results;
         let source: Vec<RecommendationTrack> = snapshot
             .entries

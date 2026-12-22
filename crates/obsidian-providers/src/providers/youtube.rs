@@ -1249,15 +1249,16 @@ impl MusicProvider for YouTubeProvider {
             })
         };
         let json = self
-            .innertube_post("next", body, "WEB_REMIX", "1.20260707.12.00", "67", "")
+            .call("next", body, "WEB_REMIX", "1.20260707.12.00", "67", "")
             .await?;
         let mut results = Vec::new();
         let mut seen = std::collections::HashSet::new();
         collect_radio_panel_items(&json, &mut results, &mut seen);
-        let continuation = find_continuation_token(&json);
+        let continuation_token = continuation_token(&json);
         Ok(SearchPage {
             results,
-            continuation,
+            continuation_token,
+            spell_correction: None,
         })
     }
 }
@@ -1338,8 +1339,9 @@ fn collect_radio_panel_items(
                             provider_id: vid.to_owned(),
                             video_id: Some(vid.to_owned()),
                             thumbnail_url,
-                            is_explicit: false,
-                            item_type: "song".into(),
+                            views: 0,
+                            recency_score: 0.0,
+                            item_type: Some("song".into()),
                             artist_id: None,
                             album_id: None,
                         });

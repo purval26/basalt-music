@@ -262,7 +262,8 @@ pub trait MusicProvider: Send + Sync {
     ) -> Result<SearchPage, ProviderError> {
         Ok(SearchPage {
             results: Vec::new(),
-            continuation: None,
+            continuation_token: None,
+            spell_correction: None,
         })
     }
     async fn resolve(
@@ -716,7 +717,8 @@ impl SourceResolver {
         if query.is_empty() {
             return SearchPage {
                 results: Vec::new(),
-                continuation: None,
+                continuation_token: None,
+                spell_correction: None,
             };
         }
 
@@ -741,7 +743,8 @@ impl SourceResolver {
         let results = self.search(&query).await;
         SearchPage {
             results,
-            continuation: None,
+            continuation_token: None,
+            spell_correction: None,
         }
     }
 
