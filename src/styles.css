@@ -6549,3 +6549,57 @@ input:focus-visible {
     animation: none;
   }
 }
+
+/* ── Seamless Glass Card Integration: remove inner boxes from all styles ── */
+.dl-scroll.dl-style--obsidian_style {
+  padding: 24px 20px 84px;
+  justify-content: center;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.ly-obsidian-wrap,
+.ly-timeline-stage,
+.ly-kinetic-stage {
+  border-radius: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
+}
+
+.ly-obsidian-art-bg,
+.ly-obsidian-scrim,
+.ly-timeline-wash,
+.ly-kinetic-wash {
+  display: none !important;
+}
+
+.ly-obsidian-wrap {
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  position: relative;
+}
+
+.ly-obsidian-rain {
+  position: absolute !important;
+  inset: 0 !important;
+  height: 100% !important;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+
+.ly-obsidian-list {
+  justify-content: center;
+  min-height: auto;
+  padding: 24px 12px;
+}
+
+.ly-kinetic-disc {
+  opacity: 0.16;
+  filter: blur(32px) saturate(1.1);
+}
