@@ -8,6 +8,8 @@ import { AuthBridgePanel } from "./AuthBridgePanel";
 import { SourcesPanel } from "./SourcesPanel";
 import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel";
 import { ImportPanel } from "./ImportPanel";
+import { HomeView } from "./HomeView";
+import { LocalLibraryPanel } from "./LocalLibraryPanel";
 
 type TrackInfo = {
   sample_rate: number;
@@ -59,7 +61,9 @@ type SavedQueue = {
   repeatMode?: number;
 };
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
-type LibraryTab = "playlists" | "history" | "downloads" | "lyrics";
+type LibraryTab = "playlists" | "history" | "downloads" | "local";
+type NavView = "home" | "search" | "library" | "audio" | "sources";
+type RightPanel = "lyrics" | "queue" | null;
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
 
@@ -155,6 +159,10 @@ export default function App() {
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("playlists");
+  const [activeNav, setActiveNav] = useState<NavView>("home");
+  const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
+  const [canvasEnabled, setCanvasEnabled] = useState(true);
+  const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
@@ -852,398 +860,905 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    let active = true;
+    if (!canvasEnabled || !currentTrack?.title) {
+      setCanvasUrl(null);
+      return;
+    }
+    invoke<string | null>("fetch_spotify_canvas", {
+      title: currentTrack.title,
+      artist: currentTrack.artist || "",
+      album: currentTrack.album || "",
+    })
+      .then((url) => {
+        if (active) setCanvasUrl(url || null);
+      })
+      .catch(() => {
+        if (active) setCanvasUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.videoId, currentTrack?.title, currentTrack?.artist, currentTrack?.album, canvasEnabled]);
+
+  function cycleSleepTimer() {
+    if (sleepRemaining <= 0) void applySleepTimer(15);
+    else if (sleepRemaining <= 15 * 60) void applySleepTimer(30);
+    else if (sleepRemaining <= 30 * 60) void applySleepTimer(60);
+    else void applySleepTimer(0);
+  }
+
+  function toggleRightPanel(panel: "lyrics" | "queue") {
+    setRightPanel((prev) => (prev === panel ? null : panel));
+  }
+
+  const activeQueueIndex = queueSnapshot
+    ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
+    : -1;
+
   return (
-    <main className="shell" onScroll={logContentScroll}>
+    <div className="obsidian-app">
+      <div className={`ambient-aura${snapshot.state === "playing" ? " playing" : ""}`} aria-hidden="true" />
+
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>
           <span className="brand-mark" aria-hidden="true">O</span>
           <span>OBSIDIAN</span>
+          <span className="brand-tag">DESKTOP</span>
         </div>
+
+        <div className="titlebar-status" data-tauri-drag-region>
+          <span className={`status-dot ${snapshot.state}`} />
+          <span className="titlebar-pill">
+            {snapshot.track
+              ? `${(snapshot.track.sample_rate / 1000).toFixed(1)} kHz${snapshot.track.bits_per_sample ? ` · ${snapshot.track.bits_per_sample}-bit` : ""} · ${snapshot.track.channels}ch`
+              : `Engine ${snapshot.state[0].toUpperCase() + snapshot.state.slice(1)}`}
+          </span>
+          {providerBadge && <span className="titlebar-badge">{providerBadge}</span>}
+          {sleepRemaining > 0 && (
+            <span className="titlebar-badge sleep">
+              Sleep {Math.floor(sleepRemaining / 60)}:{String(sleepRemaining % 60).padStart(2, "0")}
+            </span>
+          )}
+        </div>
+
         <div className="window-actions">
           <button aria-label="Minimize to tray" title="Minimize to tray" onClick={releaseWindow}>−</button>
-          <button aria-label="Maximize or restore" title="Maximize / Restore" onClick={async () => { const window = getCurrentWindow(); const wasMaximized = await window.isMaximized(); void invoke("log_dev_event", { event: wasMaximized ? "window-restore" : "window-maximize" }); await window.toggleMaximize(); }}>□</button>
+          <button
+            aria-label="Maximize or restore"
+            title="Maximize / Restore"
+            onClick={async () => {
+              const window = getCurrentWindow();
+              const wasMaximized = await window.isMaximized();
+              void invoke("log_dev_event", { event: wasMaximized ? "window-restore" : "window-maximize" });
+              await window.toggleMaximize();
+            }}
+          >
+            □
+          </button>
           <button className="close" aria-label="Close to tray" title="Close to tray" onClick={releaseWindow}>×</button>
         </div>
       </header>
 
-      <section className="player">
-        <div className="eyebrow">LOCAL AUDIO · FLOAT32 OUTPUT</div>
-        <h1>Obsidian Music</h1>
-
-        <section className="provider-search">
-          <label htmlFor="provider-query">Search catalogs</label>
-          <div className="path-row"><input id="provider-query" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void search(); }} placeholder="Track, artist, or album" /><button className="primary-button" onClick={() => void search()} disabled={!query.trim()}>Search</button></div>
-          {searchSuggestions.length > 0 && <div className="search-suggestions" aria-label="Search suggestions">{searchSuggestions.map((suggestion) => <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>{suggestion}</button>)}</div>}
-          <div className="provider-toggles">
-            {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => <label className="toggle-control" key={key}><input type="checkbox" checked={providerToggles[key]} onChange={e => { const enabled = e.target.checked; void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` }); setProviderToggles(v => ({ ...v, [key]: enabled })); }} />{key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}<small>{providerToggles[key] ? "ON" : "OFF"}</small></label>)}
-          </div>
-          <div className="path-row"><input aria-label="Self-hosted addon URL" value={providerToggles.addon_url ?? ""} onChange={e => setProviderToggles(v => ({ ...v, addon_url: e.target.value || null }))} placeholder="Optional self-hosted addon URL" /><button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>Apply providers</button></div>
-          <div className="search-filter-row" role="group" aria-label="Search category">
-            {(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((filter) => <button key={filter} className={`search-filter${searchFilter === filter ? " active" : ""}`} onClick={() => { setSearchFilter(filter); if (query.trim()) void search(query, filter); }}>{filter[0] + filter.slice(1).toLowerCase()}</button>)}
-          </div>
-          {spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && <button className="spell-correction" onClick={() => void search(spellCorrection)}>Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”</button>}
-          {searchHistory.length > 0 && (
-            <div className="playlist-pills search-history-pills">
-              {searchHistory.slice(0, 6).map((sh) => (
-                <span className="search-history-pill" key={sh.video_id}>
-                  <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>{sh.title}</button>
-                  <button className="remove-history-button" title={`Remove ${sh.title} from search history`} onClick={() => void removeSearchHistoryItem(sh.video_id)}>×</button>
-                </span>
-              ))}
-            </div>
-          )}
-          {results.length > 0 && <>
-            <div className="top-match-card"><small>TOP MATCH</small><button onClick={() => { if (isBrowseEntity(results[0])) void openEntityDetail(results[0]); else void playCandidate(results[0]); }}><strong>{results[0].title}</strong><span>{results[0].artist} · {isBrowseEntity(results[0]) ? `VIEW ${results[0].item_type?.toUpperCase()} →` : results[0].source_kind.replace("_", " ")}</span></button></div>
-            <div className="search-results">{results.slice(1).map((candidate, index) => <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}><button className="result-play" onClick={() => { if (isBrowseEntity(candidate)) void openEntityDetail(candidate); else void playCandidate(candidate); }}><span><strong>{candidate.title}</strong><small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small></span><span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span></button>{!isBrowseEntity(candidate) && <><button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button><button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button><button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button><button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button><button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button><button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button><button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button></>}</div>)}</div>
-            {continuationToken && <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>{loadingMore ? "Loading more…" : "Load more results"}</button>}
-            {selectedEntity && (
-              <EntityDetailPanel
-                fallbackTitle={selectedEntity.title}
-                fallbackSubtitle={selectedEntity.artist}
-                fallbackType={selectedEntity.item_type ?? "playlist"}
-                fallbackThumbnail={selectedEntity.thumbnail_url}
-                detail={entityDetail}
-                loading={entityLoading}
-                error={entityError}
-                onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
-                onPlayTrack={(track) => void playCandidate(track)}
-                onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
-                onLikeTrack={(track) => void toggleLikeCandidate(track)}
-                onDownloadTrack={(track) => void startDownloadCandidate(track)}
-                onPlayAll={(detail) => void playEntityAll(detail)}
-                onQueueAll={(detail) => void queueEntityAll(detail)}
-              />
-            )}
-          </>}
-        </section>
-
-        <section className="library-panel">
-          <div className="library-tabs">
-            {(["playlists", "history", "downloads", "lyrics"] as const).map((tab) => (
+      <div className={`workspace-grid${rightPanel ? " with-inspector" : ""}`}>
+        <aside className="nav-rail" aria-label="Primary navigation">
+          <nav className="nav-list">
+            {(
+              [
+                { id: "home", label: "Home", icon: "⌂" },
+                { id: "search", label: "Search", icon: "⌕" },
+                { id: "library", label: "Library", icon: "▤" },
+                { id: "audio", label: "Audio & DSP", icon: "◈" },
+                { id: "sources", label: "Sources & Sync", icon: "⇄" },
+              ] as const
+            ).map((item) => (
               <button
-                key={tab}
-                className={`tab-button${libraryTab === tab ? " active" : ""}`}
-                onClick={() => { setLibraryTab(tab); if (tab !== "lyrics") void refreshLibrary(); }}
+                key={item.id}
+                className={`nav-item${activeNav === item.id ? " active" : ""}`}
+                onClick={() => {
+                  setActiveNav(item.id);
+                  if (item.id === "library") void refreshLibrary();
+                }}
               >
-                {tab === "playlists"
-                  ? "Playlists"
-                  : tab === "history"
-                    ? "History"
-                    : tab === "downloads"
-                      ? `Downloads (${downloads.length})`
-                      : "Lyrics"}
+                <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+                <span>{item.label}</span>
               </button>
             ))}
+          </nav>
+
+          <div className="rail-divider" />
+
+          <div className="rail-section-head">
+            <span>PLAYLISTS</span>
+            <button
+              className="rail-add-btn"
+              title="Manage playlists"
+              onClick={() => {
+                setActiveNav("library");
+                setLibraryTab("playlists");
+                void refreshLibrary();
+              }}
+            >
+              +
+            </button>
           </div>
-          {libraryTab === "lyrics" && (
-            <LyricsPanel
-              track={currentTrack}
-              positionMs={snapshot.position_ms}
-              durationMs={snapshot.duration_ms}
-              isPlaying={snapshot.state === "playing"}
-              onSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
+          <div className="rail-playlists">
+            {playlists.length === 0 ? (
+              <span className="rail-empty">No playlists yet</span>
+            ) : (
+              playlists.map((pl) => (
+                <button
+                  key={pl.id}
+                  className={`rail-playlist-item${activeNav === "library" && libraryTab === "playlists" && selectedPlaylistId === pl.id ? " active" : ""}`}
+                  onClick={() => {
+                    setActiveNav("library");
+                    setLibraryTab("playlists");
+                    void selectPlaylist(pl.id);
+                  }}
+                >
+                  <span className="rail-pl-name">{pl.is_liked_songs ? "♥ " : ""}{pl.name}</span>
+                  <small>{pl.track_count}</small>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="rail-footer">
+            <span className={`status-dot ${snapshot.state}`} />
+            <span>{snapshot.output_sample_rate ? `${(snapshot.output_sample_rate / 1000).toFixed(1)} kHz Float32` : "Float32 Engine"}</span>
+          </div>
+        </aside>
+
+        <main className="main-stage" onScroll={logContentScroll}>
+          {(commandError || snapshot.error) && (
+            <div className="error-banner" role="alert">
+              <span>{commandError || snapshot.error}</span>
+              <button onClick={() => setCommandError(null)} aria-label="Dismiss error">×</button>
+            </div>
+          )}
+
+          {activeNav === "home" && (
+            <HomeView
+              onPlayTrack={(videoId, title, artist, source) => void playStoredTrack(videoId, title, artist, source)}
+              onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })}
+              onGoSearch={(initial) => {
+                setActiveNav("search");
+                if (initial) {
+                  setQuery(initial);
+                  void search(initial);
+                }
+              }}
+              onGoLibrary={() => {
+                setActiveNav("library");
+                void refreshLibrary();
+              }}
             />
           )}
-          {queueSnapshot && queueSnapshot.entries.length > 0 && (() => {
-            const activeIndex = queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry);
-            return (
-              <section className="queue-panel" aria-label="Playback queue">
-                <div className="queue-heading">
-                  <div><strong>Queue</strong><small>{queueSnapshot.entries.length} tracks · {queueSnapshot.type.replace(/_/g, " ")}{queueSnapshot.type === "SEARCH" || queueSnapshot.type === "SINGLE_TRACK" ? " · RADIO" : ""}</small></div>
-                  <div className="queue-actions">
-                    <button className={`secondary-button${queueSnapshot.shuffled ? " active" : ""}`} onClick={() => void mutateQueue("toggle_shuffle")} title="Toggle shuffle">Shuffle</button>
-                    <button className="secondary-button" onClick={() => void mutateQueue("toggle_repeat")} title="Cycle repeat mode">Repeat {(["Off", "One", "All"][queueSnapshot.repeatMode ?? 0] ?? "Off")}</button>
-                    <button className="secondary-button" onClick={() => void mutateQueue("skip_previous")} title="Previous track">‹‹</button>
-                    <button className="secondary-button" onClick={() => void mutateQueue("skip_next")} title="Next track">››</button>
+
+          {activeNav === "search" && (
+            <section className="stage-section">
+              <div className="stage-header">
+                <div>
+                  <div className="eyebrow">MULTI-PROVIDER CATALOG</div>
+                  <h1>Search</h1>
+                </div>
+              </div>
+
+              <div className="glass-card provider-search">
+                <div className="path-row">
+                  <input
+                    id="provider-query"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") void search(); }}
+                    placeholder="Search tracks, albums, artists, or playlists…"
+                  />
+                  <button className="primary-button" onClick={() => void search()} disabled={!query.trim()}>Search</button>
+                </div>
+
+                {searchSuggestions.length > 0 && (
+                  <div className="search-suggestions" aria-label="Search suggestions">
+                    {searchSuggestions.map((suggestion) => (
+                      <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="search-filter-row" role="group" aria-label="Search category">
+                  {(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((filter) => (
+                    <button
+                      key={filter}
+                      className={`search-filter${searchFilter === filter ? " active" : ""}`}
+                      onClick={() => {
+                        setSearchFilter(filter);
+                        if (query.trim()) void search(query, filter);
+                      }}
+                    >
+                      {filter[0] + filter.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
+
+                {spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && (
+                  <button className="spell-correction" onClick={() => void search(spellCorrection)}>
+                    Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”
+                  </button>
+                )}
+
+                {searchHistory.length > 0 && (
+                  <div className="playlist-pills search-history-pills">
+                    {searchHistory.slice(0, 6).map((sh) => (
+                      <span className="search-history-pill" key={sh.video_id}>
+                        <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>
+                          {sh.title}
+                        </button>
+                        <button
+                          className="remove-history-button"
+                          title={`Remove ${sh.title} from search history`}
+                          onClick={() => void removeSearchHistoryItem(sh.video_id)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {results.length > 0 && (
+                  <>
+                    <div className="top-match-card">
+                      <small>TOP MATCH</small>
+                      <button
+                        onClick={() => {
+                          if (isBrowseEntity(results[0])) void openEntityDetail(results[0]);
+                          else void playCandidate(results[0]);
+                        }}
+                      >
+                        <strong>{results[0].title}</strong>
+                        <span>
+                          {results[0].artist} · {isBrowseEntity(results[0]) ? `VIEW ${results[0].item_type?.toUpperCase()} →` : results[0].source_kind.replace("_", " ")}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="search-results">
+                      {results.slice(1).map((candidate, index) => (
+                        <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}>
+                          <button
+                            className="result-play"
+                            onClick={() => {
+                              if (isBrowseEntity(candidate)) void openEntityDetail(candidate);
+                              else void playCandidate(candidate);
+                            }}
+                          >
+                            <span>
+                              <strong>{candidate.title}</strong>
+                              <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
+                            </span>
+                            <span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span>
+                          </button>
+                          {!isBrowseEntity(candidate) && (
+                            <>
+                              <button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button>
+                              <button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button>
+                              <button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button>
+                              <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
+                              <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
+                              <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
+                              <button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    {continuationToken && (
+                      <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>
+                        {loadingMore ? "Loading more…" : "Load more results"}
+                      </button>
+                    )}
+                    {selectedEntity && (
+                      <EntityDetailPanel
+                        fallbackTitle={selectedEntity.title}
+                        fallbackSubtitle={selectedEntity.artist}
+                        fallbackType={selectedEntity.item_type ?? "playlist"}
+                        fallbackThumbnail={selectedEntity.thumbnail_url}
+                        detail={entityDetail}
+                        loading={entityLoading}
+                        error={entityError}
+                        onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
+                        onPlayTrack={(track) => void playCandidate(track)}
+                        onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
+                        onLikeTrack={(track) => void toggleLikeCandidate(track)}
+                        onDownloadTrack={(track) => void startDownloadCandidate(track)}
+                        onPlayAll={(detail) => void playEntityAll(detail)}
+                        onQueueAll={(detail) => void queueEntityAll(detail)}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
+          )}
+
+          {activeNav === "library" && (
+            <section className="stage-section">
+              <div className="stage-header">
+                <div>
+                  <div className="eyebrow">PERSONAL COLLECTION</div>
+                  <h1>Library</h1>
+                </div>
+                <div className="library-tabs">
+                  {(["playlists", "history", "downloads", "local"] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      className={`tab-button${libraryTab === tab ? " active" : ""}`}
+                      onClick={() => {
+                        setLibraryTab(tab);
+                        if (tab !== "local") void refreshLibrary();
+                      }}
+                    >
+                      {tab === "playlists"
+                        ? "Playlists"
+                        : tab === "history"
+                          ? "History"
+                          : tab === "downloads"
+                            ? `Downloads (${downloads.length})`
+                            : "Local Files"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="glass-card library-panel">
+                {libraryTab === "playlists" && (
+                  <div className="library-body">
+                    <div className="path-row">
+                      <input
+                        value={newPlaylistName}
+                        onChange={(e) => setNewPlaylistName(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }}
+                        placeholder="New playlist name"
+                      />
+                      <button className="secondary-button" onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</button>
+                    </div>
+                    <div className="playlist-pills">
+                      {playlists.map((pl) => (
+                        <button key={pl.id} className={`secondary-button${selectedPlaylistId === pl.id ? " active" : ""}`} onClick={() => void selectPlaylist(pl.id)}>
+                          {pl.is_liked_songs ? "♥ " : ""}{pl.name} ({pl.track_count})
+                        </button>
+                      ))}
+                      {(() => {
+                        const selected = playlists.find((p) => p.id === selectedPlaylistId);
+                        return selected && !selected.is_liked_songs ? (
+                          <button className="secondary-button" onClick={() => void deletePlaylist(selected.id)}>Delete Playlist</button>
+                        ) : null;
+                      })()}
+                    </div>
+                    {playlistTracks.length === 0 ? (
+                      <p className="library-empty">No tracks in this playlist yet.</p>
+                    ) : (
+                      <div className="library-list">
+                        {playlistTracks.map((t) => (
+                          <div className="library-row library-row-actions" key={t.id}>
+                            <button className="result-play" onClick={() => void playPlaylistFrom(playlistTracks.findIndex((track) => track.id === t.id))}>
+                              <span><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
+                              <span>PLAY →</span>
+                            </button>
+                            <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {libraryTab === "history" && (
+                  <div className="library-body">
+                    {history.length === 0 ? (
+                      <p className="library-empty">No plays recorded yet.</p>
+                    ) : (
+                      <div className="library-list">
+                        {history.map((h) => (
+                          <div className="library-row" key={h.video_id}>
+                            <button
+                              className="result-play"
+                              onClick={() =>
+                                h.last_source === "local"
+                                  ? void runCommand("play_file", { path: h.video_id })
+                                  : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source)
+                              }
+                            >
+                              <span><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
+                              <span>PLAY →</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {libraryTab === "downloads" && (
+                  <div className="library-body">
+                    <div className="flac-cache-bar">
+                      <div className="flac-cache-meta">
+                        <strong>FLAC Lossless Cache</strong>
+                        <small>
+                          {flacCache
+                            ? `${flacCache.entryCount} files · ${formatBytes(flacCache.totalBytes)} / ${formatBytes(flacCache.maxBytes)} · v${flacCache.formatVersion}`
+                            : "Loading cache stats…"}
+                        </small>
+                      </div>
+                      <div className="flac-cache-actions">
+                        <button className="secondary-button" onClick={() => void handleTrimFlacCache()}>Trim</button>
+                        <button className="secondary-button" onClick={() => void handleClearFlacCache()} disabled={!flacCache || flacCache.entryCount === 0}>Clear</button>
+                      </div>
+                    </div>
+                    {downloads.length === 0 ? (
+                      <p className="library-empty">No offline downloads yet. Click ↓ on any search result.</p>
+                    ) : (
+                      <div className="library-list">
+                        {downloads.map((d) => (
+                          <div className="download-row" key={d.video_id}>
+                            <div className="download-meta">
+                              <strong>{d.title}</strong>
+                              <small>{d.artist} · {d.status} · {Math.round(d.progress * 100)}%</small>
+                              <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(d.progress * 100)}%` }} /></div>
+                              {flacChecks[d.video_id] && (
+                                <small className={flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"}>{flacChecks[d.video_id].label}</small>
+                              )}
+                            </div>
+                            <div className="download-actions">
+                              {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
+                                <button className="secondary-button" onClick={() => void cancelDownloadItem(d.video_id)}>Cancel</button>
+                              )}
+                              {d.status === "COMPLETED" && d.local_file_path && d.local_file_path.toLowerCase().endsWith(".flac") && (
+                                <button
+                                  className="secondary-button"
+                                  disabled={flacChecks[d.video_id]?.busy}
+                                  onClick={() => d.local_file_path && void handleVerifyFlac(d.video_id, d.local_file_path)}
+                                >
+                                  {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
+                                </button>
+                              )}
+                              <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>
+                              <button className="secondary-button" onClick={() => void deleteDownloadItem(d.video_id)}>Delete</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {libraryTab === "local" && (
+                  <div className="library-body">
+                    <div className="track-picker">
+                      <label htmlFor="audio-path">Direct audio file path</label>
+                      <div className="path-row">
+                        <input
+                          id="audio-path"
+                          value={path}
+                          onChange={(event) => setPath(event.target.value)}
+                          onKeyDown={(event) => { if (event.key === "Enter") play(); }}
+                          placeholder="C:\Music\track.flac"
+                          spellCheck={false}
+                        />
+                        <button className="primary-button" onClick={play} disabled={!path.trim()}>Load & Play</button>
+                      </div>
+                    </div>
+                    <LocalLibraryPanel onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })} />
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {activeNav === "audio" && (
+            <section className="stage-section">
+              <div className="stage-header">
+                <div>
+                  <div className="eyebrow">FLOAT32 ENGINE · JADOO DSP · WASAPI</div>
+                  <h1>Audio & DSP</h1>
+                </div>
+              </div>
+
+              <div className="glass-card track-info">
+                <div>
+                  <span className="info-label">SOURCE</span>
+                  <strong>{snapshot.track ? `${snapshot.track.sample_rate.toLocaleString()} Hz` : "—"}</strong>
+                </div>
+                <div>
+                  <span className="info-label">BIT DEPTH</span>
+                  <strong>{snapshot.track?.bits_per_sample ? `${snapshot.track.bits_per_sample}-bit` : "—"}</strong>
+                </div>
+                <div>
+                  <span className="info-label">CHANNELS</span>
+                  <strong>{snapshot.track?.channels ?? "—"}</strong>
+                </div>
+                <div>
+                  <span className="info-label">OUTPUT</span>
+                  <strong>{snapshot.output_sample_rate ? `${snapshot.output_sample_rate.toLocaleString()} Hz` : "—"}</strong>
+                </div>
+              </div>
+
+              <div className="glass-card dsp-panel">
+                <div className="next-track">
+                  <label htmlFor="next-audio-path">Next track / Automix deck</label>
+                  <div className="path-row">
+                    <input
+                      id="next-audio-path"
+                      value={nextPath}
+                      onChange={(event) => {
+                        setNextPath(event.target.value);
+                        if (event.target.value.trim()) setNextCandidate(null);
+                      }}
+                      placeholder="Local path, or click FADE on any search result"
+                      spellCheck={false}
+                    />
+                    <button
+                      className="secondary-button"
+                      onClick={() => {
+                        setNextCandidate(null);
+                        void runCommand("queue_next_file", { path: nextPath.trim() });
+                      }}
+                      disabled={!nextPath.trim()}
+                    >
+                      Queue Next
+                    </button>
+                    <button className="primary-button" onClick={() => void crossfadeNow()} disabled={!nextPath.trim() && !nextCandidate}>
+                      Crossfade Now
+                    </button>
+                  </div>
+                  {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
+                  <div className="fade-settings">
+                    <label>
+                      Transition
+                      <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
+                        <option value="gapless">Gapless</option>
+                        <option value="equal_power">Equal power</option>
+                        <option value="dj_sweep">DJ sweep</option>
+                        <option value="dj_bass_handoff">Bass handoff</option>
+                        <option value="dj_echo_ride">Echo ride</option>
+                      </select>
+                    </label>
+                    <label>
+                      Fade {crossfadeMs / 1000}s
+                      <input type="range" min={4000} max={12000} step={500} value={crossfadeMs} onChange={(event) => setCrossfadeMs(Number(event.target.value))} />
+                    </label>
                   </div>
                 </div>
-                <div className="queue-list">
-                  {queueSnapshot.entries.map((entry, index) => (
-                    <div className={`queue-row${index === activeIndex ? " active" : ""}`} key={entry.entry}>
-                      <button className="queue-entry" onClick={() => void mutateQueue("jump_to_queue_item", { index })}>
-                        <span><strong>{entry.title}</strong><small>{entry.artist}{entry.manual ? " · Added manually" : ""}</small></span>
-                        {index === activeIndex ? <em>PLAYING</em> : <small>{formatTime((entry.durationSeconds ?? 0) * 1_000)}</small>}
-                      </button>
-                      <button className="queue-icon-button" title="Move up" disabled={index === 0} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index - 1 })}>↑</button>
-                      <button className="queue-icon-button" title="Move down" disabled={index === queueSnapshot.entries.length - 1} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index + 1 })}>↓</button>
-                      <button className="queue-icon-button" title="Remove from queue" disabled={index === activeIndex} onClick={() => void mutateQueue("remove_queue_item", { index })}>×</button>
-                    </div>
+
+                <div className="dsp-controls">
+                  <label className="toggle-control">
+                    <input
+                      type="checkbox"
+                      checked={spatialEnabled}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        setSpatialEnabled(enabled);
+                        void runCommand("set_spatial_audio", { enabled });
+                      }}
+                    />{" "}
+                    Spatial Audio
+                  </label>
+                  <label className="toggle-control">
+                    <input
+                      type="checkbox"
+                      checked={eqEnabled}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        setEqEnabled(enabled);
+                        void runCommand("set_eq_enabled", { enabled });
+                      }}
+                    />{" "}
+                    16-band EQ
+                  </label>
+                  <div className="eq-presets">
+                    <button className="secondary-button" onClick={() => applyEqPreset("bass")}>Bass</button>
+                    <button className="secondary-button" onClick={() => applyEqPreset("mid")}>Mid</button>
+                    <button className="secondary-button" onClick={() => applyEqPreset("treble")}>Treble</button>
+                    <button className="secondary-button" onClick={() => { setEqGains([0, 0, 0]); void runCommand("reset_eq"); }}>Reset EQ</button>
+                  </div>
+                  <div className="eq-bands">
+                    {[
+                      { label: "Bass", index: 0, freq: 90 },
+                      { label: "Mid", index: 5, freq: 1_000 },
+                      { label: "Treble", index: 11, freq: 8_000 },
+                    ].map((band, slot) => (
+                      <label key={band.label}>
+                        {band.label} {eqGains[slot] > 0 ? "+" : ""}{eqGains[slot]} dB
+                        <input
+                          type="range"
+                          min={-15}
+                          max={15}
+                          step={0.5}
+                          value={eqGains[slot]}
+                          onChange={(event) => {
+                            const gain = Number(event.target.value);
+                            setEqGains((values) => values.map((value, i) => (i === slot ? gain : value)));
+                            setEqBand(band.index, band.freq, gain);
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
+              </div>
+            </section>
+          )}
+
+          {activeNav === "sources" && (
+            <section className="stage-section">
+              <div className="stage-header">
+                <div>
+                  <div className="eyebrow">PROVIDERS · IMPORT · AUTH BRIDGE</div>
+                  <h1>Sources & Sync</h1>
+                </div>
+              </div>
+
+              <div className="glass-card sources-config-card">
+                <div className="provider-toggles">
+                  {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => (
+                    <label className="toggle-control" key={key}>
+                      <input
+                        type="checkbox"
+                        checked={providerToggles[key]}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` });
+                          setProviderToggles((v) => ({ ...v, [key]: enabled }));
+                        }}
+                      />
+                      {key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}
+                      <small>{providerToggles[key] ? "ON" : "OFF"}</small>
+                    </label>
                   ))}
                 </div>
-              </section>
-            );
-          })()}
-
-          {libraryTab === "playlists" && (
-            <div className="library-body">
-              <div className="path-row">
-                <input value={newPlaylistName} onChange={(e) => setNewPlaylistName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }} placeholder="New playlist name" />
-                <button className="secondary-button" onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</button>
-              </div>
-              <div className="playlist-pills">
-                {playlists.map((pl) => (
-                  <button key={pl.id} className={`secondary-button${selectedPlaylistId === pl.id ? " active" : ""}`} onClick={() => void selectPlaylist(pl.id)}>
-                    {pl.is_liked_songs ? "♥ " : ""}{pl.name} ({pl.track_count})
+                <div className="path-row">
+                  <input
+                    aria-label="Self-hosted addon URL"
+                    value={providerToggles.addon_url ?? ""}
+                    onChange={(e) => setProviderToggles((v) => ({ ...v, addon_url: e.target.value || null }))}
+                    placeholder="Optional self-hosted addon URL"
+                  />
+                  <button className="secondary-button" onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>
+                    Apply providers
                   </button>
-                ))}
-                {(() => {
-                  const selected = playlists.find((p) => p.id === selectedPlaylistId);
-                  return selected && !selected.is_liked_songs ? (
-                    <button className="secondary-button" onClick={() => void deletePlaylist(selected.id)}>Delete Playlist</button>
-                  ) : null;
-                })()}
-              </div>
-              {playlistTracks.length === 0 ? (
-                <p className="library-empty">No tracks in this playlist yet.</p>
-              ) : (
-                <div className="library-list">
-                  {playlistTracks.map((t) => (
-                    <div className="library-row library-row-actions" key={t.id}>
-                      <button className="result-play" onClick={() => void playPlaylistFrom(playlistTracks.findIndex((track) => track.id === t.id))}>
-                        <span><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
-                        <span>PLAY →</span>
-                      </button>
-                      <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {libraryTab === "history" && (
-            <div className="library-body">
-              {history.length === 0 ? (
-                <p className="library-empty">No plays recorded yet.</p>
-              ) : (
-                <div className="library-list">
-                  {history.map((h) => (
-                    <div className="library-row" key={h.video_id}>
-                      <button className="result-play" onClick={() => h.last_source === "local" ? void runCommand("play_file", { path: h.video_id }) : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source)}>
-                        <span><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
-                        <span>PLAY →</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {libraryTab === "downloads" && (
-            <div className="library-body">
-              <div className="flac-cache-bar">
-                <div className="flac-cache-meta">
-                  <strong>FLAC Lossless Cache</strong>
-                  <small>
-                    {flacCache
-                      ? `${flacCache.entryCount} files · ${formatBytes(flacCache.totalBytes)} / ${formatBytes(flacCache.maxBytes)} · v${flacCache.formatVersion}`
-                      : "Loading cache stats…"}
-                  </small>
-                </div>
-                <div className="flac-cache-actions">
-                  <button className="secondary-button" onClick={() => void handleTrimFlacCache()}>Trim</button>
-                  <button className="secondary-button" onClick={() => void handleClearFlacCache()} disabled={!flacCache || flacCache.entryCount === 0}>Clear</button>
                 </div>
               </div>
-              {downloads.length === 0 ? (
-                <p className="library-empty">No offline downloads yet. Click ↓ on any search result.</p>
-              ) : (
-                <div className="library-list">
-                  {downloads.map((d) => (
-                    <div className="download-row" key={d.video_id}>
-                      <div className="download-meta">
-                        <strong>{d.title}</strong>
-                        <small>{d.artist} · {d.status} · {Math.round(d.progress * 100)}%</small>
-                        <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(d.progress * 100)}%` }} /></div>
-                        {flacChecks[d.video_id] && (
-                          <small className={flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"}>{flacChecks[d.video_id].label}</small>
-                        )}
+
+              <div className="glass-card"><SourcesPanel /></div>
+              <div className="glass-card"><ImportPanel onImported={() => void refreshLibrary()} /></div>
+              <div className="glass-card"><AuthBridgePanel /></div>
+            </section>
+          )}
+        </main>
+
+        {rightPanel && (
+          <aside className="right-inspector" aria-label="Inspector">
+            <div className="inspector-header">
+              <div className="inspector-tabs">
+                <button className={`tab-button${rightPanel === "queue" ? " active" : ""}`} onClick={() => setRightPanel("queue")}>
+                  Queue {queueSnapshot?.entries.length ? `(${queueSnapshot.entries.length})` : ""}
+                </button>
+                <button className={`tab-button${rightPanel === "lyrics" ? " active" : ""}`} onClick={() => setRightPanel("lyrics")}>
+                  Lyrics
+                </button>
+              </div>
+              <button className="inspector-close" aria-label="Close inspector" onClick={() => setRightPanel(null)}>×</button>
+            </div>
+
+            <div className="inspector-body">
+              {rightPanel === "lyrics" && (
+                <LyricsPanel
+                  track={currentTrack}
+                  positionMs={snapshot.position_ms}
+                  durationMs={snapshot.duration_ms}
+                  isPlaying={snapshot.state === "playing"}
+                  onSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
+                />
+              )}
+
+              {rightPanel === "queue" && (
+                queueSnapshot && queueSnapshot.entries.length > 0 ? (
+                  <section className="queue-panel" aria-label="Playback queue">
+                    <div className="queue-heading">
+                      <div>
+                        <strong>Up Next</strong>
+                        <small>
+                          {queueSnapshot.entries.length} tracks · {queueSnapshot.type.replace(/_/g, " ")}
+                          {queueSnapshot.type === "SEARCH" || queueSnapshot.type === "SINGLE_TRACK" ? " · RADIO" : ""}
+                        </small>
                       </div>
-                      <div className="download-actions">
-                        {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
-                          <button className="secondary-button" onClick={() => void cancelDownloadItem(d.video_id)}>Cancel</button>
-                        )}
-                        {d.status === "COMPLETED" && d.local_file_path && d.local_file_path.toLowerCase().endsWith(".flac") && (
-                          <button
-                            className="secondary-button"
-                            disabled={flacChecks[d.video_id]?.busy}
-                            onClick={() => d.local_file_path && void handleVerifyFlac(d.video_id, d.local_file_path)}
-                          >
-                            {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
+                      <div className="queue-actions">
+                        <button className={`secondary-button${queueSnapshot.shuffled ? " active" : ""}`} onClick={() => void mutateQueue("toggle_shuffle")} title="Toggle shuffle">Shuffle</button>
+                        <button className="secondary-button" onClick={() => void mutateQueue("toggle_repeat")} title="Cycle repeat mode">
+                          Repeat {(["Off", "One", "All"][queueSnapshot.repeatMode ?? 0] ?? "Off")}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="queue-list">
+                      {queueSnapshot.entries.map((entry, index) => (
+                        <div className={`queue-row${index === activeQueueIndex ? " active" : ""}`} key={entry.entry}>
+                          <button className="queue-entry" onClick={() => void mutateQueue("jump_to_queue_item", { index })}>
+                            <span>
+                              <strong>{entry.title}</strong>
+                              <small>{entry.artist}{entry.manual ? " · Manual" : ""}</small>
+                            </span>
+                            {index === activeQueueIndex ? <em>PLAYING</em> : <small>{formatTime((entry.durationSeconds ?? 0) * 1_000)}</small>}
                           </button>
-                        )}
-                        <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>
-                        <button className="secondary-button" onClick={() => void deleteDownloadItem(d.video_id)}>Delete</button>
-                      </div>
+                          <button className="queue-icon-button" title="Move up" disabled={index === 0} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index - 1 })}>↑</button>
+                          <button className="queue-icon-button" title="Move down" disabled={index === queueSnapshot.entries.length - 1} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index + 1 })}>↓</button>
+                          <button className="queue-icon-button" title="Remove from queue" disabled={index === activeQueueIndex} onClick={() => void mutateQueue("remove_queue_item", { index })}>×</button>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  </section>
+                ) : (
+                  <div className="inspector-empty">
+                    <strong>Queue is empty</strong>
+                    <p>Play a track from Home, Search, or Library to populate the playback queue.</p>
+                  </div>
+                )
               )}
             </div>
-          )}
-        </section>
+          </aside>
+        )}
+      </div>
 
-        <div className="track-picker">
-          <label htmlFor="audio-path">Audio file path</label>
-          <div className="path-row">
-            <input
-              id="audio-path"
-              value={path}
-              onChange={(event) => setPath(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") play(); }}
-              placeholder="C:\\Music\\track.flac"
-              spellCheck={false}
-            />
-            <button className="primary-button" onClick={play} disabled={!path.trim()}>Load & Play</button>
+      <footer className="now-playing-dock" aria-label="Now playing controls">
+        <div className="dock-track">
+          <div className="dock-art-wrap">
+            {canvasEnabled && canvasUrl ? (
+              <video className="dock-canvas" src={canvasUrl} autoPlay loop muted playsInline />
+            ) : (
+              <div className="dock-art-placeholder" aria-hidden="true">O</div>
+            )}
           </div>
-        </div>
-
-        <div className="track-info">
-          <div>
-            <span className="info-label">SOURCE</span>
-            <strong>{snapshot.track ? `${snapshot.track.sample_rate.toLocaleString()} Hz` : "—"}</strong>
-          </div>
-          <div>
-            <span className="info-label">BIT DEPTH</span>
-            <strong>{snapshot.track?.bits_per_sample ? `${snapshot.track.bits_per_sample}-bit` : "—"}</strong>
-          </div>
-          <div>
-            <span className="info-label">CHANNELS</span>
-            <strong>{snapshot.track?.channels ?? "—"}</strong>
-          </div>
-          <div>
-            <span className="info-label">OUTPUT</span>
-            <strong>{snapshot.output_sample_rate ? `${snapshot.output_sample_rate.toLocaleString()} Hz` : "—"}</strong>
-          </div>
-        </div>
-        {providerBadge && <div className="provider-badge">{providerBadge}</div>}
-
-        <div className="transport">
-          <input
-            aria-label="Seek position"
-            className="seek-slider"
-            type="range"
-            min={0}
-            max={maxDuration || 1}
-            step={100}
-            value={Math.min(shownPosition, maxDuration || 1)}
-            disabled={!snapshot.track}
-            onChange={(event) => {
-              setPendingSeek(null);
-              setSeekDraft(Number(event.currentTarget.value));
-            }}
-            onPointerUp={(event) => commitSeek(Number(event.currentTarget.value))}
-            onPointerCancel={(event) => commitSeek(Number(event.currentTarget.value))}
-            onKeyUp={(event) => commitSeek(Number(event.currentTarget.value))}
-            onBlur={() => {
-              if (seekDraft !== null) commitSeek();
-            }}
-          />
-          <div className="time-readout">
-            <span>{formatTime(shownPosition)}</span>
-            <span>{formatTime(maxDuration)}</span>
-          </div>
-
-          <div className="controls-row">
-            <div className="buttons">
-              <button className="transport-button play-button" onClick={play} disabled={!path.trim()} aria-label="Play file" title="Load and play file">▶</button>
-              {snapshot.state === "playing" ? (
-                <button className="transport-button" onClick={() => void runCommand("pause")} aria-label="Pause">Ⅱ</button>
-              ) : (
-                <button className="transport-button" onClick={() => void runCommand("resume")} aria-label="Resume" disabled={!snapshot.track}>▶</button>
-              )}
-              <button className="transport-button" onClick={() => void runCommand("stop")} aria-label="Stop" disabled={!snapshot.track}>■</button>
-            </div>
-          <div className="sleep-timer-row" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
-            <small style={{ opacity: 0.7 }}>
-              Sleep: {sleepRemaining > 0 ? `${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")}` : "Off"}
+          <div className="dock-meta">
+            <strong title={currentTrack?.title || "Nothing Playing"}>
+              {currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Nothing Playing")}
+            </strong>
+            <small>
+              {currentTrack?.artist || (snapshot.track ? `${snapshot.track.sample_rate.toLocaleString()} Hz` : "Select a track to begin")}
             </small>
-            {[0, 15, 30, 60].map((m) => (
-              <button
-                key={m}
-                className="secondary-button"
-                style={{ padding: "2px 8px", fontSize: 11 }}
-                onClick={() => void applySleepTimer(m)}
-              >
-                {m === 0 ? "Off" : `${m}m`}
+          </div>
+        </div>
+
+        <div className="dock-center">
+          <div className="dock-transport">
+            <button
+              className={`dock-icon-btn${queueSnapshot?.shuffled ? " active" : ""}`}
+              title="Toggle shuffle"
+              onClick={() => void mutateQueue("toggle_shuffle")}
+              disabled={!queueSnapshot?.entries.length}
+            >
+              ⇄
+            </button>
+            <button
+              className="dock-icon-btn"
+              title="Previous track"
+              onClick={() => void mutateQueue("skip_previous")}
+              disabled={!queueSnapshot?.entries.length}
+            >
+              ‹‹
+            </button>
+            {snapshot.state === "playing" ? (
+              <button className="dock-play-btn" onClick={() => void runCommand("pause")} aria-label="Pause" title="Pause (Space)">
+                Ⅱ
               </button>
-            ))}
+            ) : (
+              <button
+                className="dock-play-btn"
+                onClick={() => (snapshot.track ? void runCommand("resume") : play())}
+                aria-label="Play"
+                title="Play / Resume (Space)"
+                disabled={!snapshot.track && !path.trim()}
+              >
+                ▶
+              </button>
+            )}
+            <button
+              className="dock-icon-btn"
+              title="Next track"
+              onClick={() => void mutateQueue("skip_next")}
+              disabled={!queueSnapshot?.entries.length}
+            >
+              ››
+            </button>
+            <button
+              className={`dock-icon-btn${(queueSnapshot?.repeatMode ?? 0) > 0 ? " active" : ""}`}
+              title={`Repeat: ${(["Off", "One", "All"][queueSnapshot?.repeatMode ?? 0] ?? "Off")}`}
+              onClick={() => void mutateQueue("toggle_repeat")}
+              disabled={!queueSnapshot?.entries.length}
+            >
+              {queueSnapshot?.repeatMode === 1 ? "↻1" : "↻"}
+            </button>
+            <button
+              className="dock-icon-btn"
+              title="Stop"
+              onClick={() => void runCommand("stop")}
+              disabled={!snapshot.track}
+            >
+              ■
+            </button>
           </div>
-            <div className="volume-control">
-              <span aria-hidden="true">VOL</span>
-              <input
-                aria-label="Volume"
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={volume}
-                onChange={(event) => changeVolume(Number(event.target.value))}
-              />
-              <span>{Math.round(volume * 100)}%</span>
-            </div>
+
+          <div className="dock-seek-row">
+            <span className="dock-time">{formatTime(shownPosition)}</span>
+            <input
+              aria-label="Seek position"
+              className="seek-slider"
+              type="range"
+              min={0}
+              max={maxDuration || 1}
+              step={100}
+              value={Math.min(shownPosition, maxDuration || 1)}
+              disabled={!snapshot.track}
+              onChange={(event) => {
+                setPendingSeek(null);
+                setSeekDraft(Number(event.currentTarget.value));
+              }}
+              onPointerUp={(event) => commitSeek(Number(event.currentTarget.value))}
+              onPointerCancel={(event) => commitSeek(Number(event.currentTarget.value))}
+              onKeyUp={(event) => commitSeek(Number(event.currentTarget.value))}
+              onBlur={() => {
+                if (seekDraft !== null) commitSeek();
+              }}
+            />
+            <span className="dock-time">{formatTime(maxDuration)}</span>
           </div>
         </div>
 
-        <section className="dsp-panel">
-          <div className="next-track">
-            <label htmlFor="next-audio-path">Next track</label>
-            <div className="path-row">
-              <input id="next-audio-path" value={nextPath} onChange={(event) => { setNextPath(event.target.value); if (event.target.value.trim()) setNextCandidate(null); }} placeholder="Local path, or queue a search result below" spellCheck={false} />
-              <button className="secondary-button" onClick={() => { setNextCandidate(null); void runCommand("queue_next_file", { path: nextPath.trim() }); }} disabled={!nextPath.trim()}>Queue Next</button>
-              <button className="primary-button" onClick={() => void crossfadeNow()} disabled={!nextPath.trim() && !nextCandidate}>Crossfade Now</button>
-            </div>
-            {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
-            <div className="fade-settings">
-              <label>Transition
-                <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
-                  <option value="gapless">Gapless</option>
-                  <option value="equal_power">Equal power</option>
-                  <option value="dj_sweep">DJ sweep</option>
-                  <option value="dj_bass_handoff">Bass handoff</option>
-                  <option value="dj_echo_ride">Echo ride</option>
-                </select>
-              </label>
-              <label>Fade {crossfadeMs / 1000}s
-                <input type="range" min={4000} max={12000} step={500} value={crossfadeMs} onChange={(event) => setCrossfadeMs(Number(event.target.value))} />
-              </label>
-            </div>
+        <div className="dock-utils">
+          <button
+            className={`dock-chip${canvasEnabled && canvasUrl ? " active" : ""}`}
+            title={canvasUrl ? "Toggle Spotify Canvas preview" : "Spotify Canvas (requires active Spotify session)"}
+            onClick={() => setCanvasEnabled((v) => !v)}
+          >
+            Canvas
+          </button>
+          <button
+            className={`dock-chip${sleepRemaining > 0 ? " active" : ""}`}
+            title="Cycle Sleep Timer (Off → 15m → 30m → 60m)"
+            onClick={cycleSleepTimer}
+          >
+            {sleepRemaining > 0 ? `${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")}` : "Sleep"}
+          </button>
+          <button
+            className={`dock-chip${rightPanel === "lyrics" ? " active" : ""}`}
+            title="Toggle Lyrics inspector"
+            onClick={() => toggleRightPanel("lyrics")}
+          >
+            Lyrics
+          </button>
+          <button
+            className={`dock-chip${rightPanel === "queue" ? " active" : ""}`}
+            title="Toggle Queue inspector"
+            onClick={() => toggleRightPanel("queue")}
+          >
+            Queue
+          </button>
+          <div className="dock-volume">
+            <span aria-hidden="true">VOL</span>
+            <input
+              aria-label="Volume"
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={volume}
+              onChange={(event) => changeVolume(Number(event.target.value))}
+            />
+            <span>{Math.round(volume * 100)}%</span>
           </div>
-
-          <div className="dsp-controls">
-            <label className="toggle-control"><input type="checkbox" checked={spatialEnabled} onChange={(event) => { const enabled = event.target.checked; setSpatialEnabled(enabled); void runCommand("set_spatial_audio", { enabled }); }} /> Spatial Audio</label>
-            <label className="toggle-control"><input type="checkbox" checked={eqEnabled} onChange={(event) => { const enabled = event.target.checked; setEqEnabled(enabled); void runCommand("set_eq_enabled", { enabled }); }} /> 16-band EQ</label>
-            <div className="eq-presets">
-              <button className="secondary-button" onClick={() => applyEqPreset("bass")}>Bass</button>
-              <button className="secondary-button" onClick={() => applyEqPreset("mid")}>Mid</button>
-              <button className="secondary-button" onClick={() => applyEqPreset("treble")}>Treble</button>
-              <button className="secondary-button" onClick={() => { setEqGains([0, 0, 0]); void runCommand("reset_eq"); }}>Reset EQ</button>
-            </div>
-            <div className="eq-bands">
-              {[{ label: "Bass", index: 0, freq: 90 }, { label: "Mid", index: 5, freq: 1_000 }, { label: "Treble", index: 11, freq: 8_000 }].map((band, slot) => (
-                <label key={band.label}>{band.label} {eqGains[slot] > 0 ? "+" : ""}{eqGains[slot]} dB
-                  <input type="range" min={-15} max={15} step={0.5} value={eqGains[slot]} onChange={(event) => { const gain = Number(event.target.value); setEqGains((values) => values.map((value, i) => i === slot ? gain : value)); setEqBand(band.index, band.freq, gain); }} />
-                </label>
-              ))}
-            </div>
-          </div>
-          <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
-          <AuthBridgePanel />
-      <SourcesPanel />
-        <ImportPanel onImported={() => void refreshLibrary()} />
-        </section>
-
-        <div className="engine-status">
-          <span className={`status-dot ${snapshot.state}`} />
-          <span>Audio Engine: {snapshot.state[0].toUpperCase() + snapshot.state.slice(1)}</span>
-          {snapshot.track && <span className="status-separator">·</span>}
-          {snapshot.track && <span>{snapshot.track.channels} ch</span>}
         </div>
-        {(commandError || snapshot.error) && <p className="error-message">{commandError || snapshot.error}</p>}
-      </section>
-
-      <footer>Space Play/Pause · Arrows seek/volume · Dual-deck DSP test console</footer>
-    </main>
+      </footer>
+    </div>
   );
 }
