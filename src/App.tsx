@@ -223,6 +223,18 @@ export default function App() {
   const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
 
+  useEffect(() => {
+    const cfg = loadObsidianSettings();
+    void invoke("set_playback_settings", {
+      settings: {
+        automixEnabled: cfg.automixEnabled,
+        dynamicAnalysis: cfg.dynamicAnalysis,
+        skipSilence: cfg.skipSilence,
+        bitPerfect: cfg.bitPerfect,
+      },
+    }).catch(() => {});
+  }, []);
+
   const refreshLibrary = async (targetPlaylistId?: number | null) => {
     try {
       const [pls, hist, sHist, dls] = await Promise.all([

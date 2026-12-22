@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { IconLayers, IconWaveform } from "./Icons";
 import { ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
@@ -321,7 +322,25 @@ export function ProfileSettingsView({
   }, [settings]);
 
   const update = <K extends keyof ObsidianSettings>(key: K, value: ObsidianSettings[K]) => {
-    setSettings((prev) => ({ ...prev, [key]: value }));
+    setSettings((prev) => {
+      const next = { ...prev, [key]: value };
+      if (
+        key === "automixEnabled" ||
+        key === "dynamicAnalysis" ||
+        key === "skipSilence" ||
+        key === "bitPerfect"
+      ) {
+        void invoke("set_playback_settings", {
+          settings: {
+            automixEnabled: next.automixEnabled,
+            dynamicAnalysis: next.dynamicAnalysis,
+            skipSilence: next.skipSilence,
+            bitPerfect: next.bitPerfect,
+          },
+        });
+      }
+      return next;
+    });
   };
 
   const toggleLyricsSource = (src: string) => {

@@ -268,6 +268,7 @@ struct SharedState {
     standby_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_promotions: AtomicU64,
     standby_ready: AtomicBool,
+    skip_silence: AtomicBool,
     output_mode: AtomicU8,
 }
 
@@ -452,6 +453,7 @@ impl AudioEngine {
             standby_stream: std::sync::Mutex::new(None),
             standby_promotions: AtomicU64::new(0),
             standby_ready: AtomicBool::new(false),
+            skip_silence: AtomicBool::new(false),
             output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
         });
 
@@ -692,6 +694,11 @@ impl AudioEngine {
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
     }
 
+    pub fn set_skip_silence(&self, enabled: bool) {
+        self.shared.skip_silence.store(enabled, Ordering::Release);
+        dev_log!("skip silence requested: enabled={enabled}");
+    }
+
     pub fn set_spatial_audio(&self, enabled: bool) {
         self.shared.dsp_parameters.set_spatial(enabled);
         dev_log!("spatial audio requested: enabled={enabled}");
@@ -877,6 +884,7 @@ fn run_decode_worker(
     let mut eof = false;
     let mut input_frames_total = 0u64;
     let mut output_frames_total = 0u64;
+    let mut consecutive_silent_frames = 0u64;
     let mut generation = 0u32;
     let mut dsp = DspChain::default();
     let mut mix_loudness = LoudnessProcessor::default();
@@ -1187,8 +1195,23 @@ fn run_decode_worker(
             }
             Ok(samples) => {
                 let input_channels = active_decoder.info().channels;
+                let source_rate = active_decoder.info().sample_rate.max(1);
                 let source_frames = samples.len() / input_channels.max(1);
                 input_frames_total = input_frames_total.saturating_add(source_frames as u64);
+                if fade.is_none() && shared.skip_silence.load(Ordering::Acquire) {
+                    let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                    if peak < 0.004 {
+                        consecutive_silent_frames =
+                            consecutive_silent_frames.saturating_add(source_frames as u64);
+                        if consecutive_silent_frames > u64::from(source_rate / 5) {
+                            continue;
+                        }
+                    } else {
+                        consecutive_silent_frames = 0;
+                    }
+                } else {
+                    consecutive_silent_frames = 0;
+                }
                 if input_frames_total == source_frames as u64 {
                     dev_log!(
                         "active PCM ready: frames={} source_rate={} channels={}",

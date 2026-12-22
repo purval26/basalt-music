@@ -249,6 +249,33 @@ impl QueueState {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackSettings {
+    automix_enabled: bool,
+    dynamic_analysis: bool,
+    skip_silence: bool,
+    bit_perfect: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> Self {
+        Self {
+            automix_enabled: true,
+            dynamic_analysis: true,
+            skip_silence: false,
+            bit_perfect: false,
+        }
+    }
+}
+
+struct PlaybackSettingsState(RwLock<PlaybackSettings>);
+impl Default for PlaybackSettingsState {
+    fn default() -> Self {
+        Self(RwLock::new(PlaybackSettings::default()))
+    }
+}
+
 #[derive(Default)]
 struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
 
@@ -1949,6 +1976,20 @@ async fn transition_scheduler_loop(app: AppHandle) {
         };
         let current_info = track_info(&current);
         let next_info = track_info(&next);
+        let playback_cfg = app
+            .state::<PlaybackSettingsState>()
+            .0
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if !playback_cfg.automix_enabled {
+            continue;
+        }
+        let crossfade_mode = if playback_cfg.dynamic_analysis {
+            CrossfadeMode::Smart
+        } else {
+            CrossfadeMode::Standard
+        };
         let duration = (playback.duration_ms as f64 / 1_000.0).max(current_analysis.duration);
         let plan = plan_transition(PlanRequest {
             analysis: &current_analysis,
@@ -1959,7 +2000,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
             duration,
             fade_seconds: 6.0,
             min_fade_seconds: 1.0,
-            mode: CrossfadeMode::Smart,
+            mode: crossfade_mode,
             album_sequential: current.album_id.is_some() && current.album_id == next.album_id,
             advanced: true,
         });
@@ -2857,6 +2898,21 @@ fn queue_next_file(path: String, audio: State<'_, AudioEngine>) -> Result<(), St
 }
 
 #[tauri::command]
+fn set_playback_settings(
+    settings: PlaybackSettings,
+    state: State<'_, PlaybackSettingsState>,
+    audio: State<'_, AudioEngine>,
+) -> Result<(), String> {
+    audio.set_skip_silence(settings.skip_silence && !settings.bit_perfect);
+    let mut guard = state
+        .0
+        .write()
+        .map_err(|_| "playback settings state unavailable")?;
+    *guard = settings;
+    Ok(())
+}
+
+#[tauri::command]
 fn trigger_crossfade(
     style: obsidian_audio::TransitionStyle,
     duration_ms: u64,
@@ -3384,6 +3440,7 @@ pub fn run() {
             get_playback_state,
             queue_next_file,
             trigger_crossfade,
+            set_playback_settings,
             set_spatial_audio,
             set_eq_enabled,
             set_eq_band,
@@ -3519,6 +3576,7 @@ pub fn run() {
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());
             app.manage(TransitionScheduler::default());
+            app.manage(PlaybackSettingsState::default());
             app.manage(audio);
             app.manage(media);
             let mut config = ProviderConfig::default();
