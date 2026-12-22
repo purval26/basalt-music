@@ -2531,7 +2531,10 @@ body {
   padding: 12px 48px 32px;
   display: grid;
   align-items: center;
-  gap: 52px;
+  gap: 56px;
+  transition:
+    grid-template-columns 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .np-sheet-grid.with-side {
@@ -2988,46 +2991,8 @@ body {
   height: 10px;
 }
 
-/* Right Glass Side Panel (Lyrics / Queue) with GPU-only transform/opacity transitions */
-.np-sheet-right-slot {
-  height: 100%;
-  min-height: 0;
-  min-width: 0;
-  max-height: calc(100vh - 124px);
-  transform-origin: right center;
-  will-change: transform, opacity;
-  animation: npSidePanelIn 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.np-sheet-right-slot.is-closing {
-  pointer-events: none;
-  animation: npSidePanelOut 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes npSidePanelIn {
-  from {
-    opacity: 0;
-    transform: translate3d(44px, 0, 0) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes npSidePanelOut {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(44px, 0, 0) scale(0.96);
-  }
-}
-
+/* Right Glass Side Panel (Lyrics / Queue) driven by 1:1 spring(0.98, 600) + PlayerScreen coupling */
 .np-sheet-right {
-  width: 100%;
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -3037,6 +3002,8 @@ body {
   gap: 14px;
   padding: 18px 22px;
   overflow: hidden;
+  transform-origin: right center;
+  will-change: transform, opacity, filter;
 }
 
 .np-tab-morph {
@@ -3045,17 +3012,19 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  animation: npTabMorphIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: npTabMorphIn 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes npTabMorphIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.985);
+    transform: translateY(12px) scale(0.985);
+    filter: blur(4px);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translateY(0) scale(1);
+    filter: blur(0px);
   }
 }
 
@@ -3155,8 +3124,7 @@ body {
     gap: 24px;
     overflow-y: auto;
   }
-  .np-sheet-right,
-  .np-sheet-right-slot {
+  .np-sheet-right {
     max-height: 420px;
   }
 }
