@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
-import { IconPlay, IconSearch, IconUser } from "./Icons";
+import { IconLibrary, IconMusicNote, IconPlay, IconSearch, IconUser } from "./Icons";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
+import { GlassSearch, type GlassSearchLayer } from "@/components/liquid-glass/glass-search";
 
 type HistoryTrack = {
   video_id: string;
@@ -107,9 +108,50 @@ export function HomeView({
   const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
   const repeatTracks = shelves[1]?.tracks ?? [];
 
+  const searchLayers: GlassSearchLayer[] = [
+    {
+      value: "tracks",
+      label: "Tracks",
+      icon: <IconMusicNote size={16} />,
+      items: recentTracks.map((t) => ({
+        value: `track:${t.video_id}`,
+        label: t.title,
+        description: t.uploader || "Track",
+        keywords: [t.title, t.uploader],
+      })),
+    },
+    {
+      value: "catalog",
+      label: "Catalog",
+      icon: <IconSearch size={16} />,
+      search: async (q) => {
+        const trimmed = q.trim();
+        if (!trimmed) return [];
+        return [
+          {
+            value: `query:${trimmed}`,
+            label: `Search "${trimmed}"`,
+            description: "Search Addon, Monochrome, JioSaavn & YouTube",
+          },
+        ];
+      },
+    },
+    {
+      value: "library",
+      label: "Library",
+      icon: <IconLibrary size={16} />,
+      items: repeatTracks.map((t) => ({
+        value: `repeat:${t.video_id}`,
+        label: t.title,
+        description: t.uploader || "On repeat",
+        keywords: [t.title, t.uploader],
+      })),
+    },
+  ];
+
   return (
     <div className="home-ref">
-      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + Search + Profile avatar */}
+      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + GlassSearch + Profile avatar */}
       <header className="home-ref-topbar">
         <div className="home-wordmark" aria-label="Obsidian">
           <span className="home-wordmark-dot" />
@@ -117,15 +159,30 @@ export function HomeView({
         </div>
 
         <div className="home-ref-actions">
-          <div className="home-inline-search">
-            <IconSearch size={15} className="home-search-icon" />
-            <input
-              value={quickQuery}
-              onChange={(e) => setQuickQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && quickQuery.trim()) onGoSearch(quickQuery.trim());
-              }}
+          <div className="home-glass-search-wrap">
+            <GlassSearch
+              label="Search tracks and artists"
               placeholder="Search tracks, artists…"
+              layers={searchLayers}
+              tint={0.28}
+              blur={8}
+              tempo="quick"
+              className="w-[300px] max-w-full"
+              onQueryChange={(q) => setQuickQuery(q)}
+              onAction={(item) => {
+                if (item.value.startsWith("track:") || item.value.startsWith("repeat:")) {
+                  const vid = item.value.split(":").slice(1).join(":");
+                  const found = [...recentTracks, ...repeatTracks].find((t) => t.video_id === vid);
+                  if (found) {
+                    handlePlay(found);
+                    return;
+                  }
+                }
+                const target = item.value.startsWith("query:")
+                  ? item.value.slice(6)
+                  : quickQuery.trim() || item.label;
+                if (target) onGoSearch(target);
+              }}
             />
           </div>
           <ObsidianGlassButton

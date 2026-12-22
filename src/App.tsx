@@ -199,6 +199,7 @@ export default function App() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
+  const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
@@ -227,6 +228,14 @@ export default function App() {
       if (nextId !== null) {
         const tracks = await invoke<PlaylistTrack[]>("get_playlist_tracks", { playlistId: nextId });
         setPlaylistTracks(tracks);
+        const likedPl = pls.find((p) => p.is_liked_songs);
+        if (likedPl && likedPl.id === nextId) {
+          setLikedIds(new Set(tracks.map((t) => t.video_id)));
+        } else if (likedPl) {
+          invoke<PlaylistTrack[]>("get_playlist_tracks", { playlistId: likedPl.id })
+            .then((likedTracks) => setLikedIds(new Set(likedTracks.map((t) => t.video_id))))
+            .catch(() => {});
+        }
       } else {
         setPlaylistTracks([]);
       }
@@ -1892,6 +1901,21 @@ export default function App() {
         onJumpQueue={(index) => void mutateQueue("jump_to_queue_item", { index })}
         formatTime={formatTime}
         onDirectSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
+        isLiked={Boolean(effectiveCurrentTrack && likedIds.has(effectiveCurrentTrack.videoId))}
+        onToggleLike={
+          effectiveCurrentTrack
+            ? () => {
+                const candidate = candidateFromStored(
+                  effectiveCurrentTrack.videoId,
+                  effectiveCurrentTrack.title,
+                  effectiveCurrentTrack.artist,
+                  activeQueueEntry?.sourceKind || "you_tube",
+                  effectiveCurrentTrack.thumbnailUrl || undefined,
+                );
+                void toggleLikeCandidate(candidate);
+              }
+            : undefined
+        }
       />
       </div>
     </GlassModeProvider>

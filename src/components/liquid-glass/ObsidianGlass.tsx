@@ -37,18 +37,20 @@ export function ObsidianGlassCard({
   className = "",
   tint,
   blur,
+  live,
   style,
 }: {
   children: ReactNode;
   className?: string;
   tint?: number;
   blur?: number;
+  live?: boolean;
   style?: CSSProperties;
 }) {
   const mode = useGlassMode();
   if (mode === "liquid_glass") {
     return (
-      <GlassCard tint={tint} blur={blur} style={style} className={`w-full rounded-[22px] ${className}`}>
+      <GlassCard tint={tint} blur={blur} live={live} style={style} className={`w-full rounded-[22px] ${className}`}>
         {children}
       </GlassCard>
     );
