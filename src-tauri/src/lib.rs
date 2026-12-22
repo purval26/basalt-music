@@ -1,10 +1,10 @@
 mod auth_bridge;
 use obsidian_audio::{
-    analyze_file, compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
+    compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
     download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
     list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
-    decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup, DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings, SavedEqPreset,
-    PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TransitionTrackInfo,
+    AutomixPerformanceMode, decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup, DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings, SavedEqPreset,
+    PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TrackAnalyzer, TransitionTrackInfo,
 };
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
@@ -1866,6 +1866,7 @@ fn set_sleep_timer(
 fn spawn_background_analysis(
     db: Database,
     audio: AudioEngine,
+    analyzer: std::sync::Arc<TrackAnalyzer>,
     track_id: String,
     file_path: String,
     apply_normalization: bool,
@@ -1874,10 +1875,20 @@ fn spawn_background_analysis(
     if tid.is_empty() || file_path.trim().is_empty() {
         return;
     }
-    // Check if real DSP analysis (has integrated_lufs) is already cached.
+    // Check in-memory LRU cache first.
+    if let Some(cached) = analyzer.get_cached(&tid, 0) {
+        if cached.integrated_lufs.is_some() {
+            if apply_normalization {
+                audio.set_normalization_gain(cached.effective_normalization_gain());
+            }
+            return;
+        }
+    }
+    // Check if real DSP analysis (has integrated_lufs) is already cached in DB.
     if let Ok(Some(raw)) = db.get_track_analysis(&tid) {
         if let Ok(existing) = serde_json::from_str::<TrackAnalysis>(&raw) {
             if existing.integrated_lufs.is_some() {
+                analyzer.register(&tid, existing.clone());
                 if apply_normalization {
                     audio.set_normalization_gain(existing.effective_normalization_gain());
                 }
@@ -1886,8 +1897,8 @@ fn spawn_background_analysis(
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
-        match analyze_file(&tid, &file_path) {
-            Ok(analysis) => {
+        match analyzer.analyze_and_cache(&tid, &file_path) {
+            Ok(Some(analysis)) => {
                 if let Ok(payload) = serde_json::to_string(&analysis) {
                     let _ = db.save_track_analysis(&tid, &payload);
                 }
@@ -1896,10 +1907,14 @@ fn spawn_background_analysis(
                     audio.set_normalization_gain(gain);
                 }
                 dev_log!(
-                    "background TrackAnalyzer complete: id={tid} bpm={:.1} lufs={:?} gain={gain:.3}",
+                    "background TrackAnalyzer complete: id={tid} mode={:?} bpm={:.1} lufs={:?} gain={gain:.3}",
+                    analyzer.performance_mode(),
                     analysis.bpm,
                     analysis.integrated_lufs
                 );
+            }
+            Ok(None) => {
+                dev_log!("background TrackAnalyzer deduplicated: id={tid} already running");
             }
             Err(e) => {
                 dev_log!("background TrackAnalyzer skipped: id={tid} err={e}");
@@ -2690,6 +2705,7 @@ async fn start_download(
                 spawn_background_analysis(
                     db.clone(),
                     app.state::<AudioEngine>().inner().clone(),
+                    app.state::<std::sync::Arc<TrackAnalyzer>>().inner().clone(),
                     video_id.clone(),
                     path_str.clone(),
                     false,
@@ -2886,6 +2902,7 @@ fn play_file(
     media: State<'_, MediaControls>,
     db: State<'_, Database>,
     queue: State<'_, QueueState>,
+    analyzer: State<'_, std::sync::Arc<TrackAnalyzer>>,
 ) -> Result<(), String> {
     dev_log!("IPC play_file path={path}");
     audio.play_file(path.clone())?;
@@ -2893,6 +2910,7 @@ fn play_file(
     spawn_background_analysis(
         db.inner().clone(),
         audio.inner().clone(),
+        analyzer.inner().clone(),
         path.clone(),
         path.clone(),
         true,
@@ -3087,11 +3105,30 @@ fn compute_iso226_contour(
 }
 
 #[tauri::command]
+fn get_automix_performance_mode(
+    analyzer: State<'_, std::sync::Arc<TrackAnalyzer>>,
+) -> AutomixPerformanceMode {
+    analyzer.performance_mode()
+}
+
+#[tauri::command]
+fn set_automix_performance_mode(
+    analyzer: State<'_, std::sync::Arc<TrackAnalyzer>>,
+    mode: String,
+) -> AutomixPerformanceMode {
+    let parsed = AutomixPerformanceMode::from_name(&mode);
+    analyzer.set_performance_mode(parsed);
+    dev_log!("IPC set_automix_performance_mode mode={parsed:?}");
+    parsed
+}
+
+#[tauri::command]
 async fn analyze_track_file(
     track_id: String,
     path: String,
     db: State<'_, Database>,
     audio: State<'_, AudioEngine>,
+    analyzer: State<'_, std::sync::Arc<TrackAnalyzer>>,
     apply_normalization: Option<bool>,
 ) -> Result<TrackAnalysis, String> {
     let tid = track_id.trim().to_owned();
@@ -3100,9 +3137,13 @@ async fn analyze_track_file(
     }
     let tid_bg = tid.clone();
     let path_bg = path.clone();
-    let analysis = tauri::async_runtime::spawn_blocking(move || analyze_file(&tid_bg, &path_bg))
-        .await
-        .map_err(|e| format!("Analysis worker failed: {e}"))??;
+    let analyzer_bg = analyzer.inner().clone();
+    let analysis = tauri::async_runtime::spawn_blocking(move || {
+        analyzer_bg.analyze_and_cache(&tid_bg, &path_bg)
+    })
+    .await
+    .map_err(|e| format!("Analysis worker failed: {e}"))??
+    .ok_or_else(|| "Track analysis is already in progress".to_owned())?;
     if let Ok(payload) = serde_json::to_string(&analysis) {
         let _ = db.save_track_analysis(&tid, &payload);
     }
@@ -3576,6 +3617,7 @@ pub fn run() {
         .manage(ExitGuard(AtomicBool::new(false)))
         .manage(auth_bridge::AuthBridgeState::default())
         .manage(obsidian_lyrics::LyricsTranslator::new())
+        .manage(std::sync::Arc::new(TrackAnalyzer::new()))
         .invoke_handler(tauri::generate_handler![
             release_main_window,
             log_dev_event,
@@ -3597,6 +3639,8 @@ pub fn run() {
             set_jadoo_dsp_settings,
             get_jadoo_dsp_settings,
             compute_iso226_contour,
+            get_automix_performance_mode,
+            set_automix_performance_mode,
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,

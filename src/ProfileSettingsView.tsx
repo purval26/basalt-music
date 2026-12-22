@@ -609,7 +609,10 @@ export function ProfileSettingsView({
                 { value: "high_accuracy", label: "High Accuracy" },
                 { value: "low_power", label: "Low Power" },
               ]}
-              onChange={(v) => update("automixPerformance", v)}
+              onChange={(v) => {
+                update("automixPerformance", v);
+                void invoke("set_automix_performance_mode", { mode: v }).catch(() => {});
+              }}
             />
             <ToggleRow
               glassMode={glassMode}

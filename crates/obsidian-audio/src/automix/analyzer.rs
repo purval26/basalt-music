@@ -29,11 +29,21 @@ const PITCH_NAMES: [&str; 12] = [
 /// musical key, energy/low-energy curves, vocal activity mask, structural
 /// anchors, and integrated loudness normalization gain).
 pub fn analyze_file(track_id: &str, path: impl AsRef<Path>) -> Result<TrackAnalysis, String> {
+    analyze_file_with_limit(track_id, path, MAX_ANALYSIS_SECONDS)
+}
+
+/// Same as `analyze_file`, capped at `max_seconds` for `AutomixPerformanceMode` budgets.
+pub fn analyze_file_with_limit(
+    track_id: &str,
+    path: impl AsRef<Path>,
+    max_seconds: f64,
+) -> Result<TrackAnalysis, String> {
     let mut decoder = AudioDecoder::open(path)?;
     let info = decoder.info().clone();
     let sample_rate = info.sample_rate.max(1);
     let channels = info.channels.max(1);
-    let max_frames = (sample_rate as f64 * MAX_ANALYSIS_SECONDS) as usize;
+    let cap_sec = max_seconds.clamp(10.0, MAX_ANALYSIS_SECONDS);
+    let max_frames = (sample_rate as f64 * cap_sec) as usize;
 
     let mut mono = Vec::with_capacity(
         ((info.duration_ms as f64 / 1_000.0) * sample_rate as f64)

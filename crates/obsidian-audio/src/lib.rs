@@ -16,9 +16,10 @@ mod state;
 pub mod wasapi_exclusive;
 
 pub use automix::{
-    analyze_file, analyze_samples, assess_transition_tier, plan_transition, plan_wsola_transition,
-    synthesize_analysis, CrossfadeMode, EnergySample, FilterTransitionVariant, MixCandidate,
-    MixOutAnchor, PlanRequest, PlannedTransitionStyle, RankedMixCandidate, TrackAnalysis,
+    analyze_file, analyze_file_with_limit, analyze_samples, assess_transition_tier,
+    plan_transition, plan_wsola_transition, synthesize_analysis, AutomixPerformanceMode,
+    CrossfadeMode, EnergySample, FilterTransitionVariant, MixCandidate, MixOutAnchor,
+    PlanRequest, PlannedTransitionStyle, RankedMixCandidate, TrackAnalysis, TrackAnalyzer,
     TransitionPlan, TransitionPolicyVerdict, TransitionTier, TransitionTrackInfo, WsolaPlanResult,
 };
 

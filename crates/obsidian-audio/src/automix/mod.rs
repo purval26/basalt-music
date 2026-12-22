@@ -2,12 +2,14 @@ pub mod analysis;
 pub mod analyzer;
 pub mod planner;
 pub mod policy;
+pub mod track_analyzer;
 
-pub use analyzer::{analyze_file, analyze_samples};
+pub use analyzer::{analyze_file, analyze_file_with_limit, analyze_samples};
 pub use analysis::{
     synthesize_analysis, EnergySample, MixCandidate, MixOutAnchor, RankedMixCandidate,
     TrackAnalysis, TransitionPolicyVerdict, TransitionTier, ANALYSIS_STATUS_READY,
 };
+pub use track_analyzer::{AutomixPerformanceMode, TrackAnalyzer};
 pub use planner::{
     echo_tail_seconds, incoming_cue_point, incoming_mix_in_point, latest_incoming_cue,
     plan_transition, plan_wsola_transition, CrossfadeMode, FilterTransitionVariant, PlanRequest,
