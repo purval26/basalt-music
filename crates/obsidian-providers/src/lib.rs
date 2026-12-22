@@ -1863,11 +1863,17 @@ mod tests {
     }
 }
 pub use providers::youtube::{
+    auth_user_override as youtube_auth_user,
     cookie_override as youtube_cookie,
+    extract_sapisid as extract_youtube_sapisid,
+    generate_sapisid_hash as generate_youtube_sapisid_hash,
     opus_streams_enabled as youtube_opus_enabled,
+    page_id_override as youtube_page_id,
     po_token_override as youtube_po_token,
+    set_auth_user_override as set_youtube_auth_user,
     set_cookie_override as set_youtube_cookie,
     set_opus_streams_enabled as set_youtube_opus_enabled,
+    set_page_id_override as set_youtube_page_id,
     set_po_token_override as set_youtube_po_token,
     set_visitor_data_override as set_youtube_visitor_data,
     visitor_data_override as youtube_visitor_data,

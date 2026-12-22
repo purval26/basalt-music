@@ -14,8 +14,12 @@ const MONOCHROME_WINDOW: &str = "auth-monochrome";
 const POTOKEN_WINDOW: &str = "auth-potoken";
 const YOUTUBE_LOGIN_WINDOW: &str = "auth-youtube-login";
 const YOUTUBE_LOGIN_TIMEOUT_SECS: u64 = 180;
+const YOUTUBE_MUSIC_ORIGIN: &str = "https://music.youtube.com";
 const YOUTUBE_LOGIN_URL: &str =
     "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+const YOUTUBE_ACCOUNT_MENU_URL: &str =
+    "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false";
+const YOUTUBE_WEB_REMIX_VERSION: &str = "1.20250310.01.00";
 
 const SPOTIFY_DEFAULT_TTL_MS: u64 = 3_600_000;
 const POTOKEN_TTL_MS: u64 = 15 * 60_000;
@@ -34,6 +38,22 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubeAccountInfo {
+    pub name: String,
+    pub email: String,
+    pub avatar_url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct YouTubeLoginCapture {
+    pub cookie: String,
+    pub visitor_data: Option<String>,
+    pub auth_user: Option<String>,
+    pub page_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,7 +84,13 @@ pub struct AuthBridgeStatus {
     pub po_token_cached_count: usize,
     pub po_token_manual_set: bool,
     pub youtube_logged_in: bool,
+    pub youtube_needs_relogin: bool,
     pub youtube_visitor_data_set: bool,
+    pub youtube_auth_user: Option<String>,
+    pub youtube_page_id: Option<String>,
+    pub youtube_account_name: Option<String>,
+    pub youtube_account_email: Option<String>,
+    pub youtube_account_avatar_url: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -76,7 +102,13 @@ pub struct AuthBridgeState {
     monochrome_expires: Arc<RwLock<Option<String>>>,
     youtube_cookie: Arc<RwLock<Option<String>>>,
     youtube_visitor_data: Arc<RwLock<Option<String>>>,
-    youtube_login_pending: Arc<Mutex<Option<oneshot::Sender<Result<(String, Option<String>), String>>>>>,
+    youtube_auth_user: Arc<RwLock<Option<String>>>,
+    youtube_page_id: Arc<RwLock<Option<String>>>,
+    youtube_account_name: Arc<RwLock<Option<String>>>,
+    youtube_account_email: Arc<RwLock<Option<String>>>,
+    youtube_account_avatar_url: Arc<RwLock<Option<String>>>,
+    youtube_needs_relogin: Arc<RwLock<bool>>,
+    youtube_login_pending: Arc<Mutex<Option<oneshot::Sender<Result<YouTubeLoginCapture, String>>>>>,
     monochrome_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
     po_token_cache: Arc<RwLock<HashMap<String, PoTokenEntry>>>,
     manual_po_token: Arc<RwLock<Option<String>>>,
@@ -92,6 +124,18 @@ pub struct PersistedAuthState {
     pub manual_po_token: Option<String>,
     pub youtube_cookie: Option<String>,
     pub youtube_visitor_data: Option<String>,
+    #[serde(default)]
+    pub youtube_auth_user: Option<String>,
+    #[serde(default)]
+    pub youtube_page_id: Option<String>,
+    #[serde(default)]
+    pub youtube_account_name: Option<String>,
+    #[serde(default)]
+    pub youtube_account_email: Option<String>,
+    #[serde(default)]
+    pub youtube_account_avatar_url: Option<String>,
+    #[serde(default)]
+    pub youtube_needs_relogin: bool,
 }
 
 pub fn auth_state_path(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -173,8 +217,19 @@ impl AuthBridgeState {
             .is_some_and(|s| !s.trim().is_empty());
 
         AuthBridgeStatus {
-            youtube_logged_in: self.get_youtube_cookie().as_deref().is_some_and(has_youtube_apisid),
+            youtube_logged_in: self.get_youtube_cookie().as_deref().is_some_and(has_youtube_apisid)
+                && !self.is_youtube_needs_relogin(),
+            youtube_needs_relogin: self.is_youtube_needs_relogin(),
             youtube_visitor_data_set: self.get_youtube_visitor_data().is_some(),
+            youtube_auth_user: self.get_youtube_auth_user(),
+            youtube_page_id: self.get_youtube_page_id(),
+            youtube_account_name: self.youtube_account_name.read().ok().and_then(|g| g.clone()),
+            youtube_account_email: self.youtube_account_email.read().ok().and_then(|g| g.clone()),
+            youtube_account_avatar_url: self
+                .youtube_account_avatar_url
+                .read()
+                .ok()
+                .and_then(|g| g.clone()),
             spotify_sp_dc_set: sp_dc_set,
             spotify_token_ready: spotify_token.is_some(),
             spotify_token_expires_at_ms: spotify_token.map(|t| t.expires_at_ms),
@@ -234,6 +289,16 @@ impl AuthBridgeState {
             manual_po_token: self.manual_po_token.read().ok().and_then(|g| g.clone()),
             youtube_cookie: self.get_youtube_cookie(),
             youtube_visitor_data: self.get_youtube_visitor_data(),
+            youtube_auth_user: self.get_youtube_auth_user(),
+            youtube_page_id: self.get_youtube_page_id(),
+            youtube_account_name: self.youtube_account_name.read().ok().and_then(|g| g.clone()),
+            youtube_account_email: self.youtube_account_email.read().ok().and_then(|g| g.clone()),
+            youtube_account_avatar_url: self
+                .youtube_account_avatar_url
+                .read()
+                .ok()
+                .and_then(|g| g.clone()),
+            youtube_needs_relogin: self.is_youtube_needs_relogin(),
         }
     }
 
@@ -242,7 +307,21 @@ impl AuthBridgeState {
         self.set_monochrome_expires(saved.monochrome_expires.clone());
         self.set_manual_po_token(saved.manual_po_token.clone());
         obsidian_providers::set_youtube_po_token(saved.manual_po_token.clone());
-        self.set_youtube_session(saved.youtube_cookie.clone(), saved.youtube_visitor_data.clone());
+        let needs_relogin = saved.youtube_needs_relogin
+            || saved
+                .youtube_cookie
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty() && !has_youtube_apisid(c));
+        self.set_youtube_session_full(
+            saved.youtube_cookie.clone(),
+            saved.youtube_visitor_data.clone(),
+            saved.youtube_auth_user.clone(),
+            saved.youtube_page_id.clone(),
+            saved.youtube_account_name.clone(),
+            saved.youtube_account_email.clone(),
+            saved.youtube_account_avatar_url.clone(),
+            needs_relogin,
+        );
     }
 
     pub fn active_po_token(&self) -> Option<String> {
@@ -269,23 +348,104 @@ impl AuthBridgeState {
             g.clear();
         }
         obsidian_providers::set_youtube_po_token(None);
-        self.set_youtube_session(None, None);
+        self.clear_youtube_session();
     }
 
+    pub fn clear_youtube_session(&self) {
+        self.set_youtube_session_full(None, None, None, None, None, None, None, false);
+    }
 
-    pub fn set_youtube_session(&self, cookie: Option<String>, visitor_data: Option<String>) {
+    pub fn set_youtube_needs_relogin(&self, expired: bool) {
+        if let Ok(mut g) = self.youtube_needs_relogin.write() {
+            *g = expired;
+        }
+        if expired {
+            obsidian_providers::set_youtube_cookie(None);
+            obsidian_providers::set_youtube_auth_user(None);
+            obsidian_providers::set_youtube_page_id(None);
+        } else {
+            obsidian_providers::set_youtube_cookie(self.get_youtube_cookie());
+            obsidian_providers::set_youtube_auth_user(self.get_youtube_auth_user());
+            obsidian_providers::set_youtube_page_id(self.get_youtube_page_id());
+        }
+    }
+
+    pub fn is_youtube_needs_relogin(&self) -> bool {
+        self.youtube_needs_relogin.read().ok().map(|g| *g).unwrap_or(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_youtube_session_full(
+        &self,
+        cookie: Option<String>,
+        visitor_data: Option<String>,
+        auth_user: Option<String>,
+        page_id: Option<String>,
+        account_name: Option<String>,
+        account_email: Option<String>,
+        account_avatar_url: Option<String>,
+        needs_relogin: bool,
+    ) {
+        let clean = |opt: Option<String>| {
+            opt.map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty() && v != "null")
+        };
         let cleaned_cookie = cookie.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
-        let cleaned_visitor = visitor_data
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty() && v != "null");
+        let cleaned_visitor = clean(visitor_data);
+        let cleaned_auth_user = clean(auth_user);
+        let cleaned_page_id = clean(page_id);
+        let cleaned_name = clean(account_name);
+        let cleaned_email = clean(account_email);
+        let cleaned_avatar = clean(account_avatar_url);
+
         if let Ok(mut g) = self.youtube_cookie.write() {
             *g = cleaned_cookie.clone();
         }
         if let Ok(mut g) = self.youtube_visitor_data.write() {
             *g = cleaned_visitor.clone();
         }
-        obsidian_providers::set_youtube_cookie(cleaned_cookie);
+        if let Ok(mut g) = self.youtube_auth_user.write() {
+            *g = cleaned_auth_user.clone();
+        }
+        if let Ok(mut g) = self.youtube_page_id.write() {
+            *g = cleaned_page_id.clone();
+        }
+        if let Ok(mut g) = self.youtube_account_name.write() {
+            *g = cleaned_name;
+        }
+        if let Ok(mut g) = self.youtube_account_email.write() {
+            *g = cleaned_email;
+        }
+        if let Ok(mut g) = self.youtube_account_avatar_url.write() {
+            *g = cleaned_avatar;
+        }
+        if let Ok(mut g) = self.youtube_needs_relogin.write() {
+            *g = needs_relogin;
+        }
+
+        if needs_relogin {
+            obsidian_providers::set_youtube_cookie(None);
+            obsidian_providers::set_youtube_auth_user(None);
+            obsidian_providers::set_youtube_page_id(None);
+        } else {
+            obsidian_providers::set_youtube_cookie(cleaned_cookie);
+            obsidian_providers::set_youtube_auth_user(cleaned_auth_user);
+            obsidian_providers::set_youtube_page_id(cleaned_page_id);
+        }
         obsidian_providers::set_youtube_visitor_data(cleaned_visitor);
+    }
+
+    pub fn set_youtube_session(&self, cookie: Option<String>, visitor_data: Option<String>) {
+        self.set_youtube_session_full(
+            cookie,
+            visitor_data,
+            self.get_youtube_auth_user(),
+            self.get_youtube_page_id(),
+            self.youtube_account_name.read().ok().and_then(|g| g.clone()),
+            self.youtube_account_email.read().ok().and_then(|g| g.clone()),
+            self.youtube_account_avatar_url.read().ok().and_then(|g| g.clone()),
+            false,
+        );
     }
 
     pub fn get_youtube_cookie(&self) -> Option<String> {
@@ -296,10 +456,62 @@ impl AuthBridgeState {
         self.youtube_visitor_data.read().ok().and_then(|g| g.clone())
     }
 
+    pub fn get_youtube_auth_user(&self) -> Option<String> {
+        self.youtube_auth_user.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_youtube_page_id(&self) -> Option<String> {
+        self.youtube_page_id.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Re-queries YouTube Music `account/account_menu` with the stored cookie and SAPISIDHASH
+    /// (mirrors Android `UserAccountManager.refreshAccountDetails()`).
+    pub async fn refresh_youtube_account(&self) -> Result<bool, String> {
+        let Some(cookie) = self.get_youtube_cookie() else {
+            return Ok(false);
+        };
+        if !has_youtube_apisid(&cookie) {
+            self.set_youtube_needs_relogin(true);
+            return Err("Cookie missing SAPISID auth token; please sign in again".to_owned());
+        }
+        let auth_user = self.get_youtube_auth_user();
+        let page_id = self.get_youtube_page_id();
+        let visitor_data = self.get_youtube_visitor_data();
+
+        match fetch_youtube_account_menu(
+            &cookie,
+            auth_user.as_deref(),
+            page_id.as_deref(),
+            visitor_data.as_deref(),
+        )
+        .await
+        {
+            AccountMenuResult::Ok(info) => {
+                self.set_youtube_session_full(
+                    Some(cookie),
+                    visitor_data,
+                    auth_user,
+                    page_id,
+                    Some(info.name),
+                    Some(info.email),
+                    Some(info.avatar_url),
+                    false,
+                );
+                Ok(true)
+            }
+            AccountMenuResult::SignedOut => {
+                self.set_youtube_needs_relogin(true);
+                Ok(false)
+            }
+            AccountMenuResult::NetworkError(e) => Err(e),
+        }
+    }
+
     /// Opens an isolated WebView2 window for Google / YouTube Music sign-in (mirrors Android
-    /// `YouTubeLoginDialog.kt`). Returns captured `(cookie, visitor_data)` strictly through
-    /// an intercepted `https://obsidian.auth.local/youtube-login?...` navigation.
-    pub async fn login_youtube_music(&self, app: &AppHandle) -> Result<(String, Option<String>), String> {
+    /// `YouTubeLoginDialog.kt`). Captures cookie + `ytcfg` (`LOGGED_IN`, `VISITOR_DATA`,
+    /// `SESSION_INDEX`, `DELEGATED_SESSION_ID`), then queries `account/account_menu` to populate
+    /// name, email/handle, and avatar URL.
+    pub async fn login_youtube_music(&self, app: &AppHandle) -> Result<YouTubeLoginCapture, String> {
         if let Some(existing) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
             let _ = existing.close();
         }
@@ -313,23 +525,29 @@ impl AuthBridgeState {
 (function() {
   if (window.__obsidianYtLoginInstalled) return;
   window.__obsidianYtLoginInstalled = true;
+  var sent = false;
   var check = function() {
     try {
-      if (location.hostname !== 'music.youtube.com') return;
+      if (sent || location.hostname !== 'music.youtube.com') return;
       var cookie = document.cookie || '';
       if (!/(?:^|;\s*)(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID)=/.test(cookie)) return;
-      var visitor = '';
-      try {
-        if (window.ytcfg && typeof window.ytcfg.get === 'function') {
-          visitor = window.ytcfg.get('VISITOR_DATA') || '';
-        }
-      } catch (_) {}
-      var u = 'https://obsidian.auth.local/youtube-login?cookie=' +
-        encodeURIComponent(cookie) + '&visitor=' + encodeURIComponent(String(visitor));
+      if (!window.ytcfg || typeof window.ytcfg.get !== 'function') return;
+      var loggedIn = !!window.ytcfg.get('LOGGED_IN');
+      if (!loggedIn) return;
+      var get = function(k) {
+        var v = window.ytcfg.get(k);
+        return (v === undefined || v === null || v === '') ? '' : String(v);
+      };
+      sent = true;
+      var u = 'https://obsidian.auth.local/youtube-login' +
+        '?cookie=' + encodeURIComponent(cookie) +
+        '&visitor=' + encodeURIComponent(get('VISITOR_DATA')) +
+        '&authUser=' + encodeURIComponent(get('SESSION_INDEX')) +
+        '&pageId=' + encodeURIComponent(get('DELEGATED_SESSION_ID'));
       location.href = u;
     } catch (_) {}
   };
-  setInterval(check, 1500);
+  setInterval(check, 1200);
 })();
 "#;
 
@@ -337,30 +555,42 @@ impl AuthBridgeState {
             .parse()
             .map_err(|e| format!("Invalid YouTube login URL: {e}"))?;
         let pending = Arc::clone(&self.youtube_login_pending);
-        let state_clone = self.clone();
 
         WebviewWindowBuilder::new(app, YOUTUBE_LOGIN_WINDOW, WebviewUrl::External(url))
             .title("Sign in to YouTube Music")
             .inner_size(480.0, 680.0)
             .initialization_script(probe_script)
             .on_navigation(move |nav_url| {
-                if nav_url.host_str() == Some("obsidian.auth.local")
+                if nav_url.host_str() == Some(CALLBACK_HOST)
                     && nav_url.path() == "/youtube-login"
                 {
                     let mut cookie = None;
                     let mut visitor = None;
+                    let mut auth_user = None;
+                    let mut page_id = None;
                     for (k, v) in nav_url.query_pairs() {
-                        if k == "cookie" {
-                            cookie = Some(v.into_owned());
-                        } else if k == "visitor" {
-                            visitor = Some(v.into_owned());
+                        let owned = v.into_owned();
+                        if owned.is_empty() || owned == "null" {
+                            continue;
+                        }
+                        match k.as_ref() {
+                            "cookie" => cookie = Some(owned),
+                            "visitor" => visitor = Some(owned),
+                            "authUser" => auth_user = Some(owned),
+                            "pageId" => page_id = Some(owned),
+                            _ => {}
                         }
                     }
                     if let Some(c) = cookie.filter(|c| has_youtube_apisid(c)) {
-                        state_clone.set_youtube_session(Some(c.clone()), visitor.clone());
+                        let capture = YouTubeLoginCapture {
+                            cookie: c,
+                            visitor_data: visitor,
+                            auth_user,
+                            page_id,
+                        };
                         if let Ok(mut guard) = pending.try_lock() {
                             if let Some(sender) = guard.take() {
-                                let _ = sender.send(Ok((c, visitor)));
+                                let _ = sender.send(Ok(capture));
                             }
                         }
                     }
@@ -375,15 +605,41 @@ impl AuthBridgeState {
         if let Some(w) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
             let _ = w.close();
         }
-        match result {
-            Ok(Ok(Ok(pair))) => Ok(pair),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => Err("YouTube login bridge channel closed".to_owned()),
+        let capture = match result {
+            Ok(Ok(Ok(cap))) => cap,
+            Ok(Ok(Err(e))) => return Err(e),
+            Ok(Err(_)) => return Err("YouTube login bridge channel closed".to_owned()),
             Err(_) => {
                 let _ = self.youtube_login_pending.lock().await.take();
-                Err("YouTube login timed out (you can also paste a music.youtube.com Cookie header)".to_owned())
+                return Err("YouTube login timed out (you can also paste a music.youtube.com Cookie header)".to_owned());
             }
-        }
+        };
+
+        // Fetch account profile (name, email/handle, avatarUrl) via SAPISIDHASH-signed account_menu
+        let (name, email, avatar) = match fetch_youtube_account_menu(
+            &capture.cookie,
+            capture.auth_user.as_deref(),
+            capture.page_id.as_deref(),
+            capture.visitor_data.as_deref(),
+        )
+        .await
+        {
+            AccountMenuResult::Ok(info) => (info.name, info.email, info.avatar_url),
+            _ => ("YouTube User".to_owned(), String::new(), String::new()),
+        };
+
+        self.set_youtube_session_full(
+            Some(capture.cookie.clone()),
+            capture.visitor_data.clone(),
+            capture.auth_user.clone(),
+            capture.page_id.clone(),
+            Some(name),
+            Some(email),
+            Some(avatar),
+            false,
+        );
+
+        Ok(capture)
     }
 
     pub async fn harvest_spotify_token(&self, app: &AppHandle) -> Result<CachedSpotifyToken, String> {
@@ -826,23 +1082,222 @@ fn parse_spotify_payload(payload: &str) -> Result<CachedSpotifyToken, String> {
 }
 
 
+pub enum AccountMenuResult {
+    Ok(YouTubeAccountInfo),
+    SignedOut,
+    NetworkError(String),
+}
+
+/// Calls YouTube Music `account/account_menu` signed with `SAPISIDHASH` (mirrors Android
+/// `YouTubeLoginDialog.kt:fetchAndSaveAccount` and `UserAccountManager.kt:refreshAccountDetails`).
+pub async fn fetch_youtube_account_menu(
+    cookie: &str,
+    auth_user: Option<&str>,
+    page_id: Option<&str>,
+    visitor_data: Option<&str>,
+) -> AccountMenuResult {
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return AccountMenuResult::NetworkError(e.to_string()),
+    };
+
+    let mut client_obj = serde_json::json!({
+        "clientName": "WEB_REMIX",
+        "clientVersion": YOUTUBE_WEB_REMIX_VERSION,
+        "hl": "en",
+        "gl": "US"
+    });
+    if let Some(v) = visitor_data.map(str::trim).filter(|s| !s.is_empty() && *s != "null") {
+        client_obj["visitorData"] = serde_json::Value::String(v.to_owned());
+    }
+    let body = serde_json::json!({
+        "context": {
+            "client": client_obj,
+            "user": { "lockedSafetyMode": false },
+            "request": { "useSsl": true }
+        }
+    });
+
+    let mut req = client
+        .post(YOUTUBE_ACCOUNT_MENU_URL)
+        .header("User-Agent", SPOTIFY_UA)
+        .header("X-Origin", YOUTUBE_MUSIC_ORIGIN)
+        .header("Origin", YOUTUBE_MUSIC_ORIGIN)
+        .header("Referer", format!("{YOUTUBE_MUSIC_ORIGIN}/"))
+        .header("X-YouTube-Client-Name", "67")
+        .header("X-YouTube-Client-Version", YOUTUBE_WEB_REMIX_VERSION)
+        .header("Cookie", cookie)
+        .json(&body);
+
+    if let Some(sapisid) = obsidian_providers::extract_youtube_sapisid(cookie) {
+        req = req.header(
+            "Authorization",
+            obsidian_providers::generate_youtube_sapisid_hash(&sapisid, YOUTUBE_MUSIC_ORIGIN),
+        );
+    }
+    if let Some(u) = auth_user.map(str::trim).filter(|s| !s.is_empty() && *s != "null") {
+        req = req.header("X-Goog-AuthUser", u);
+    }
+    if let Some(p) = page_id.map(str::trim).filter(|s| !s.is_empty() && *s != "null") {
+        req = req.header("X-Goog-PageId", p);
+    }
+    if let Some(v) = visitor_data.map(str::trim).filter(|s| !s.is_empty() && *s != "null") {
+        req = req.header("X-Goog-Visitor-Id", v);
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return AccountMenuResult::NetworkError(format!("account_menu request failed: {e}")),
+    };
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return AccountMenuResult::SignedOut;
+    }
+    let text = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => return AccountMenuResult::NetworkError(format!("account_menu body error: {e}")),
+    };
+    if status.is_success() && !text.trim().is_empty() {
+        if let Some(info) = parse_account_menu_json(&text) {
+            return AccountMenuResult::Ok(info);
+        }
+        // HTTP 200 JSON without activeAccountHeaderRenderer means the server treated the session as signed out.
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
+            return AccountMenuResult::SignedOut;
+        }
+    }
+    AccountMenuResult::NetworkError(format!("account_menu returned HTTP {status}"))
+}
+
 pub fn has_youtube_apisid(cookie: &str) -> bool {
     extract_youtube_sapisid(cookie).is_some()
 }
 
 pub fn extract_youtube_sapisid(cookie: &str) -> Option<String> {
-    for part in cookie.split(';') {
-        if let Some((k, v)) = part.trim().split_once('=') {
-            let key = k.trim();
-            if matches!(key, "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID") {
-                let val = v.trim();
-                if !val.is_empty() {
-                    return Some(val.to_owned());
+    obsidian_providers::extract_youtube_sapisid(cookie)
+}
+
+/// Parses YouTube Music `account_menu` JSON for `activeAccountHeaderRenderer` (mirrors Android
+/// `UserAccountManager.parseAccountMenuJson`).
+pub fn parse_account_menu_json(json_str: &str) -> Option<YouTubeAccountInfo> {
+    if json_str.trim().is_empty() {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let header = find_active_account_header(&root)?;
+    let name = extract_runs_text(header.get("accountName"));
+    if name.is_empty() {
+        return None;
+    }
+    let mut email = extract_runs_text(header.get("email"));
+    if email.is_empty() {
+        email = header
+            .get("email")
+            .and_then(|v| v.get("simpleText"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+    }
+    if email.is_empty() {
+        email = extract_runs_text(header.get("channelHandle"));
+    }
+    if email.is_empty() {
+        email = header
+            .get("channelHandle")
+            .and_then(|v| v.get("simpleText"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+    }
+    let avatar_url = extract_account_thumbnail(header.get("accountPhoto"));
+    Some(YouTubeAccountInfo {
+        name,
+        email,
+        avatar_url,
+    })
+}
+
+fn find_active_account_header(val: &serde_json::Value) -> Option<&serde_json::Value> {
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(found) = map.get("activeAccountHeaderRenderer") {
+                return Some(found);
+            }
+            for child in map.values() {
+                if let Some(found) = find_active_account_header(child) {
+                    return Some(found);
                 }
             }
+            None
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                if let Some(found) = find_active_account_header(item) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_runs_text(obj: Option<&serde_json::Value>) -> String {
+    let Some(obj) = obj else {
+        return String::new();
+    };
+    if let Some(runs) = obj.get("runs").and_then(|v| v.as_array()) {
+        let mut out = String::new();
+        for run in runs {
+            if let Some(t) = run.get("text").and_then(|v| v.as_str()) {
+                out.push_str(t);
+            }
+        }
+        let trimmed = out.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
         }
     }
-    None
+    obj.get("simpleText")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+fn extract_account_thumbnail(account_photo: Option<&serde_json::Value>) -> String {
+    let Some(thumbs) = account_photo
+        .and_then(|v| v.get("thumbnails"))
+        .and_then(|v| v.as_array())
+    else {
+        return String::new();
+    };
+    let mut best_url = "";
+    let mut max_width = 0u64;
+    for thumb in thumbs {
+        let url = thumb.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let width = thumb.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+        if width >= max_width && !url.trim().is_empty() {
+            max_width = width;
+            best_url = url.trim();
+        }
+    }
+    if best_url.is_empty() {
+        if let Some(first) = thumbs.first().and_then(|v| v.get("url")).and_then(|v| v.as_str()) {
+            best_url = first.trim();
+        }
+    }
+    if let Some(stripped) = best_url.strip_prefix("//") {
+        format!("https://{stripped}")
+    } else {
+        best_url.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -857,9 +1312,8 @@ mod tests {
         .expect("valid payload");
         assert_eq!(ok.access_token, "tok123");
         assert_eq!(ok.client_id.as_deref(), Some("cid99"));
-                assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
+        assert!(parse_spotify_payload(r#"{"accessToken":"anon","isAnonymous":true}"#).is_err());
     }
-
 
     #[test]
     fn extracts_youtube_sapisid_from_cookie_header() {
@@ -872,11 +1326,48 @@ mod tests {
     }
 
     #[test]
+    fn parses_nested_youtube_account_menu_json_and_handle_fallback() {
+        let sample = r#"{
+            "actions": [{
+                "openPopupAction": {
+                    "popup": {
+                        "multiPageMenuRenderer": {
+                            "header": {
+                                "activeAccountHeaderRenderer": {
+                                    "accountName": {"runs": [{"text": "Sample"}, {"text": " User"}]},
+                                    "channelHandle": {"simpleText": "@sample"},
+                                    "accountPhoto": {
+                                        "thumbnails": [
+                                            {"url": "//example.com/small.jpg", "width": 88},
+                                            {"url": "//example.com/large.jpg", "width": 176}
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }]
+        }"#;
+        let parsed = parse_account_menu_json(sample).expect("parsed account menu");
+        assert_eq!(parsed.name, "Sample User");
+        assert_eq!(parsed.email, "@sample");
+        assert_eq!(parsed.avatar_url, "https://example.com/large.jpg");
+        assert!(parse_account_menu_json(r#"{"actions":[]}"#).is_none());
+    }
+
+    #[test]
     fn persisted_auth_state_round_trips_and_clears() {
         let path = std::env::temp_dir().join("obsidian_test_auth_state.json");
         let sample = PersistedAuthState {
             youtube_cookie: Some("SAPISID=abc123".to_owned()),
             youtube_visitor_data: Some("Cgt123".to_owned()),
+            youtube_auth_user: Some("0".to_owned()),
+            youtube_page_id: Some("1029384756".to_owned()),
+            youtube_account_name: Some("Sample".to_owned()),
+            youtube_account_email: Some("sample@example.com".to_owned()),
+            youtube_account_avatar_url: Some("https://example.com/a.jpg".to_owned()),
+            youtube_needs_relogin: false,
             spotify_sp_dc: Some("spdc-abc".to_owned()),
             monochrome_session: Some("mono-xyz".to_owned()),
             monochrome_expires: Some("2026-12-31T00:00:00Z".to_owned()),

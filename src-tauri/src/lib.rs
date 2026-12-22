@@ -4078,21 +4078,74 @@ async fn login_youtube_music(
 }
 
 #[tauri::command]
-fn set_youtube_cookie(
+async fn set_youtube_cookie(
     cookie: String,
     visitor_data: Option<String>,
+    auth_user: Option<String>,
+    page_id: Option<String>,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
 ) -> Result<auth_bridge::AuthBridgeStatus, String> {
-    if !cookie.trim().is_empty() && !auth_bridge::has_youtube_apisid(&cookie) {
+    let trimmed = cookie.trim().to_owned();
+    if !trimmed.is_empty() && !auth_bridge::has_youtube_apisid(&trimmed) {
         return Err("Cookie must include SAPISID, __Secure-3PAPISID, or __Secure-1PAPISID".to_owned());
     }
-    let c = if cookie.trim().is_empty() { None } else { Some(cookie) };
-    auth.set_youtube_session(c, visitor_data);
+    if trimmed.is_empty() {
+        auth.clear_youtube_session();
+    } else {
+        let (name, email, avatar) = match auth_bridge::fetch_youtube_account_menu(
+            &trimmed,
+            auth_user.as_deref(),
+            page_id.as_deref(),
+            visitor_data.as_deref(),
+        )
+        .await
+        {
+            auth_bridge::AccountMenuResult::Ok(info) => (info.name, info.email, info.avatar_url),
+            auth_bridge::AccountMenuResult::SignedOut => {
+                return Err("YouTube rejected this cookie (signed out or expired)".to_owned());
+            }
+            _ => ("YouTube User".to_owned(), String::new(), String::new()),
+        };
+        auth.set_youtube_session_full(
+            Some(trimmed),
+            visitor_data,
+            auth_user,
+            page_id,
+            Some(name),
+            Some(email),
+            Some(avatar),
+            false,
+        );
+    }
     let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
     let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
     Ok(auth.status(mono.is_some()))
+}
+
+#[tauri::command]
+async fn refresh_youtube_account(
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
+    let _ = auth.refresh_youtube_account().await?;
+    let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
+    Ok(auth.status(mono.is_some()))
+}
+
+#[tauri::command]
+fn sign_out_youtube_music(
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+    db: State<'_, Database>,
+) -> auth_bridge::AuthBridgeStatus {
+    auth.clear_youtube_session();
+    let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
+    let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
+    auth.status(mono.is_some())
 }
 
 #[tauri::command]
@@ -4248,6 +4301,8 @@ pub fn run() {
             clear_auth_bridges,
             login_youtube_music,
             set_youtube_cookie,
+            refresh_youtube_account,
+            sign_out_youtube_music,
             fetch_lyrics,
             fetch_lyrics_from_source,
             get_translation_languages,

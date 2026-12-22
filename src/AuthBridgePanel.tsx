@@ -12,7 +12,13 @@ interface AuthBridgeStatus {
   poTokenCachedCount: number;
   poTokenManualSet: boolean;
   youtubeLoggedIn: boolean;
+  youtubeNeedsRelogin: boolean;
   youtubeVisitorDataSet: boolean;
+  youtubeAuthUser: string | null;
+  youtubePageId: string | null;
+  youtubeAccountName: string | null;
+  youtubeAccountEmail: string | null;
+  youtubeAccountAvatarUrl: string | null;
 }
 
 export function AuthBridgePanel() {
@@ -65,7 +71,12 @@ export function AuthBridgePanel() {
             Spotify: {status?.spotifyTokenReady ? (status.spotifyClientTokenReady ? "Token + Client Ready" : "Token Ready") : (status?.spotifySpDcSet ? "sp_dc set" : "Not linked")}
           </span>
           <span className={status?.youtubeLoggedIn ? "status-chip active" : "status-chip"}>
-            YT Music: {status?.youtubeLoggedIn ? "Signed In" : "Not linked"}
+            YT Music:{" "}
+            {status?.youtubeNeedsRelogin
+              ? "Expired"
+              : status?.youtubeLoggedIn
+                ? status.youtubeAccountName || "Signed In"
+                : "Not linked"}
           </span>
           <span className={(status?.poTokenCachedCount || status?.poTokenManualSet) ? "status-chip active" : "status-chip"}>
             PoToken: {status?.poTokenManualSet ? "Manual" : (status?.poTokenCachedCount ? status.poTokenCachedCount + " cached" : "None")}

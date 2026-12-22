@@ -457,13 +457,20 @@ export function ProfileSettingsView({
   >(null);
   const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
-  const [authStatus, setAuthStatus] = useState<{
+  type BridgeStatusLite = {
     spotifySpDcSet: boolean;
     spotifyTokenReady: boolean;
     monochromeSessionReady: boolean;
     youtubeLoggedIn: boolean;
-  } | null>(null);
-  const [authBusy, setAuthBusy] = useState<null | "youtube" | "monochrome" | "spotify">(null);
+    youtubeNeedsRelogin: boolean;
+    youtubeAccountName: string | null;
+    youtubeAccountEmail: string | null;
+    youtubeAccountAvatarUrl: string | null;
+  };
+  const [authStatus, setAuthStatus] = useState<BridgeStatusLite | null>(null);
+  const [authBusy, setAuthBusy] = useState<
+    null | "youtube" | "youtube_refresh" | "youtube_signout" | "monochrome" | "spotify"
+  >(null);
   const [spDcInput, setSpDcInput] = useState("");
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -473,12 +480,7 @@ export function ProfileSettingsView({
   };
 
   const refreshAuthStatus = () => {
-    void invoke<{
-      spotifySpDcSet: boolean;
-      spotifyTokenReady: boolean;
-      monochromeSessionReady: boolean;
-      youtubeLoggedIn: boolean;
-    }>("get_auth_bridge_status")
+    void invoke<BridgeStatusLite>("get_auth_bridge_status")
       .then(setAuthStatus)
       .catch(() => {});
   };
@@ -585,16 +587,22 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
-                  title="YouTube Music"
+                  title={
+                    authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName
+                      ? authStatus.youtubeAccountName
+                      : "YouTube Music"
+                  }
                   subtitle={
-                    authStatus?.youtubeLoggedIn
-                      ? "Signed in · Personalized feed & playlists active"
-                      : "Sign in with Google to load your YouTube Music library"
+                    authStatus?.youtubeNeedsRelogin
+                      ? "Session expired · Sign in again to restore library & feed"
+                      : authStatus?.youtubeLoggedIn
+                        ? authStatus.youtubeAccountEmail || "Signed in · Personalized feed & playlists active"
+                        : "Sign in with Google to load your YouTube Music library"
                   }
                   actionLabel={
                     authBusy === "youtube"
                       ? "Signing in…"
-                      : authStatus?.youtubeLoggedIn
+                      : authStatus?.youtubeNeedsRelogin || authStatus?.youtubeLoggedIn
                         ? "Re-sign in"
                         : "Sign in"
                   }
@@ -610,6 +618,48 @@ export function ProfileSettingsView({
                       .finally(() => setAuthBusy(null));
                   }}
                 />
+                {(authStatus?.youtubeLoggedIn || authStatus?.youtubeNeedsRelogin) && (
+                  <>
+                    <ActionRow
+                      glassMode={glassMode}
+                      title="Refresh Account"
+                      subtitle="Re-check YouTube Music session and sync profile details"
+                      actionLabel={authBusy === "youtube_refresh" ? "Refreshing…" : "Refresh"}
+                      onClick={() => {
+                        if (authBusy !== null) return;
+                        setAuthBusy("youtube_refresh");
+                        void invoke<BridgeStatusLite>("refresh_youtube_account")
+                          .then((next) => {
+                            setAuthStatus(next);
+                            showToast(
+                              next.youtubeNeedsRelogin
+                                ? "YouTube session expired — please sign in again"
+                                : "YouTube Music profile refreshed"
+                            );
+                          })
+                          .catch((err) => showToast(String(err)))
+                          .finally(() => setAuthBusy(null));
+                      }}
+                    />
+                    <ActionRow
+                      glassMode={glassMode}
+                      title="Sign out of YouTube Music"
+                      subtitle="Clear saved YouTube cookie and profile from this device"
+                      actionLabel={authBusy === "youtube_signout" ? "Signing out…" : "Sign out"}
+                      onClick={() => {
+                        if (authBusy !== null) return;
+                        setAuthBusy("youtube_signout");
+                        void invoke<BridgeStatusLite>("sign_out_youtube_music")
+                          .then((next) => {
+                            setAuthStatus(next);
+                            showToast("Signed out of YouTube Music");
+                          })
+                          .catch((err) => showToast(String(err)))
+                          .finally(() => setAuthBusy(null));
+                      }}
+                    />
+                  </>
+                )}
               </SectionSurface>
             </section>
 

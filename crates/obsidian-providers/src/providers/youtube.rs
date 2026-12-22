@@ -20,6 +20,8 @@ pub fn po_token_override() -> Option<String> {
 
 static OVERRIDE_YOUTUBE_COOKIE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static OVERRIDE_YOUTUBE_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static OVERRIDE_YOUTUBE_AUTH_USER: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static OVERRIDE_YOUTUBE_PAGE_ID: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 
 fn youtube_cookie_slot() -> &'static RwLock<Option<String>> {
     OVERRIDE_YOUTUBE_COOKIE.get_or_init(|| RwLock::new(None))
@@ -27,6 +29,14 @@ fn youtube_cookie_slot() -> &'static RwLock<Option<String>> {
 
 fn youtube_visitor_data_slot() -> &'static RwLock<Option<String>> {
     OVERRIDE_YOUTUBE_VISITOR_DATA.get_or_init(|| RwLock::new(None))
+}
+
+fn youtube_auth_user_slot() -> &'static RwLock<Option<String>> {
+    OVERRIDE_YOUTUBE_AUTH_USER.get_or_init(|| RwLock::new(None))
+}
+
+fn youtube_page_id_slot() -> &'static RwLock<Option<String>> {
+    OVERRIDE_YOUTUBE_PAGE_ID.get_or_init(|| RwLock::new(None))
 }
 
 /// Set or clear an active YouTube Music session cookie header used for authenticated InnerTube calls.
@@ -58,7 +68,41 @@ pub fn visitor_data_override() -> Option<String> {
         .and_then(|g| g.clone())
 }
 
-fn extract_sapisid(cookie: &str) -> Option<String> {
+/// Set or clear the active Google `X-Goog-AuthUser` session index.
+pub fn set_auth_user_override(auth_user: Option<String>) {
+    let cleaned = auth_user
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != "null");
+    if let Ok(mut guard) = youtube_auth_user_slot().write() {
+        *guard = cleaned;
+    }
+}
+
+pub fn auth_user_override() -> Option<String> {
+    youtube_auth_user_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// Set or clear the active Google `X-Goog-PageId` delegated brand/channel ID.
+pub fn set_page_id_override(page_id: Option<String>) {
+    let cleaned = page_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != "null");
+    if let Ok(mut guard) = youtube_page_id_slot().write() {
+        *guard = cleaned;
+    }
+}
+
+pub fn page_id_override() -> Option<String> {
+    youtube_page_id_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+pub fn extract_sapisid(cookie: &str) -> Option<String> {
     for part in cookie.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
             let key = k.trim();
@@ -132,7 +176,7 @@ fn sha1_hex(data: &[u8]) -> String {
     format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
 }
 
-fn generate_sapisid_hash(sapisid: &str, origin: &str) -> String {
+pub fn generate_sapisid_hash(sapisid: &str, origin: &str) -> String {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -332,16 +376,23 @@ impl YouTubeProvider {
             request = request.header("Referer", referer);
         }
         if let Some(cookie) = active_cookie.as_deref() {
-            // Match Android YouTubeInnertubeResolver.kt: send Cookie + SAPISIDHASH on web-shaped clients
-            // (avoid sending browser cookies to mobile/VR clients that reject or distrust them).
+            // Match Android YouTubeInnertubeResolver.kt: send Cookie + SAPISIDHASH + X-Goog-AuthUser
+            // + X-Goog-PageId on web-shaped clients (avoid sending browser cookies to mobile/VR clients).
             if matches!(client, "WEB_REMIX" | "WEB" | "TVHTML5") {
                 request = request.header("Cookie", cookie);
+                let auth_origin = headers.get("Origin").map(String::as_str).unwrap_or(host);
+                request = request.header("X-Origin", auth_origin);
                 if let Some(sapisid) = extract_sapisid(cookie) {
-                    let auth_origin = headers.get("Origin").map(String::as_str).unwrap_or(host);
                     request = request.header(
                         "Authorization",
                         generate_sapisid_hash(&sapisid, auth_origin),
                     );
+                }
+                if let Some(auth_user) = auth_user_override() {
+                    request = request.header("X-Goog-AuthUser", auth_user);
+                }
+                if let Some(page_id) = page_id_override() {
+                    request = request.header("X-Goog-PageId", page_id);
                 }
             }
         }
