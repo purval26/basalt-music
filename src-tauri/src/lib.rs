@@ -10,7 +10,7 @@ use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
     save_checkpoint, save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry,
     Playlist, PlaylistTrack, PreviousAction, QueueManager, QueueSourceType, RecommendationProfile,
-    RecommendationTrack, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
+    RecommendationTrack, RepeatMode, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
@@ -1228,6 +1228,7 @@ async fn get_search_suggestions(
 
 #[tauri::command]
 async fn resolve_and_play(
+    app: AppHandle,
     candidate: TrackCandidate,
     providers: State<'_, ProviderState>,
     audio: State<'_, AudioEngine>,
@@ -1285,8 +1286,15 @@ async fn resolve_and_play(
                         false,
                     );
                     guard.play_single(entry);
+                    emit_queue_updated(&app, &guard.snapshot());
                 }
                 persist_queue_snapshot(&db, &queue, Some(0));
+                let radio_app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = fill_radio_queue(&radio_app).await {
+                        dev_log!("radio recommendations after offline play failed: {error}");
+                    }
+                });
                 return Ok(ResolvedStream {
                     source_kind: candidate.source_kind,
                     quality,
@@ -1339,8 +1347,15 @@ async fn resolve_and_play(
             false,
         );
         guard.play_single(entry);
+        emit_queue_updated(&app, &guard.snapshot());
     }
     persist_queue_snapshot(&db, &queue, Some(0));
+    let radio_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = fill_radio_queue(&radio_app).await {
+            dev_log!("radio recommendations after resolve_and_play failed: {error}");
+        }
+    });
     dev_log!(
         "IPC remote playback queued source={:?} quality={:?} codec={}",
         stream.source_kind,
@@ -1748,19 +1763,41 @@ async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Resu
 }
 
 async fn transition_scheduler_loop(app: AppHandle) {
+    let mut was_playing = false;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let audio = app.state::<AudioEngine>();
         let playback = audio.snapshot();
+        if playback.state == obsidian_audio::PlaybackState::Idle {
+            if was_playing {
+                was_playing = false;
+                let scheduler = app.state::<TransitionScheduler>();
+                if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
+                if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
+                if let Err(error) = navigate_next(&app, true).await {
+                    dev_log!("auto-advance on track end failed: {error}");
+                }
+            }
+            continue;
+        }
         if playback.state != obsidian_audio::PlaybackState::Playing {
             continue;
         }
+        was_playing = true;
         let queue = app.state::<QueueState>();
         let (current, next) = {
             let Ok(manager) = queue.manager.read() else { continue };
+            if manager.repeat_mode() == RepeatMode::One {
+                continue;
+            }
             let snapshot = manager.snapshot();
             let Some(index) = snapshot.index_of_entry(snapshot.current_entry.as_deref()) else { continue };
-            let Some(next) = snapshot.entries.get(index + 1).cloned() else { continue };
+            let next = snapshot.entries.get(index + 1).cloned().or_else(|| {
+                (manager.repeat_mode() == RepeatMode::All)
+                    .then(|| snapshot.entries.first().cloned())
+                    .flatten()
+            });
+            let Some(next) = next else { continue };
             (snapshot.entries[index].clone(), next)
         };
         let pair = format!("{}:{}", current.entry, next.entry);

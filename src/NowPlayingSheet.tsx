@@ -56,6 +56,7 @@ import {
   ObsidianGlassMenuSubContent as GlassMenuSubContent,
   ObsidianGlassMenuSubTrigger as GlassMenuSubTrigger,
   ObsidianGlassMenuTrigger as GlassMenuTrigger,
+  ObsidianGlassSlider,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
@@ -1126,21 +1127,17 @@ export function NowPlayingSheet({
 
                   <div className="np-hero-volume">
                     <IconVolume size={15} muted={volume <= 0.001} />
-                    <input
-                      aria-label="Volume"
-                      className="np-seek-range np-vol-range"
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={volume}
-                      style={{
-                        background: `linear-gradient(to right, rgba(255,255,255,0.92) ${Math.round(
-                          volume * 100
-                        )}%, rgba(255,255,255,0.2) ${Math.round(volume * 100)}%)`,
-                      }}
-                      onChange={(e) => onVolumeChange(Number(e.target.value))}
-                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <ObsidianGlassSlider
+                        label=""
+                        showValue={false}
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={volume}
+                        onChange={onVolumeChange}
+                      />
+                    </div>
                     <span>{Math.round(volume * 100)}%</span>
                   </div>
                 </div>

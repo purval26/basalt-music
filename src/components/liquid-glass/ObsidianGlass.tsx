@@ -244,6 +244,7 @@ export function ObsidianGlassSlider({
   max,
   step = 1,
   label,
+  showValue = true,
   onChange,
 }: {
   value: number;
@@ -251,6 +252,7 @@ export function ObsidianGlassSlider({
   max: number;
   step?: number;
   label: string;
+  showValue?: boolean;
   onChange: (next: number) => void;
 }) {
   const mode = useGlassMode();
@@ -262,6 +264,7 @@ export function ObsidianGlassSlider({
         max={max}
         step={step}
         label={label}
+        showValue={showValue}
         theme="dark"
         color="#ffffff"
         size="sm"
