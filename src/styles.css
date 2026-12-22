@@ -2366,18 +2366,10 @@ body {
 .np-action-glass-btn.is-active,
 .np-canvas-pill-btn.is-active,
 .np-extra-pill-btn.is-active {
-  background: rgba(56, 189, 248, 0.16) !important;
-  box-shadow:
-    inset 0 0 0 1px rgba(125, 211, 252, 0.45),
-    0 0 14px rgba(56, 189, 248, 0.22) !important;
-  color: #7dd3fc !important;
-}
-
-.np-circle-glass-btn.is-active svg,
-.np-action-glass-btn.is-active svg,
-.np-canvas-pill-btn.is-active svg,
-.np-extra-pill-btn.is-active svg {
-  filter: drop-shadow(0 0 6px rgba(125, 211, 252, 0.5));
+  background: rgba(56, 189, 248, 0.36) !important;
+  border: 1px solid rgba(125, 211, 252, 0.48) !important;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.22) !important;
+  color: #ffffff !important;
 }
 
 .np-sheet-top-right {
