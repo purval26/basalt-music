@@ -126,9 +126,13 @@ pub struct SearchSuggestionsData {
 #[serde(rename_all = "camelCase")]
 pub struct MoodGenre {
     pub title: String,
+    #[serde(default)]
+    pub curated_title: String,
     pub browse_id: String,
     pub params: Option<String>,
     pub stripe_color: Option<u64>,
+    #[serde(default)]
+    pub gradient_colors: [u32; 2],
     pub thumbnail_url: Option<String>,
 }
 
@@ -137,6 +141,30 @@ pub struct MoodGenre {
 pub struct MoodGenreSection {
     pub title: String,
     pub items: Vec<MoodGenre>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeChip {
+    pub title: String,
+    pub params: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHomeSection {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub items: Vec<TrackCandidate>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHomePage {
+    pub chips: Vec<HomeChip>,
+    pub sections: Vec<RemoteHomeSection>,
+    pub continuation_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -283,6 +311,13 @@ pub trait MusicProvider: Send + Sync {
     }
     async fn get_mood_and_genres(&self) -> Result<Vec<MoodGenreSection>, ProviderError> {
         Ok(Vec::new())
+    }
+    async fn get_home_page(
+        &self,
+        _params: Option<&str>,
+        _continuation: Option<&str>,
+    ) -> Result<RemoteHomePage, ProviderError> {
+        Ok(RemoteHomePage::default())
     }
     async fn browse_category(
         &self,
@@ -1170,6 +1205,20 @@ impl SourceResolver {
             return Vec::new();
         };
         provider.get_mood_and_genres().await.unwrap_or_default()
+    }
+
+    pub async fn get_home_page(
+        &self,
+        params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> RemoteHomePage {
+        let Some(provider) = self.youtube_provider() else {
+            return RemoteHomePage::default();
+        };
+        provider
+            .get_home_page(params, continuation)
+            .await
+            .unwrap_or_default()
     }
 
     pub async fn browse_category(

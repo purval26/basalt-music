@@ -1260,7 +1260,10 @@ struct HomeShelf {
 }
 
 #[tauri::command]
-fn get_home_shelves(db: State<'_, Database>) -> Result<Vec<HomeShelf>, String> {
+async fn get_home_shelves(
+    db: State<'_, Database>,
+    providers: State<'_, ProviderState>,
+) -> Result<Vec<HomeShelf>, String> {
     let history = db.get_recent_history(40).map_err(|e| e.to_string())?;
     let mut shelves = Vec::new();
     if !history.is_empty() {
@@ -1281,7 +1284,61 @@ fn get_home_shelves(db: State<'_, Database>) -> Result<Vec<HomeShelf>, String> {
             tracks: top,
         });
     }
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    let remote = resolver.get_home_page(None, None).await;
+    for section in remote.sections {
+        let tracks: Vec<HistoryEntry> = section
+            .items
+            .into_iter()
+            .filter(|c| c.video_id.is_some() || matches!(c.item_type.as_deref().unwrap_or("song"), "song" | "video"))
+            .take(12)
+            .map(|c| HistoryEntry {
+                video_id: c.video_id.unwrap_or(c.provider_id),
+                title: c.title,
+                uploader: c.artist,
+                thumbnail_url: c.thumbnail_url.unwrap_or_default(),
+                play_count: 1,
+                last_source: source_kind_label(c.source_kind).to_owned(),
+                timestamp_ms: 0,
+                timestamp_str: String::new(),
+            })
+            .collect();
+        if !tracks.is_empty() {
+            shelves.push(HomeShelf {
+                id: section.id,
+                title: section.title,
+                subtitle: if section.subtitle.is_empty() {
+                    "YouTube Music".to_owned()
+                } else {
+                    section.subtitle
+                },
+                tracks,
+            });
+        }
+    }
     Ok(shelves)
+}
+
+#[tauri::command]
+async fn get_remote_home_page(
+    params: Option<String>,
+    continuation: Option<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<obsidian_providers::RemoteHomePage, String> {
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    Ok(resolver
+        .get_home_page(params.as_deref(), continuation.as_deref())
+        .await)
 }
 
 #[tauri::command]
@@ -3543,6 +3600,7 @@ pub fn run() {
             import_youtube_playlist,
             scan_local_music_folder,
             get_home_shelves,
+            get_remote_home_page,
             write_audio_file_tags,
             get_search_suggestions,
             resolve_and_play,

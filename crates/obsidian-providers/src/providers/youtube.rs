@@ -1105,6 +1105,27 @@ impl MusicProvider for YouTubeProvider {
             .await?;
         Ok(parse_mood_and_genres(&response))
     }
+    async fn get_home_page(
+        &self,
+        params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> Result<crate::RemoteHomePage, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let mut body = if let Some(token) = continuation.filter(|s| !s.is_empty()) {
+            serde_json::json!({ "continuation": token })
+        } else {
+            serde_json::json!({ "browseId": "FEmusic_home" })
+        };
+        if continuation.is_none() {
+            if let Some(p) = params.filter(|s| !s.is_empty()) {
+                body["params"] = Value::String(p.to_owned());
+            }
+        }
+        let response = self
+            .call("browse", body, name, version, client_id, "")
+            .await?;
+        Ok(parse_home_page(&response))
+    }
     async fn browse_category(
         &self,
         browse_id: &str,
@@ -1686,11 +1707,14 @@ fn parse_mood_and_genres(response: &Value) -> Vec<crate::MoodGenreSection> {
                     .as_str()
                     .and_then(|s| s.parse::<u64>().ok())
             });
+            let (curated_title, gradient_colors) = curate_mood_genre(&label, stripe_color);
             items.push(crate::MoodGenre {
                 title: label,
+                curated_title,
                 browse_id: browse_id.to_owned(),
                 params,
                 stripe_color,
+                gradient_colors,
                 thumbnail_url: None,
             });
         }
@@ -1721,6 +1745,160 @@ fn parse_mood_and_genres(response: &Value) -> Vec<crate::MoodGenreSection> {
         }
     }
     filtered
+}
+
+fn curate_mood_genre(title: &str, stripe_color: Option<u64>) -> (String, [u32; 2]) {
+    let lower = title.trim().to_ascii_lowercase();
+    let rules: &[(&[&str], &str, [u32; 2])] = &[
+        (&["chill", "relax", "calm", "unwind"], if lower.contains("chill") { "Chill & Relax" } else { "Relax & Unwind" }, [0xFF007A78, 0xFF00A896]),
+        (&["sleep", "bedtime", "night"], "Night & Sleep", [0xFF1E1B4B, 0xFF312E81]),
+        (&["workout", "fitness", "gym", "run"], "Workout & Gym", [0xFFE13300, 0xFFFF5722]),
+        (&["focus", "study", "work", "reading"], "Focus & Study", [0xFF148A08, 0xFF059669]),
+        (&["energ", "boost"], "Pure Energy", [0xFFD97706, 0xFFF59E0B]),
+        (&["party", "dance", "club"], "Party & Dance", [0xFF8D67AB, 0xFFC026D3]),
+        (&["romance", "love", "date"], "Love & Romance", [0xFFE8115B, 0xFFF43F5E]),
+        (&["feel good", "happy", "joy"], "Feel Good", [0xFFF59B23, 0xFFFB923C]),
+        (&["sad", "heartbreak", "melanchol"], "Sad & Melancholy", [0xFF506B7B, 0xFF334155]),
+        (&["commute", "drive", "road"], "On The Road", [0xFF1E3264, 0xFF2563EB]),
+        (&["hip-hop", "hip hop", "rap"], "Hip-Hop & Rap", [0xFFBA5D00, 0xFFD97706]),
+        (&["electronic", "edm", "techno", "house"], "Electronic & EDM", [0xFF0066CC, 0xFF0284C7]),
+        (&["r&b", "soul"], "R&B & Soul", [0xFF701A75, 0xFF831843]),
+        (&["indie", "alternative", "alt"], "Indie & Alt", [0xFF4D7C0F, 0xFF15803D]),
+        (&["jazz"], "Smooth Jazz", [0xFF78350F, 0xFF92400E]),
+        (&["classical", "orchestr", "piano"], "Classical", [0xFF1E3A8A, 0xFF2563EB]),
+        (&["bollywood", "desi", "hindi", "indian"], "Bollywood & Desi", [0xFFC2410C, 0xFFEA580C]),
+        (&["punjabi", "bhangra"], "Punjabi Hits", [0xFFD97706, 0xFFF59E0B]),
+        (&["devotional", "spiritual", "bhajan", "gospel"], "Spiritual & Divine", [0xFFEA580C, 0xFFF59E0B]),
+        (&["gaming", "game"], "Gaming Beats", [0xFF059669, 0xFF10B981]),
+        (&["metal"], "Heavy Metal", [0xFF27272A, 0xFF3F3F46]),
+        (&["country", "folk", "acoustic"], "Country & Folk", [0xFFB45309, 0xFFD97706]),
+        (&["latin", "reggaeton"], "Latin & Reggaeton", [0xFFDC2626, 0xFFEF4444]),
+        (&["k-pop", "j-pop"], "K-Pop", [0xFF9D174D, 0xFFBE185D]),
+        (&["blues"], "Soulful Blues", [0xFF1E3A8A, 0xFF0284C7]),
+        (&["ambient", "atmosphere"], "Ambient & Space", [0xFF312E81, 0xFF4338CA]),
+    ];
+    for &(needles, curated, colors) in rules {
+        if needles.iter().any(|n| lower.contains(n)) {
+            return (curated.to_owned(), colors);
+        }
+    }
+    if lower.contains("pop") && !lower.contains("k-pop") && !lower.contains("j-pop") {
+        return ("Pop Hits".to_owned(), [0xFFE8115B, 0xFFD946EF]);
+    }
+    if lower.contains("rock") && !lower.contains("electronic") {
+        return ("Rock Classics".to_owned(), [0xFF991B1B, 0xFFB91C1C]);
+    }
+    let clean_title = title
+        .split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let colors = if let Some(sc) = stripe_color {
+        let base = sc as u32;
+        let r = (((base >> 16) & 0xFF) as f32 * 0.8) as u32;
+        let g = (((base >> 8) & 0xFF) as f32 * 0.8) as u32;
+        let b = ((base & 0xFF) as f32 * 0.8) as u32;
+        [base, (0xFF << 24) | (r << 16) | (g << 8) | b]
+    } else {
+        const PALETTES: &[[u32; 2]] = &[
+            [0xFF007A78, 0xFF00A896],
+            [0xFF8D67AB, 0xFFC026D3],
+            [0xFFE8115B, 0xFFF43F5E],
+            [0xFFBA5D00, 0xFFD97706],
+            [0xFF1E3264, 0xFF2563EB],
+            [0xFF148A08, 0xFF059669],
+            [0xFFC2410C, 0xFFEA580C],
+            [0xFF506B7B, 0xFF334155],
+        ];
+        let hash = title.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+        PALETTES[hash % PALETTES.len()]
+    };
+    (clean_title, colors)
+}
+
+fn parse_home_page(response: &Value) -> crate::RemoteHomePage {
+    let mut chips = Vec::new();
+    let mut sections = Vec::new();
+
+    let section_list = response["contents"]["singleColumnBrowseResultsRenderer"]["tabs"]
+        .as_array()
+        .and_then(|t| t.first())
+        .and_then(|t| t["tabRenderer"]["content"].get("sectionListRenderer"))
+        .or_else(|| response["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"].get("sectionListRenderer"))
+        .or_else(|| response["continuationContents"].get("sectionListContinuation"));
+
+    if let Some(chip_arr) = section_list
+        .and_then(|s| s["header"]["chipCloudRenderer"]["chips"].as_array())
+    {
+        for chip in chip_arr {
+            let Some(cd) = chip.get("chipCloudChipRenderer") else {
+                continue;
+            };
+            let Some(label) = join_runs_text(cd.get("text")).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let params = cd["navigationEndpoint"]["browseEndpoint"]["params"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            chips.push(crate::HomeChip { title: label, params });
+        }
+    }
+
+    let continuation_token = section_list
+        .and_then(|s| s["continuations"].as_array())
+        .and_then(|c| c.first())
+        .and_then(|c| c["nextContinuationData"]["continuation"].as_str())
+        .map(str::to_owned)
+        .or_else(|| self::continuation_token(response));
+
+    if let Some(contents) = section_list.and_then(|s| s["contents"].as_array()) {
+        for (idx, item) in contents.iter().enumerate() {
+            let shelf = item
+                .get("musicCarouselShelfRenderer")
+                .or_else(|| item.get("musicShelfRenderer"))
+                .or_else(|| item.get("gridRenderer"));
+            let Some(shelf) = shelf else {
+                continue;
+            };
+            let header = shelf["header"]
+                .get("musicCarouselShelfBasicHeaderRenderer")
+                .or_else(|| shelf["header"].get("musicShelfHeaderRenderer"))
+                .or_else(|| shelf["header"].get("gridHeaderRenderer"));
+            let title = header
+                .and_then(|h| join_runs_text(h.get("title")))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Recommended".to_owned());
+            let subtitle = header
+                .and_then(|h| join_runs_text(h.get("strapline")))
+                .unwrap_or_default();
+            let items_val = shelf.get("contents").or_else(|| shelf.get("items"));
+            let Some(items_arr) = items_val else {
+                continue;
+            };
+            let parsed_items = parse_search_candidates(items_arr);
+            if !parsed_items.is_empty() {
+                sections.push(crate::RemoteHomeSection {
+                    id: format!("yt_home_{idx}"),
+                    title,
+                    subtitle,
+                    items: parsed_items,
+                });
+            }
+        }
+    }
+
+    crate::RemoteHomePage {
+        chips,
+        sections,
+        continuation_token,
+    }
 }
 
 #[cfg(test)]
@@ -1904,5 +2082,64 @@ mod tests {
         assert_eq!(detail.tracks[0].album, "After Hours");
         assert_eq!(detail.tracks[0].duration_ms, 200_000);
         assert_eq!(detail.tracks[0].video_id.as_deref(), Some("4NRXx6U8ABQ"));
+    }
+
+    #[test]
+    fn curates_mood_categories_and_parses_home_page() {
+        let (title, colors) = curate_mood_genre("Workout & Fitness", None);
+        assert_eq!(title, "Workout & Gym");
+        assert_eq!(colors, [0xFFE13300, 0xFFFF5722]);
+
+        let home_json = serde_json::json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "header": {
+                                        "chipCloudRenderer": {
+                                            "chips": [{
+                                                "chipCloudChipRenderer": {
+                                                    "text": { "runs": [{ "text": "Relax" }] },
+                                                    "navigationEndpoint": { "browseEndpoint": { "params": "p_relax" } }
+                                                }
+                                            }]
+                                        }
+                                    },
+                                    "contents": [{
+                                        "musicCarouselShelfRenderer": {
+                                            "header": {
+                                                "musicCarouselShelfBasicHeaderRenderer": {
+                                                    "title": { "runs": [{ "text": "Quick picks" }] },
+                                                    "strapline": { "runs": [{ "text": "Start radio" }] }
+                                                }
+                                            },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "flexColumns": [
+                                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Starboy" }] } } },
+                                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "The Weeknd" }] } } }
+                                                    ],
+                                                    "navigationEndpoint": { "watchEndpoint": { "videoId": "34Na4j8AVgA" } }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page = parse_home_page(&home_json);
+        assert_eq!(page.chips.len(), 1);
+        assert_eq!(page.chips[0].title, "Relax");
+        assert_eq!(page.chips[0].params.as_deref(), Some("p_relax"));
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].title, "Quick picks");
+        assert_eq!(page.sections[0].items.len(), 1);
+        assert_eq!(page.sections[0].items[0].title, "Starboy");
     }
 }
