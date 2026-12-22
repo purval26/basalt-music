@@ -61,6 +61,8 @@ import {
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
+import { PulseLoader } from "@/components/PulseLoader";
+import { StreamInfoPopover } from "./StreamInfoPopover";
 
 type QueueEntryView = {
   entry: string;
@@ -112,6 +114,7 @@ type Props = {
   onDownloadTrack?: () => void;
   streamNotice?: string | null;
   sleepRemainingSec?: number;
+  isBuffering?: boolean;
 };
 
 const SLEEP_PRESETS = [
@@ -159,6 +162,7 @@ export function NowPlayingSheet({
   onDownloadTrack,
   streamNotice,
   sleepRemainingSec,
+  isBuffering: isBufferingProp,
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
@@ -554,6 +558,7 @@ export function NowPlayingSheet({
   );
   const safeDuration = Math.max(1, durationMs || 0);
   const remainingMs = durationMs > 0 ? Math.max(0, durationMs - seekValue) : 0;
+  const isBuffering = Boolean(isBufferingProp) || state === "loading" || state === "buffering";
   const qualityLabel = providerBadge || "Standard";
 
   const handleToggleSide = (target: "lyrics" | "queue") => {
@@ -1016,8 +1021,16 @@ export function NowPlayingSheet({
               onCommit={(finalVal) => onSeekCommit(finalVal)}
             />
             <div className="np-hero-times">
-              <span>{formatTime(seekValue)}</span>
-              <span className="np-quality-text">{qualityLabel}</span>
+              <span>{seekValue <= 0 && isBuffering ? "--:--" : formatTime(seekValue)}</span>
+              <div className="np-quality-slot">
+                <StreamInfoPopover
+                  qualityLabel={qualityLabel}
+                  providerBadge={providerBadge}
+                  trackKey={track?.videoId || track?.title}
+                  isLocalTrack={isLocalTrack}
+                  isBuffering={isBuffering}
+                />
+              </div>
               <span>{durationMs <= 0 ? "--:--" : `-${formatTime(remainingMs)}`}</span>
             </div>
           </div>
@@ -1037,14 +1050,22 @@ export function NowPlayingSheet({
             </button>
             <button
               ref={heroPlayRef}
-              className="np-ctrl-play"
+              className={`np-ctrl-play${isBuffering ? " is-buffering" : ""}`}
               onClick={onPlayPause}
               disabled={!track}
-              title={state === "playing" ? "Pause" : "Play"}
-              aria-label={state === "playing" ? "Pause" : "Play"}
+              title={isBuffering ? "Buffering…" : state === "playing" ? "Pause" : "Play"}
+              aria-label={isBuffering ? "Buffering" : state === "playing" ? "Pause" : "Play"}
+              aria-busy={isBuffering || undefined}
               style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
-              {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+              <span className="np-ctrl-play-stack" aria-hidden="true">
+                <span className={`np-ctrl-play-icon${isBuffering ? " is-hidden" : ""}`}>
+                  {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+                </span>
+                <span className={`np-ctrl-play-loader${isBuffering ? " is-visible" : ""}`}>
+                  <PulseLoader size={30} color="#0b0c0e" />
+                </span>
+              </span>
             </button>
             <button
               ref={heroNextRef}

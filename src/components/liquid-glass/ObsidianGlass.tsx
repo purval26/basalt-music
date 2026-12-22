@@ -19,6 +19,14 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "@ui-sdk/react/menu";
+import {
+  Popover,
+  PopoverClose,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/react/popover";
 import { GlassBadge } from "./glass-badge";
 import { GlassButton, type GlassButtonSize } from "./glass-button";
 import { GlassCard } from "./glass-card";
@@ -44,6 +52,18 @@ import {
   type GlassMenuSubTriggerProps,
   type GlassMenuTriggerProps,
 } from "./glass-menu";
+import {
+  GlassPopover,
+  GlassPopoverClose,
+  GlassPopoverContent,
+  GlassPopoverDescription,
+  GlassPopoverTitle,
+  GlassPopoverTrigger,
+  type GlassPopoverCloseProps,
+  type GlassPopoverContentProps,
+  type GlassPopoverProps,
+  type GlassPopoverTriggerProps,
+} from "./glass-popover";
 import { GlassTabs, type GlassTabOption } from "./glass-tabs";
 import { RangeSlider } from "./controls/RangeSlider";
 import { Switch } from "./controls/Switch";
@@ -535,4 +555,82 @@ export function ObsidianGlassMenuSubContent({ className = "", children, ...props
       {children}
     </MenuSubContent>
   );
+}
+
+export function ObsidianGlassPopover(props: GlassPopoverProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassPopover {...props} />;
+  const { from: _from, tempo: _tempo, ...rest } = props;
+  return <Popover {...rest} />;
+}
+
+export function ObsidianGlassPopoverTrigger({ className = "", ...props }: GlassPopoverTriggerProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassPopoverTrigger className={className} {...props} />;
+  return <PopoverTrigger className={`obs-frosted-popover-trigger obs-mode-${mode} ${className}`} {...props} />;
+}
+
+export function ObsidianGlassPopoverContent({
+  className = "",
+  children,
+  over,
+  side = "bottom",
+  align = "center",
+  sideOffset = 8,
+  ...props
+}: GlassPopoverContentProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassPopoverContent
+        className={className}
+        over={over}
+        side={side}
+        align={align}
+        sideOffset={sideOffset}
+        {...props}
+      >
+        {children}
+      </GlassPopoverContent>
+    );
+  }
+  return (
+    <PopoverContent
+      side={side}
+      align={align}
+      sideOffset={sideOffset}
+      className={`obs-frosted-popover-content obs-mode-${mode} ${className}`}
+      {...props}
+    >
+      {children}
+    </PopoverContent>
+  );
+}
+
+export function ObsidianGlassPopoverTitle({
+  className = "",
+  ...props
+}: { className?: string } & Omit<ComponentProps<typeof PopoverTitle>, "className" | "render">) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassPopoverTitle className={className} {...props} />;
+  return <PopoverTitle className={`obs-frosted-popover-title ${className}`} {...props} />;
+}
+
+export function ObsidianGlassPopoverDescription({
+  className = "",
+  ...props
+}: { className?: string } & Omit<ComponentProps<typeof PopoverDescription>, "className" | "render">) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassPopoverDescription className={className} {...props} />;
+  return <PopoverDescription className={`obs-frosted-popover-desc ${className}`} {...props} />;
+}
+
+export function ObsidianGlassPopoverClose({
+  className = "",
+  variant = "quiet",
+  ...props
+}: GlassPopoverCloseProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassPopoverClose variant={variant} className={className} {...props} />;
+  return <PopoverClose className={`obs-frosted-popover-close obs-mode-${mode} ${className}`} {...props} />;
 }
