@@ -20,6 +20,15 @@ import {
   MenuTrigger,
 } from "@ui-sdk/react/menu";
 import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "@ui-sdk/react/dialog";
+import {
   Popover,
   PopoverClose,
   PopoverContent,
@@ -52,6 +61,19 @@ import {
   type GlassMenuSubTriggerProps,
   type GlassMenuTriggerProps,
 } from "./glass-menu";
+import {
+  GlassDialog,
+  GlassDialogClose,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogFooter,
+  GlassDialogTitle,
+  GlassDialogTrigger,
+  type GlassDialogCloseProps,
+  type GlassDialogContentProps,
+  type GlassDialogProps,
+  type GlassDialogTriggerProps,
+} from "./glass-dialog";
 import {
   GlassPopover,
   GlassPopoverClose,
@@ -633,4 +655,126 @@ export function ObsidianGlassPopoverClose({
   const mode = useGlassMode();
   if (mode === "liquid_glass") return <GlassPopoverClose variant={variant} className={className} {...props} />;
   return <PopoverClose className={`obs-frosted-popover-close obs-mode-${mode} ${className}`} {...props} />;
+}
+
+export function ObsidianGlassDialog(props: GlassDialogProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassDialog {...props} />;
+  const { alert: _alert, children, ...rest } = props as GlassDialogProps & { alert?: boolean };
+  return <Dialog {...(rest as ComponentProps<typeof Dialog>)}>{children}</Dialog>;
+}
+
+export function ObsidianGlassDialogTrigger({
+  className = "",
+  asChild = false,
+  children,
+  ...props
+}: GlassDialogTriggerProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassDialogTrigger asChild={asChild} className={className} {...props}>
+        {children}
+      </GlassDialogTrigger>
+    );
+  }
+  if (asChild) {
+    return <DialogTrigger render={children as never} {...props} />;
+  }
+  return (
+    <DialogTrigger className={`obs-frosted-dialog-trigger obs-mode-${mode} ${className}`} {...props}>
+      {children}
+    </DialogTrigger>
+  );
+}
+
+export function ObsidianGlassDialogContent({
+  className = "",
+  children,
+  dim = 0.3,
+  tint,
+  blur,
+  optics,
+  inline = false,
+  ...props
+}: GlassDialogContentProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassDialogContent
+        className={className}
+        dim={dim}
+        tint={tint}
+        blur={blur}
+        optics={optics}
+        inline={inline}
+        {...props}
+      >
+        {children}
+      </GlassDialogContent>
+    );
+  }
+  return (
+    <>
+      {dim > 0 && (
+        <DialogBackdrop className="obs-frosted-dialog-backdrop" />
+      )}
+      <DialogContent
+        inline={inline}
+        className={`obs-frosted-dialog-content obs-mode-${mode} ${className}`}
+        {...props}
+      >
+        {children}
+      </DialogContent>
+    </>
+  );
+}
+
+export function ObsidianGlassDialogTitle({
+  className = "",
+  ...props
+}: { className?: string } & Omit<ComponentProps<typeof DialogTitle>, "className" | "render">) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassDialogTitle className={className} {...props} />;
+  return <DialogTitle className={`obs-frosted-dialog-title ${className}`} {...props} />;
+}
+
+export function ObsidianGlassDialogDescription({
+  className = "",
+  ...props
+}: { className?: string } & Omit<ComponentProps<typeof DialogDescription>, "className" | "render">) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassDialogDescription className={className} {...props} />;
+  return <DialogDescription className={`obs-frosted-dialog-desc ${className}`} {...props} />;
+}
+
+export function ObsidianGlassDialogFooter({
+  className = "",
+  stack,
+  children,
+  ...props
+}: ComponentProps<typeof GlassDialogFooter>) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassDialogFooter stack={stack} className={className} {...props}>
+        {children}
+      </GlassDialogFooter>
+    );
+  }
+  return (
+    <div className={`obs-frosted-dialog-footer ${className}`} {...props}>
+      {children}
+    </div>
+  );
+}
+
+export function ObsidianGlassDialogClose({
+  className = "",
+  variant = "quiet",
+  ...props
+}: GlassDialogCloseProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassDialogClose variant={variant} className={className} {...props} />;
+  return <DialogClose className={`obs-frosted-dialog-close obs-mode-${mode} ${className}`} {...props} />;
 }

@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ObsidianGlassPopover,
-  ObsidianGlassPopoverClose,
-  ObsidianGlassPopoverContent,
-  ObsidianGlassPopoverDescription,
-  ObsidianGlassPopoverTitle,
-  ObsidianGlassPopoverTrigger,
+  ObsidianGlassDialog,
+  ObsidianGlassDialogClose,
+  ObsidianGlassDialogContent,
+  ObsidianGlassDialogDescription,
+  ObsidianGlassDialogFooter,
+  ObsidianGlassDialogTitle,
+  ObsidianGlassDialogTrigger,
 } from "@/components/liquid-glass/ObsidianGlass";
 
 export type NerdStatsSnapshot = {
@@ -188,26 +189,23 @@ export function StreamInfoPopover({
   const triggerLabel = isBuffering ? "Buffering…" : qualityLabel;
 
   return (
-    <ObsidianGlassPopover open={open} onOpenChange={setOpen} from="top" tempo="quick">
-      <ObsidianGlassPopoverTrigger
-        className={`np-quality-trigger${isBuffering ? " is-buffering" : ""}`}
-        aria-label={`Audio pipeline info: ${triggerLabel}`}
-        title="Inspect audio stream pipeline"
-      >
-        {triggerLabel}
-      </ObsidianGlassPopoverTrigger>
+    <ObsidianGlassDialog open={open} onOpenChange={setOpen}>
+      <ObsidianGlassDialogTrigger asChild>
+        <button
+          type="button"
+          className={`np-quality-trigger${isBuffering ? " is-buffering" : ""}`}
+          aria-label={`Audio pipeline info: ${triggerLabel}`}
+          title="Inspect audio stream pipeline"
+        >
+          {triggerLabel}
+        </button>
+      </ObsidianGlassDialogTrigger>
 
-      <ObsidianGlassPopoverContent
-        over="edge"
-        side="top"
-        align="center"
-        sideOffset={10}
-        className="np-pipeline-popover"
-      >
+      <ObsidianGlassDialogContent dim={0.35} className="np-pipeline-dialog">
         <div className="np-pipeline-header">
-          <ObsidianGlassPopoverTitle className="np-pipeline-title">
+          <ObsidianGlassDialogTitle className="np-pipeline-title">
             Audio Pipeline
-          </ObsidianGlassPopoverTitle>
+          </ObsidianGlassDialogTitle>
           <span
             className={`np-pipeline-tier${
               isHiRes || isLossless || isDolbyAtmos ? " is-lossless" : ""
@@ -216,9 +214,9 @@ export function StreamInfoPopover({
             {tierTitle}
           </span>
         </div>
-        <ObsidianGlassPopoverDescription className="np-pipeline-desc">
+        <ObsidianGlassDialogDescription className="np-pipeline-desc">
           Live stream metadata &amp; decoder telemetry
-        </ObsidianGlassPopoverDescription>
+        </ObsidianGlassDialogDescription>
 
         <div className="np-pipeline-sections">
           <section className="np-pipeline-section">
@@ -248,14 +246,18 @@ export function StreamInfoPopover({
           <section className="np-pipeline-section">
             <h3>Audio Output Sink</h3>
             <PipelineRow label="Sink Sample Rate" value={sampleRate} />
-            <PipelineRow label="Signal Verdict" value={signalVerdict} highlight={isLossless || isHiRes} />
+            <PipelineRow
+              label="Signal Verdict"
+              value={signalVerdict}
+              highlight={isLossless || isHiRes}
+            />
           </section>
         </div>
 
-        <ObsidianGlassPopoverClose variant="quiet" className="np-pipeline-done">
-          Done
-        </ObsidianGlassPopoverClose>
-      </ObsidianGlassPopoverContent>
-    </ObsidianGlassPopover>
+        <ObsidianGlassDialogFooter>
+          <ObsidianGlassDialogClose variant="quiet">Done</ObsidianGlassDialogClose>
+        </ObsidianGlassDialogFooter>
+      </ObsidianGlassDialogContent>
+    </ObsidianGlassDialog>
   );
 }
