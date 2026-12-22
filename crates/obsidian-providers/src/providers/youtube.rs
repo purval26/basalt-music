@@ -17,6 +17,129 @@ pub fn set_po_token_override(token: Option<String>) {
 pub fn po_token_override() -> Option<String> {
     po_token_slot().read().ok().and_then(|g| g.clone())
 }
+
+static OVERRIDE_YOUTUBE_COOKIE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static OVERRIDE_YOUTUBE_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn youtube_cookie_slot() -> &'static RwLock<Option<String>> {
+    OVERRIDE_YOUTUBE_COOKIE.get_or_init(|| RwLock::new(None))
+}
+
+fn youtube_visitor_data_slot() -> &'static RwLock<Option<String>> {
+    OVERRIDE_YOUTUBE_VISITOR_DATA.get_or_init(|| RwLock::new(None))
+}
+
+/// Set or clear an active YouTube Music session cookie header used for authenticated InnerTube calls.
+pub fn set_cookie_override(cookie: Option<String>) {
+    let cleaned = cookie.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if let Ok(mut guard) = youtube_cookie_slot().write() {
+        *guard = cleaned;
+    }
+}
+
+pub fn cookie_override() -> Option<String> {
+    youtube_cookie_slot().read().ok().and_then(|g| g.clone())
+}
+
+/// Set or clear an active YouTube `visitorData` token used for InnerTube calls.
+pub fn set_visitor_data_override(visitor_data: Option<String>) {
+    let cleaned = visitor_data
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s != "null");
+    if let Ok(mut guard) = youtube_visitor_data_slot().write() {
+        *guard = cleaned;
+    }
+}
+
+pub fn visitor_data_override() -> Option<String> {
+    youtube_visitor_data_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+fn extract_sapisid(cookie: &str) -> Option<String> {
+    for part in cookie.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let key = k.trim();
+            if matches!(key, "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID") {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+// Pure-Rust SHA-1 (FIPS 180-4) for YouTube SAPISIDHASH signing without extra crate dependencies.
+fn sha1_hex(data: &[u8]) -> String {
+    let mut h0: u32 = 0x67452301;
+    let mut h1: u32 = 0xEFCDAB89;
+    let mut h2: u32 = 0x98BADCFE;
+    let mut h3: u32 = 0x10325476;
+    let mut h4: u32 = 0xC3D2E1F0;
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in msg.chunks_exact(64) {
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
+}
+
+fn generate_sapisid_hash(sapisid: &str, origin: &str) -> String {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let digest = sha1_hex(format!("{ts} {sapisid} {origin}").as_bytes());
+    format!("SAPISIDHASH {ts}_{digest}")
+}
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 static OPUS_STREAMS_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -168,6 +291,8 @@ impl YouTubeProvider {
         if !body.is_object() {
             body = serde_json::json!({});
         }
+        let active_visitor = visitor_data_override();
+        let active_cookie = cookie_override();
         let mut client_obj = serde_json::json!({
             "clientName": client,
             "clientVersion": version,
@@ -175,6 +300,9 @@ impl YouTubeProvider {
             "hl": "en",
             "gl": "US"
         });
+        if let Some(visitor) = active_visitor.as_deref() {
+            client_obj["visitorData"] = Value::String(visitor.to_owned());
+        }
         if let Some(map) = client_obj.as_object_mut() {
             map.extend(client_device_fields(client));
         }
@@ -202,6 +330,23 @@ impl YouTubeProvider {
         }
         if let Some(referer) = headers.get("Referer") {
             request = request.header("Referer", referer);
+        }
+        if let Some(cookie) = active_cookie.as_deref() {
+            // Match Android YouTubeInnertubeResolver.kt: send Cookie + SAPISIDHASH on web-shaped clients
+            // (avoid sending browser cookies to mobile/VR clients that reject or distrust them).
+            if matches!(client, "WEB_REMIX" | "WEB" | "TVHTML5") {
+                request = request.header("Cookie", cookie);
+                if let Some(sapisid) = extract_sapisid(cookie) {
+                    let auth_origin = headers.get("Origin").map(String::as_str).unwrap_or(host);
+                    request = request.header(
+                        "Authorization",
+                        generate_sapisid_hash(&sapisid, auth_origin),
+                    );
+                }
+            }
+        }
+        if let Some(visitor) = active_visitor.as_deref() {
+            request = request.header("X-Goog-Visitor-Id", visitor);
         }
         Ok(request.send().await?.error_for_status()?.json().await?)
     }

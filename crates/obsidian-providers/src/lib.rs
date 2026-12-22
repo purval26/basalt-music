@@ -1863,8 +1863,12 @@ mod tests {
     }
 }
 pub use providers::youtube::{
+    cookie_override as youtube_cookie,
     opus_streams_enabled as youtube_opus_enabled,
     po_token_override as youtube_po_token,
+    set_cookie_override as set_youtube_cookie,
     set_opus_streams_enabled as set_youtube_opus_enabled,
     set_po_token_override as set_youtube_po_token,
+    set_visitor_data_override as set_youtube_visitor_data,
+    visitor_data_override as youtube_visitor_data,
 };

@@ -4069,8 +4069,18 @@ fn clear_auth_bridges(
 ) -> auth_bridge::AuthBridgeStatus {
     auth.clear_all();
     auth_bridge::clear_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()));
-    if let Ok(mut cfg) = providers.config.write() {
+    let updated_config = providers.config.write().ok().map(|mut cfg| {
         cfg.monochrome_session = None;
+        cfg.clone()
+    });
+    if let Some(config) = updated_config {
+        if let Ok(mut resolver) = providers.resolver.write() {
+            *resolver = make_resolver(
+                &config,
+                Arc::clone(&providers.breaker),
+                Arc::clone(&providers.cooldowns),
+            );
+        }
     }
     auth.status(false)
 }

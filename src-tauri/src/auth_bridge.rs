@@ -274,12 +274,18 @@ impl AuthBridgeState {
 
 
     pub fn set_youtube_session(&self, cookie: Option<String>, visitor_data: Option<String>) {
+        let cleaned_cookie = cookie.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let cleaned_visitor = visitor_data
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty() && v != "null");
         if let Ok(mut g) = self.youtube_cookie.write() {
-            *g = cookie.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+            *g = cleaned_cookie.clone();
         }
         if let Ok(mut g) = self.youtube_visitor_data.write() {
-            *g = visitor_data.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty() && v != "null");
+            *g = cleaned_visitor.clone();
         }
+        obsidian_providers::set_youtube_cookie(cleaned_cookie);
+        obsidian_providers::set_youtube_visitor_data(cleaned_visitor);
     }
 
     pub fn get_youtube_cookie(&self) -> Option<String> {
@@ -311,7 +317,7 @@ impl AuthBridgeState {
     try {
       if (location.hostname !== 'music.youtube.com') return;
       var cookie = document.cookie || '';
-      if (!/(?:^|;s*)(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID)=/.test(cookie)) return;
+      if (!/(?:^|;\s*)(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID)=/.test(cookie)) return;
       var visitor = '';
       try {
         if (window.ytcfg && typeof window.ytcfg.get === 'function') {
@@ -678,6 +684,17 @@ impl AuthBridgeState {
         if !status.is_success() {
             return Err(format!("BotGuard JNN Create returned HTTP {status}"));
         }
+        let jnn_body = jnn_resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed to read BotGuard JNN Create response: {e}"))?;
+        let jnn_challenge: serde_json::Value = serde_json::from_str(&jnn_body)
+            .map_err(|e| format!("Invalid BotGuard JNN Create JSON payload: {e}"))?;
+        if !jnn_challenge.as_array().is_some_and(|arr| !arr.is_empty()) {
+            return Err("BotGuard JNN Create returned an empty challenge payload".to_owned());
+        }
+        let jnn_challenge_json = serde_json::to_string(&jnn_challenge)
+            .map_err(|e| format!("Failed to serialize BotGuard JNN challenge: {e}"))?;
 
         let (tx, rx) = oneshot::channel();
         {
@@ -691,6 +708,7 @@ impl AuthBridgeState {
 
         let init_script = format!(
             r#"(function () {{
+  window.__obsidianJnnChallenge = {jnn_challenge_json};
   if (window.__obsidianPoHook) return;
   window.__obsidianPoHook = true;
   var report = function (pot) {{
