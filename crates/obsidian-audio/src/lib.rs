@@ -6,6 +6,8 @@ mod engine;
 pub mod flac;
 pub mod flac_cache;
 pub mod local_scanner;
+pub mod tag_writer;
+pub use tag_writer::{build_id3v23_tag, build_vorbis_comment_payload, write_audio_tags, write_flac_tags, write_mp3_tags, AudioMetadata};
 pub use local_scanner::{infer_artist_title_from_stem, is_supported_audio_extension, scan_local_folder, LocalAudioEntry};
 pub mod output_policy;
 mod mixer;

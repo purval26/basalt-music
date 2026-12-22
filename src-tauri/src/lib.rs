@@ -1059,6 +1059,64 @@ async fn import_youtube_playlist(
     })
 }
 
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeShelf {
+    id: String,
+    title: String,
+    subtitle: String,
+    tracks: Vec<HistoryEntry>,
+}
+
+#[tauri::command]
+fn get_home_shelves(db: State<'_, Database>) -> Result<Vec<HomeShelf>, String> {
+    let history = db.get_recent_history(40).map_err(|e| e.to_string())?;
+    let mut shelves = Vec::new();
+    if !history.is_empty() {
+        let recent: Vec<HistoryEntry> = history.iter().take(12).cloned().collect();
+        shelves.push(HomeShelf {
+            id: "recent".to_owned(),
+            title: "Jump back in".to_owned(),
+            subtitle: "Recently played".to_owned(),
+            tracks: recent,
+        });
+        let mut heavy = history;
+        heavy.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms)));
+        let top: Vec<HistoryEntry> = heavy.into_iter().take(12).collect();
+        shelves.push(HomeShelf {
+            id: "heavy_rotation".to_owned(),
+            title: "On repeat".to_owned(),
+            subtitle: "Most played in your library".to_owned(),
+            tracks: top,
+        });
+    }
+    Ok(shelves)
+}
+
+#[tauri::command]
+async fn write_audio_file_tags(
+    file_path: String,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    year: Option<String>,
+    track_number: Option<String>,
+) -> Result<(), String> {
+    let meta = obsidian_audio::AudioMetadata {
+        title,
+        artist,
+        album: album.unwrap_or_default(),
+        year,
+        track_number,
+    };
+    tokio::task::spawn_blocking(move || {
+        obsidian_audio::write_audio_tags(std::path::Path::new(&file_path), &meta)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn scan_local_music_folder(
     folder_path: String,
@@ -3118,6 +3176,8 @@ pub fn run() {
             import_spotify_playlist,
             import_youtube_playlist,
             scan_local_music_folder,
+            get_home_shelves,
+            write_audio_file_tags,
             get_search_suggestions,
             resolve_and_play,
             queue_remote_next,
