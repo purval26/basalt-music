@@ -158,8 +158,8 @@ export function RangeSlider({
           stretchX: 1,
           stretchY: 1,
           shiftX: 0,
-          frostCenter: '#ffffff',
-          frostEdge: '#e9ebef',
+          frostCenter: '#c2baae',
+          frostEdge: '#aea69b',
         }
       }
       return {
@@ -171,9 +171,9 @@ export function RangeSlider({
         stretchX: 1 + Math.abs(s.stretch),
         stretchY: 1 - Math.abs(s.stretch) * 0.45,
         shiftX: s.stretch * -60,
-        // The resting thumb is a white pill in both themes; it turns to glass only while held.
-        frostCenter: '#ffffff',
-        frostEdge: '#e9ebef',
+        // Golden resting thumb pill matching MoltenOrange; turns to clear glass while held.
+        frostCenter: '#c2baae',
+        frostEdge: '#aea69b',
       }
     },
   })

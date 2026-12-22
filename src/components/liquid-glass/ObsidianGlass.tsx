@@ -217,7 +217,7 @@ export function ObsidianGlassSwitch({
 }) {
   const mode = useGlassMode();
   if (mode === "liquid_glass") {
-    return <Switch checked={checked} onChange={onChange} label="" theme="dark" size="sm" />;
+    return <Switch checked={checked} onChange={onChange} label="" theme="dark" color="#aea69b" size="sm" />;
   }
   return (
     <button
@@ -258,6 +258,7 @@ export function ObsidianGlassSlider({
         step={step}
         label={label}
         theme="dark"
+        color="#ffffff"
         size="sm"
         onChange={onChange}
       />

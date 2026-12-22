@@ -168,6 +168,7 @@ function ToggleRow({
           onChange={onChange}
           label=""
           theme="dark"
+          color="#aea69b"
           size="sm"
         />
       ) : (
@@ -490,6 +491,7 @@ export function ProfileSettingsView({
                             step={0.5}
                             label="Crossfade (s)"
                             theme="dark"
+                            color="#ffffff"
                             size="sm"
                             onChange={(sec) => onCrossfadeMsChange(Math.round(sec * 1000))}
                           />
