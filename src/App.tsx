@@ -11,6 +11,34 @@ import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
 import { LocalLibraryPanel } from "./LocalLibraryPanel";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
+import { NowPlayingSheet } from "./NowPlayingSheet";
+import {
+  IconClose,
+  IconDownload,
+  IconExpand,
+  IconHeart,
+  IconHome,
+  IconLayers,
+  IconLibrary,
+  IconLyrics,
+  IconMax,
+  IconMin,
+  IconMoon,
+  IconNext,
+  IconPause,
+  IconPlay,
+  IconPlus,
+  IconPrev,
+  IconQueue,
+  IconRepeat,
+  IconRestore,
+  IconSearch,
+  IconShuffle,
+  IconSparkle,
+  IconStop,
+  IconVolume,
+  IconWaveform,
+} from "./Icons";
 
 type TrackInfo = {
   sample_rate: number;
@@ -167,6 +195,7 @@ export default function App() {
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
   const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
   const [isMaximized, setIsMaximized] = useState(false);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
@@ -950,6 +979,15 @@ export default function App() {
     setRightPanel((prev) => (prev === panel ? null : panel));
   }
 
+  useEffect(() => {
+    if (!nowPlayingOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNowPlayingOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [nowPlayingOpen]);
+
   const activeQueueIndex = queueSnapshot
     ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
     : -1;
@@ -981,15 +1019,19 @@ export default function App() {
         </div>
 
         <div className="window-actions">
-          <button aria-label="Minimize" title="Minimize to taskbar" onClick={() => void minimizeWindow()}>−</button>
+          <button aria-label="Minimize" title="Minimize to taskbar" onClick={() => void minimizeWindow()}>
+            <IconMin size={14} />
+          </button>
           <button
             aria-label={isMaximized ? "Restore" : "Maximize"}
             title={isMaximized ? "Restore" : "Maximize"}
             onClick={() => void toggleMaximizeWindow()}
           >
-            {isMaximized ? "❐" : "□"}
+            {isMaximized ? <IconRestore size={12} /> : <IconMax size={12} />}
           </button>
-          <button className="close" aria-label="Close to tray" title="Close to system tray" onClick={releaseWindow}>×</button>
+          <button className="close" aria-label="Close to tray" title="Close to system tray" onClick={releaseWindow}>
+            <IconClose size={14} />
+          </button>
         </div>
       </header>
 
@@ -998,11 +1040,11 @@ export default function App() {
           <nav className="nav-list">
             {(
               [
-                { id: "home", label: "Home", icon: "⌂" },
-                { id: "search", label: "Search", icon: "⌕" },
-                { id: "library", label: "Library", icon: "▤" },
-                { id: "audio", label: "Audio & DSP", icon: "◈" },
-                { id: "sources", label: "Sources & Sync", icon: "⇄" },
+                { id: "home", label: "Home", Icon: IconHome },
+                { id: "search", label: "Search", Icon: IconSearch },
+                { id: "library", label: "Library", Icon: IconLibrary },
+                { id: "audio", label: "Audio & DSP", Icon: IconWaveform },
+                { id: "sources", label: "Sources & Sync", Icon: IconLayers },
               ] as const
             ).map((item) => (
               <button
@@ -1013,7 +1055,7 @@ export default function App() {
                   if (item.id === "library") void refreshLibrary();
                 }}
               >
-                <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+                <span className="nav-icon" aria-hidden="true"><item.Icon size={17} /></span>
                 <span>{item.label}</span>
               </button>
             ))}
@@ -1032,7 +1074,7 @@ export default function App() {
                 void refreshLibrary();
               }}
             >
-              +
+              <IconPlus size={13} />
             </button>
           </div>
           <div className="rail-playlists">
@@ -1212,9 +1254,9 @@ export default function App() {
                           </button>
                           {!isBrowseEntity(candidate) && (
                             <>
-                              <button className="result-queue" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}>♥</button>
-                              <button className="result-queue" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}>↓</button>
-                              <button className="result-queue" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}>+</button>
+                              <button className="result-queue icon-only" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}><IconHeart size={15} /></button>
+                              <button className="result-queue icon-only" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}><IconDownload size={15} /></button>
+                              <button className="result-queue icon-only" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}><IconPlus size={15} /></button>
                               <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
                               <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
                               <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
@@ -1630,7 +1672,7 @@ export default function App() {
                   Lyrics
                 </button>
               </div>
-              <button className="inspector-close" aria-label="Close inspector" onClick={() => setRightPanel(null)}>×</button>
+              <button className="inspector-close" aria-label="Close inspector" onClick={() => setRightPanel(null)}><IconClose size={15} /></button>
             </div>
 
             <div className="inspector-body">
@@ -1734,8 +1776,8 @@ export default function App() {
         <div className="dock-track">
           <button
             className="dock-art-wrap"
-            title="Show artwork & Spotify Canvas in inspector"
-            onClick={() => toggleRightPanel("now_playing")}
+            title="Expand full-screen Now Playing"
+            onClick={() => setNowPlayingOpen(true)}
           >
             {canvasEnabled && canvasUrl ? (
               <video className="dock-canvas" src={canvasUrl} autoPlay loop muted playsInline />
@@ -1748,15 +1790,18 @@ export default function App() {
                 placeholderClassName="dock-art-placeholder"
               />
             )}
+            <span className="dock-art-expand" aria-hidden="true">
+              <IconExpand size={14} />
+            </span>
           </button>
-          <div className="dock-meta">
-            <strong title={currentTrack?.title || "Nothing Playing"}>
+          <button className="dock-meta dock-meta-btn" onClick={() => setNowPlayingOpen(true)} title="Open full-screen player">
+            <strong>
               {currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Nothing Playing")}
             </strong>
             <small>
               {currentTrack?.artist || (snapshot.track ? `${snapshot.track.sample_rate.toLocaleString()} Hz` : "Select a track to begin")}
             </small>
-          </div>
+          </button>
         </div>
 
         <div className="dock-center">
@@ -1767,7 +1812,7 @@ export default function App() {
               onClick={() => void mutateQueue("toggle_shuffle")}
               disabled={!queueSnapshot?.entries.length}
             >
-              ⇄
+              <IconShuffle size={15} />
             </button>
             <button
               className="dock-icon-btn"
@@ -1775,11 +1820,11 @@ export default function App() {
               onClick={() => void mutateQueue("skip_previous")}
               disabled={!queueSnapshot?.entries.length}
             >
-              ‹‹
+              <IconPrev size={16} />
             </button>
             {snapshot.state === "playing" ? (
               <button className="dock-play-btn" onClick={() => void runCommand("pause")} aria-label="Pause" title="Pause (Space)">
-                Ⅱ
+                <IconPause size={16} />
               </button>
             ) : (
               <button
@@ -1789,7 +1834,7 @@ export default function App() {
                 title="Play / Resume (Space)"
                 disabled={!snapshot.track && !path.trim()}
               >
-                ▶
+                <IconPlay size={16} />
               </button>
             )}
             <button
@@ -1798,7 +1843,7 @@ export default function App() {
               onClick={() => void mutateQueue("skip_next")}
               disabled={!queueSnapshot?.entries.length}
             >
-              ››
+              <IconNext size={16} />
             </button>
             <button
               className={`dock-icon-btn${(queueSnapshot?.repeatMode ?? 0) > 0 ? " active" : ""}`}
@@ -1806,7 +1851,7 @@ export default function App() {
               onClick={() => void mutateQueue("toggle_repeat")}
               disabled={!queueSnapshot?.entries.length}
             >
-              {queueSnapshot?.repeatMode === 1 ? "↻1" : "↻"}
+              <IconRepeat size={15} one={queueSnapshot?.repeatMode === 1} />
             </button>
             <button
               className="dock-icon-btn"
@@ -1814,7 +1859,7 @@ export default function App() {
               onClick={() => void runCommand("stop")}
               disabled={!snapshot.track}
             >
-              ■
+              <IconStop size={13} />
             </button>
           </div>
 
@@ -1846,44 +1891,52 @@ export default function App() {
 
         <div className="dock-utils">
           <button
-            className={`dock-chip${canvasEnabled && canvasUrl ? " active" : ""}`}
-            title={canvasStatus.reason || (canvasUrl ? "Toggle Spotify Canvas" : "Show Spotify Canvas & Artwork")}
+            className={`dock-icon-btn${canvasEnabled && canvasUrl ? " active" : ""}`}
+            title={canvasStatus.reason || (canvasUrl ? "Toggle Spotify Canvas" : "Show Canvas & Artwork")}
             onClick={() => {
-              if (canvasStatus.needsAuth) {
-                setRightPanel("now_playing");
-              } else {
+              if (canvasStatus.needsAuth) setRightPanel("now_playing");
+              else {
                 setCanvasEnabled((v) => !v);
-                setRightPanel("now_playing");
+                setNowPlayingOpen(true);
               }
             }}
           >
-            {canvasUrl && canvasEnabled ? "Canvas ●" : "Canvas"}
+            <IconSparkle size={16} />
           </button>
           <button
             className={`dock-chip${sleepRemaining > 0 ? " active" : ""}`}
             title="Cycle Sleep Timer (Off → 15m → 30m → 60m)"
             onClick={cycleSleepTimer}
           >
-            {sleepRemaining > 0 ? `${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")}` : "Sleep"}
+            <IconMoon size={14} />
+            {sleepRemaining > 0 && <span>{Math.floor(sleepRemaining / 60)}:{String(sleepRemaining % 60).padStart(2, "0")}</span>}
           </button>
           <button
-            className={`dock-chip${rightPanel === "lyrics" ? " active" : ""}`}
+            className={`dock-icon-btn${rightPanel === "lyrics" ? " active" : ""}`}
             title="Toggle Lyrics inspector"
             onClick={() => toggleRightPanel("lyrics")}
           >
-            Lyrics
+            <IconLyrics size={16} />
           </button>
           <button
-            className={`dock-chip${rightPanel === "queue" ? " active" : ""}`}
+            className={`dock-icon-btn${rightPanel === "queue" ? " active" : ""}`}
             title="Toggle Queue inspector"
             onClick={() => toggleRightPanel("queue")}
           >
-            Queue
+            <IconQueue size={16} />
+          </button>
+          <button
+            className="dock-icon-btn"
+            title="Expand full-screen Now Playing"
+            onClick={() => setNowPlayingOpen(true)}
+          >
+            <IconExpand size={15} />
           </button>
           <div className="dock-volume">
-            <span aria-hidden="true">VOL</span>
+            <IconVolume size={15} muted={volume <= 0.001} />
             <input
               aria-label="Volume"
+              className="obsidian-range"
               type="range"
               min={0}
               max={1}
@@ -1891,10 +1944,47 @@ export default function App() {
               value={volume}
               onChange={(event) => changeVolume(Number(event.target.value))}
             />
-            <span>{Math.round(volume * 100)}%</span>
           </div>
         </div>
       </footer>
+
+      <NowPlayingSheet
+        open={nowPlayingOpen}
+        onClose={() => setNowPlayingOpen(false)}
+        track={currentTrack}
+        state={snapshot.state}
+        positionMs={snapshot.position_ms}
+        durationMs={maxDuration}
+        seekValue={shownPosition}
+        volume={volume}
+        providerBadge={providerBadge}
+        canvasEnabled={canvasEnabled}
+        canvasUrl={canvasUrl}
+        canvasStatus={canvasStatus}
+        onToggleCanvas={() => setCanvasEnabled((v) => !v)}
+        onOpenSources={() => setActiveNav("sources")}
+        onSeekChange={(ms) => {
+          setPendingSeek(null);
+          setSeekDraft(ms);
+        }}
+        onSeekCommit={(ms) => commitSeek(ms)}
+        onVolumeChange={changeVolume}
+        onPlayPause={() => {
+          if (snapshot.state === "playing") void runCommand("pause");
+          else void runCommand("resume");
+        }}
+        onPrev={() => void mutateQueue("skip_previous")}
+        onNext={() => void mutateQueue("skip_next")}
+        shuffled={Boolean(queueSnapshot?.shuffled)}
+        repeatMode={queueSnapshot?.repeatMode ?? 0}
+        onToggleShuffle={() => void mutateQueue("toggle_shuffle")}
+        onToggleRepeat={() => void mutateQueue("toggle_repeat")}
+        queueEntries={queueSnapshot?.entries ?? []}
+        activeQueueIndex={activeQueueIndex}
+        onJumpQueue={(index) => void mutateQueue("jump_to_queue_item", { index })}
+        formatTime={formatTime}
+        onDirectSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
+      />
     </div>
   );
 }
