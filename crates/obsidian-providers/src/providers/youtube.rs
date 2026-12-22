@@ -1323,6 +1323,59 @@ impl MusicProvider for YouTubeProvider {
             .await?;
         Ok(parse_home_page(&response))
     }
+    async fn get_user_playlists(&self) -> Result<Vec<TrackCandidate>, ProviderError> {
+        if cookie_override().is_none() {
+            return Ok(Vec::new());
+        }
+        let (name, version, client_id) = CLIENTS[4];
+        let mut results = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for browse_id in ["FEmusic_library_landing", "FEmusic_liked_playlists"] {
+            let mut visited = std::collections::HashSet::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..6 {
+                let body = if let Some(ref token) = cursor {
+                    serde_json::json!({ "continuation": token })
+                } else {
+                    serde_json::json!({ "browseId": browse_id })
+                };
+                let Ok(response) = self
+                    .call("browse", body, name, version, client_id, "")
+                    .await
+                else {
+                    break;
+                };
+                let page = parse_home_page(&response);
+                for section in page.sections {
+                    for item in section.items {
+                        let raw_id = if !item.provider_id.is_empty() {
+                            item.provider_id.as_str()
+                        } else {
+                            item.id.as_str()
+                        };
+                        let clean_id = raw_id.strip_prefix("VL").unwrap_or(raw_id).trim();
+                        let is_playlist = item.item_type.as_deref() == Some("playlist")
+                            || raw_id.starts_with("VL")
+                            || raw_id.starts_with("PL")
+                            || raw_id.starts_with("RDCLAK");
+                        if is_playlist
+                            && !clean_id.is_empty()
+                            && seen.insert(clean_id.to_owned())
+                        {
+                            results.push(item);
+                        }
+                    }
+                }
+                let next = page.continuation_token.filter(|t| !t.trim().is_empty());
+                match next {
+                    Some(token) if visited.insert(token.clone()) => cursor = Some(token),
+                    _ => break,
+                }
+            }
+        }
+        Ok(results)
+    }
     async fn browse_category(
         &self,
         browse_id: &str,

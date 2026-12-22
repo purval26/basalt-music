@@ -211,6 +211,7 @@ export default function App() {
   const [isMusicExpanded, setIsMusicExpanded] = useState(false);
   const [glassMode, setGlassMode] = useState<GlassMode>(() => loadObsidianSettings().glassMode || "liquid_glass");
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [ytPlaylists, setYtPlaylists] = useState<Candidate[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
@@ -249,6 +250,9 @@ export default function App() {
       setSearchHistory(sHist);
       setDownloads(dls);
       void invoke<FlacCacheStats>("get_flac_cache_stats").then(setFlacCache).catch(() => {});
+      void invoke<Candidate[]>("get_youtube_library_playlists")
+        .then(setYtPlaylists)
+        .catch(() => setYtPlaylists([]));
       const nextId = targetPlaylistId ?? (pls.some((p) => p.id === selectedPlaylistId) ? selectedPlaylistId : pls[0]?.id ?? null);
       setSelectedPlaylistId(nextId);
       if (nextId !== null) {
@@ -1672,6 +1676,33 @@ export default function App() {
                             <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
                           </div>
                         ))}
+                      </div>
+                    )}
+                    {ytPlaylists.length > 0 && (
+                      <div className="yt-playlists-section" style={{ marginTop: 20 }}>
+                        <div className="ps-section-title" style={{ marginBottom: 8 }}>YOUTUBE MUSIC PLAYLISTS</div>
+                        <div className="library-list">
+                          {ytPlaylists.map((pl) => (
+                            <div className="library-row" key={pl.provider_id || pl.id}>
+                              <button
+                                className="result-play"
+                                onClick={() => {
+                                  setActiveNav("search");
+                                  void openEntityDetail({ ...pl, item_type: "playlist" });
+                                }}
+                              >
+                                <span className="row-with-art">
+                                  <TrackArt src={pl.thumbnail_url} source={pl.source_kind} title={pl.title} />
+                                  <span className="row-text">
+                                    <strong>{pl.title}</strong>
+                                    <small>{pl.artist || "YouTube Music Playlist"}</small>
+                                  </span>
+                                </span>
+                                <span>OPEN →</span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>

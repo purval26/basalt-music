@@ -321,6 +321,9 @@ pub trait MusicProvider: Send + Sync {
     ) -> Result<RemoteHomePage, ProviderError> {
         Ok(RemoteHomePage::default())
     }
+    async fn get_user_playlists(&self) -> Result<Vec<TrackCandidate>, ProviderError> {
+        Ok(Vec::new())
+    }
     async fn browse_category(
         &self,
         browse_id: &str,
@@ -1290,6 +1293,13 @@ impl SourceResolver {
             .get_home_page(params, continuation)
             .await
             .unwrap_or_default()
+    }
+
+    pub async fn get_user_playlists(&self) -> Vec<TrackCandidate> {
+        let Some(provider) = self.youtube_provider() else {
+            return Vec::new();
+        };
+        provider.get_user_playlists().await.unwrap_or_default()
     }
 
     pub async fn browse_category(

@@ -1695,8 +1695,13 @@ async fn get_home_shelves(
 async fn get_remote_home_page(
     params: Option<String>,
     continuation: Option<String>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
 ) -> Result<obsidian_providers::RemoteHomePage, String> {
+    // Only fetch YouTube Music home screen data when signed in with an active YouTube cookie.
+    if !auth.status(false).youtube_logged_in {
+        return Ok(obsidian_providers::RemoteHomePage::default());
+    }
     let resolver = Arc::clone(
         &*providers
             .resolver
@@ -1706,6 +1711,23 @@ async fn get_remote_home_page(
     Ok(resolver
         .get_home_page(params.as_deref(), continuation.as_deref())
         .await)
+}
+
+#[tauri::command]
+async fn get_youtube_library_playlists(
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    providers: State<'_, ProviderState>,
+) -> Result<Vec<obsidian_providers::TrackCandidate>, String> {
+    if !auth.status(false).youtube_logged_in {
+        return Ok(Vec::new());
+    }
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    Ok(resolver.get_user_playlists().await)
 }
 
 #[tauri::command]
@@ -4345,6 +4367,7 @@ pub fn run() {
             scan_local_music_folder,
             get_home_shelves,
             get_remote_home_page,
+            get_youtube_library_playlists,
             write_audio_file_tags,
             get_search_suggestions,
             resolve_and_play,

@@ -104,6 +104,7 @@ export function HomeView({
   onGoProfile,
 }: Props) {
   const [shelves, setShelves] = useState<HomeShelf[]>([]);
+  const [remoteShelves, setRemoteShelves] = useState<HomeShelf[]>([]);
   const [remoteChips, setRemoteChips] = useState<HomeChip[]>([]);
   const [filteredShelves, setFilteredShelves] = useState<HomeShelf[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,9 +127,31 @@ export function HomeView({
       .finally(() => {
         if (active) setLoading(false);
       });
+    // Only returns YouTube Music home data when signed in with an active YT cookie.
     invoke<RemoteHomePage>("get_remote_home_page", { params: null, continuation: null })
       .then((page) => {
-        if (active && page.chips.length > 0) setRemoteChips(page.chips);
+        if (!active) return;
+        if (page.chips.length > 0) setRemoteChips(page.chips);
+        const mapped: HomeShelf[] = page.sections
+          .map((sec) => ({
+            id: sec.id,
+            title: sec.title,
+            subtitle: sec.subtitle || "YouTube Music",
+            tracks: sec.items
+              .filter((i) => i.video_id || (i.item_type ?? "song") === "song" || i.item_type === "video")
+              .slice(0, 12)
+              .map((i) => ({
+                video_id: i.video_id || i.provider_id,
+                title: i.title,
+                uploader: i.artist,
+                thumbnail_url: i.thumbnail_url ?? "",
+                play_count: 1,
+                last_source: i.source_kind,
+                timestamp_ms: 0,
+              })),
+          }))
+          .filter((s) => s.tracks.length > 0);
+        setRemoteShelves(mapped);
       })
       .catch(() => {});
     invoke<{
@@ -150,7 +173,7 @@ export function HomeView({
     else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source, track.thumbnail_url);
   };
 
-  const displayedShelves = filteredShelves ?? shelves;
+  const displayedShelves = filteredShelves ?? [...remoteShelves, ...shelves];
   const recentTracks = displayedShelves[0]?.tracks ?? [];
   const heroTracks = recentTracks.slice(0, 8);
   const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
