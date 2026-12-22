@@ -861,7 +861,7 @@ struct PlaylistImportResult {
     reconciliation: ImportReconciliation,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CanvasFetchResponse {
     url: Option<String>,
