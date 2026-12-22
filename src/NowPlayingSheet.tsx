@@ -158,17 +158,19 @@ export function NowPlayingSheet({
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
 
-  // 1:1 PlayerMorphController + lyricsAnimProgressState driven by requestAnimationFrame
+  // 1:1 PlayerMorphController + lyricsAnimProgressState driven by requestAnimationFrame (DOM-ref driven to avoid 60fps React re-renders)
   const [mounted, setMounted] = useState(open);
   const [expansionProgress, setExpansionProgress] = useState(open ? 1 : 0);
-  const [lyricsProgressRaw, setLyricsProgressRaw] = useState(open ? 1 : 0);
   const [isCollapsingToDock, setIsCollapsingToDock] = useState(false);
+  const [isLyricsVisible, setIsLyricsVisible] = useState(open);
 
   const expansionRef = useRef(open ? 1 : 0);
   const expansionRafRef = useRef<number | null>(null);
   const lyricsValRef = useRef(open ? 1 : 0);
   const lyricsVelRef = useRef(0);
   const lyricsRafRef = useRef<number | null>(null);
+  const sheetGridRef = useRef<HTMLDivElement | null>(null);
+  const sidePanelSlotRef = useRef<HTMLDivElement | null>(null);
   const entryModeRef = useRef<MiniPlayerEntryMode>("PILL_WITH_TABS");
   const startRectRef = useRef<MorphRect>({
     left: 0,
@@ -328,6 +330,23 @@ export function NowPlayingSheet({
     };
   }, [open]);
 
+  const applyLyricsDomStyles = (rawProgress: number, expProgress: number) => {
+    const p = computeCoupledLyricsProgress(rawProgress, expProgress);
+    const visible = (sideOpen && !isCollapsingToDock && open) || (rawProgress > 0.005 && expProgress > 0.78);
+    const gridEl = sheetGridRef.current;
+    if (gridEl) {
+      gridEl.style.gridTemplateColumns = visible
+        ? `minmax(340px, 440px) minmax(0, ${p.toFixed(3)}fr)`
+        : "minmax(0, 940px)";
+      gridEl.style.gap = `${Math.round(52 * p)}px`;
+    }
+    const slotEl = sidePanelSlotRef.current;
+    if (slotEl) {
+      slotEl.style.opacity = p.toFixed(3);
+      slotEl.style.transform = `translate3d(${((1 - p) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, p).toFixed(3)})`;
+    }
+  };
+
   // Exact PlayerScreen.kt lyricsAnimProgressState:
   // - Collapsing to dock: tween(100ms, FastOutSlowInEasing)
   // - Standard open/close: spring(dampingRatio = 0.98, stiffness = 600)
@@ -338,6 +357,15 @@ export function NowPlayingSheet({
       lyricsRafRef.current = null;
     }
     const target = effectiveLyricsOpen ? 1 : 0;
+    const syncVisibility = (val: number) => {
+      const nextVisible = effectiveLyricsOpen || (val > 0.005 && expansionRef.current > 0.78);
+      setIsLyricsVisible((prev) => (prev === nextVisible ? prev : nextVisible));
+    };
+
+    if (effectiveLyricsOpen) {
+      syncVisibility(lyricsValRef.current);
+    }
+
     if (isCollapsingToDock) {
       const startVal = lyricsValRef.current;
       const startTime = performance.now();
@@ -347,7 +375,8 @@ export function NowPlayingSheet({
         const next = lerpFloat(startVal, target, eased);
         lyricsValRef.current = next;
         lyricsVelRef.current = 0;
-        setLyricsProgressRaw(next);
+        applyLyricsDomStyles(next, expansionRef.current);
+        syncVisibility(next);
         if (t < 1) {
           lyricsRafRef.current = window.requestAnimationFrame(tick);
         } else {
@@ -365,7 +394,10 @@ export function NowPlayingSheet({
       const res = stepSpring(lyricsValRef.current, lyricsVelRef.current, target, 0.98, 600, dt);
       lyricsValRef.current = res.value;
       lyricsVelRef.current = res.velocity;
-      setLyricsProgressRaw(res.value);
+      applyLyricsDomStyles(res.value, expansionRef.current);
+      if (res.settled || res.value <= 0.005) {
+        syncVisibility(res.value);
+      }
       if (!res.settled) {
         lyricsRafRef.current = window.requestAnimationFrame(tick);
       } else {
@@ -444,8 +476,11 @@ export function NowPlayingSheet({
     prevTrackIdRef.current = trackKey;
   }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
 
-  const isLyricsVisible =
-    effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
+  // Sync coupled side-panel DOM styles whenever expansionProgress or visibility changes
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    applyLyricsDomStyles(lyricsValRef.current, expansionProgress);
+  }, [mounted, isLyricsVisible, expansionProgress]);
 
   // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
   useLayoutEffect(() => {
@@ -560,7 +595,7 @@ export function NowPlayingSheet({
     FLUID_MORPH_CURVE,
     phaseProgress(expansionProgress, 0.0, 0.55),
   );
-  const lyricsProgress = computeCoupledLyricsProgress(lyricsProgressRaw, expansionProgress);
+  const lyricsProgress = computeCoupledLyricsProgress(lyricsValRef.current, expansionProgress);
 
   // Shared-element artwork flight layer (PlayerScreen.kt:11869-11904)
   const isArtFlying = expansionProgress < 0.995;
@@ -770,6 +805,7 @@ export function NowPlayingSheet({
 
       {/* Main Desktop Stage: artwork left + controls right when closed; stacked left + glass panel right when open */}
       <div
+        ref={sheetGridRef}
         className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
         style={{
           gridTemplateColumns: isLyricsVisible
@@ -1140,16 +1176,15 @@ export function NowPlayingSheet({
         </div>
 
         {isLyricsVisible && (
-          <ObsidianGlassCard
-            className="np-sheet-right"
-            tint={0.04}
-            blur={14}
+          <div
+            ref={sidePanelSlotRef}
+            className="np-sheet-right-slot"
             style={{
               opacity: lyricsProgress,
               transform: `translate3d(${((1 - lyricsProgress) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, lyricsProgress).toFixed(3)})`,
-              filter: lyricsProgress < 0.99 ? `blur(${((1 - lyricsProgress) * 10).toFixed(1)}px)` : undefined,
             }}
           >
+          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14}>
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"
@@ -1222,6 +1257,7 @@ export function NowPlayingSheet({
               </div>
             </div>
           </ObsidianGlassCard>
+          </div>
         )}
       </div>
       </div>
