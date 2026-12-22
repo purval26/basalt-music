@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { IconHome, IconLibrary, IconNext, IconPause, IconPlay, IconSearch, IconUser } from "../Icons";
+import {
+  IconFastForward,
+  IconHomeFilled,
+  IconLibraryFilled,
+  IconPause,
+  IconPlay,
+  IconSearchFilled,
+  IconUserFilled,
+} from "../Icons";
 import { TrackArt } from "../TrackArt";
 import { GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
 import { GlassLens } from "./liquid-glass/glass-lens";
@@ -10,14 +18,14 @@ export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sourc
 export interface DockNavItem {
   id: "home" | "search" | "library" | "profile";
   title: string;
-  Icon: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>;
+  Icon: React.ComponentType<{ size?: number; className?: string }>;
 }
 
 const NAV_ITEMS: DockNavItem[] = [
-  { id: "home", title: "Home", Icon: IconHome },
-  { id: "search", title: "Search", Icon: IconSearch },
-  { id: "library", title: "Library", Icon: IconLibrary },
-  { id: "profile", title: "Profile", Icon: IconUser },
+  { id: "home", title: "Home", Icon: IconHomeFilled },
+  { id: "search", title: "Search", Icon: IconSearchFilled },
+  { id: "library", title: "Library", Icon: IconLibraryFilled },
+  { id: "profile", title: "Profile", Icon: IconUserFilled },
 ];
 
 const MINI_PLAYER_RING_STEPS = 240;
@@ -27,29 +35,29 @@ const CIRCLE_SIZE_PX = 58;
 const DOCK_GLASS_OPTICS: GlassOptics = {
   bendMode: "radial",
   borderColor: "#ffffff",
-  borderAlpha: 0.35,
-  borderWidth: 0.95,
+  borderAlpha: 0.20,
+  borderWidth: 0.85,
   outlineColor: "#000000",
-  outlineAlpha: 0.22,
+  outlineAlpha: 0.30,
   outlineWidth: 0.2,
   frostMix: 1,
   frostEdge: 1,
-  saturation: 1.6,
-  refraction: 1.1,
-  bendDepth: 0.72,
+  saturation: 1.55,
+  refraction: 1.05,
+  bendDepth: 0.68,
   bendCurve: 11,
-  dispersion: 0.04,
+  dispersion: 0.03,
   magnify: 0,
-  light: 0.25,
+  light: 0.22,
   cursorLight: true,
   shadow: 0,
   dark: {
-    tintColor: "#141418",
-    tint: 0.50,
+    tintColor: "#0c0c10",
+    tint: 0.56,
     borderColor: "#ffffff",
-    borderAlpha: 0.38,
+    borderAlpha: 0.24,
     outlineColor: "#000000",
-    outlineAlpha: 0.24,
+    outlineAlpha: 0.32,
   },
 };
 
@@ -245,19 +253,19 @@ export function BottomNavigationDock({
                     onClick={() => onSelectNav(item.id)}
                     className={`relative inline-flex h-full flex-1 min-w-0 cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] [&_svg]:shrink-0 ${
                       isActive
-                        ? "text-[#F0EBE1] [[data-glass-traveling]_&]:text-neutral-400"
-                        : "text-neutral-400 hover:text-white"
+                        ? "text-white [[data-glass-traveling]_&]:text-[#8A8A93]"
+                        : "text-[#8A8A93] hover:text-white"
                     }`}
                   >
                     {isActive && (
                       <span
                         aria-hidden="true"
                         data-glass-highlight=""
-                        className="absolute inset-0 rounded-full bg-white/15 dark:bg-neutral-700/85 [[data-glass-moving]_&]:opacity-0"
+                        className="absolute inset-0 rounded-full bg-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] [[data-glass-moving]_&]:opacity-0"
                       />
                     )}
                     <span className="relative z-20 inline-flex items-center justify-center gap-1.5">
-                      <Icon size={22} strokeWidth={isActive ? 2.15 : 1.75} />
+                      <Icon size={22} />
                       {showTabLabels && (
                         <span className="text-[13px] font-bold tracking-tight">
                           {item.title}
@@ -298,7 +306,7 @@ export function BottomNavigationDock({
               );
             })}
             <span className="dock-fan-active-icon">
-              <activeItem.Icon size={24} strokeWidth={2.15} />
+              <activeItem.Icon size={24} />
             </span>
           </button>
         </div>
@@ -421,7 +429,7 @@ export function BottomNavigationDock({
                   onNext();
                 }}
               >
-                <IconNext size={22} />
+                <IconFastForward size={24} />
               </button>
             </div>
           </div>
