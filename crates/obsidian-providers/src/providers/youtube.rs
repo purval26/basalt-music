@@ -1233,6 +1233,130 @@ impl MusicProvider for YouTubeProvider {
         }
         Ok(None)
     }
+
+    async fn get_radio_tracks(
+        &self,
+        video_id: &str,
+        continuation_token: Option<&str>,
+    ) -> Result<SearchPage, ProviderError> {
+        let body = if let Some(tok) = continuation_token.filter(|t| !t.trim().is_empty()) {
+            serde_json::json!({ "continuation": tok })
+        } else {
+            serde_json::json!({
+                "videoId": video_id,
+                "playlistId": format!("RDAMVM{video_id}"),
+                "isAudioOnly": true,
+            })
+        };
+        let json = self
+            .innertube_post("next", body, "WEB_REMIX", "1.20260707.12.00", "67", "")
+            .await?;
+        let mut results = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        collect_radio_panel_items(&json, &mut results, &mut seen);
+        let continuation = find_continuation_token(&json);
+        Ok(SearchPage {
+            results,
+            continuation,
+        })
+    }
+}
+
+fn collect_radio_panel_items(
+    value: &Value,
+    out: &mut Vec<TrackCandidate>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(renderer) = map.get("playlistPanelVideoRenderer") {
+                if let Some(vid) = renderer["videoId"].as_str().map(str::trim) {
+                    if !vid.is_empty() && seen.insert(vid.to_owned()) {
+                        let title = renderer["title"]["runs"]
+                            .as_array()
+                            .and_then(|runs| runs.first())
+                            .and_then(|r| r["text"].as_str())
+                            .unwrap_or("Unknown")
+                            .trim()
+                            .to_owned();
+                        let byline_runs = renderer["longBylineText"]["runs"]
+                            .as_array()
+                            .or_else(|| renderer["shortBylineText"]["runs"].as_array());
+                        let mut artists = Vec::new();
+                        let mut album = String::new();
+                        let mut hit_dot = false;
+                        if let Some(runs) = byline_runs {
+                            for run in runs {
+                                let text = run["text"].as_str().unwrap_or("").trim();
+                                if text.is_empty() {
+                                    continue;
+                                }
+                                if text == "•" || text == "·" {
+                                    if !artists.is_empty() {
+                                        hit_dot = true;
+                                    }
+                                    continue;
+                                }
+                                if text == "," || text == "&" {
+                                    continue;
+                                }
+                                let browse_id = run["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                                    .as_str()
+                                    .unwrap_or("");
+                                if browse_id.starts_with("MPRE") || browse_id.starts_with("OLAK") {
+                                    if album.is_empty() {
+                                        album = text.to_owned();
+                                    }
+                                } else if !hit_dot {
+                                    artists.push(text.to_owned());
+                                }
+                            }
+                        }
+                        let artist = if artists.is_empty() {
+                            "Unknown Artist".to_owned()
+                        } else {
+                            artists.join(", ")
+                        };
+                        let duration_ms = renderer["lengthText"]["runs"]
+                            .as_array()
+                            .and_then(|runs| runs.first())
+                            .and_then(|r| r["text"].as_str())
+                            .map(parse_duration_ms)
+                            .unwrap_or(0);
+                        let thumbnail_url = renderer["thumbnail"]["thumbnails"]
+                            .as_array()
+                            .and_then(|t| t.last())
+                            .and_then(|t| t["url"].as_str())
+                            .map(ToOwned::to_owned);
+                        out.push(TrackCandidate {
+                            id: vid.to_owned(),
+                            title,
+                            artist,
+                            album,
+                            duration_ms,
+                            source_kind: SourceKind::YouTube,
+                            provider_id: vid.to_owned(),
+                            video_id: Some(vid.to_owned()),
+                            thumbnail_url,
+                            is_explicit: false,
+                            item_type: "song".into(),
+                            artist_id: None,
+                            album_id: None,
+                        });
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_radio_panel_items(child, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_radio_panel_items(item, out, seen);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

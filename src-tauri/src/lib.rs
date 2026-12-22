@@ -583,13 +583,18 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
     }
 
     let result = async {
-        let (snapshot, feedback, needs_more) = {
+        let (snapshot, feedback, continuation_token, needs_more) = {
             let guard = queue.manager.read().map_err(|_| "queue state unavailable")?;
             let snapshot = guard.snapshot();
             let current = guard.current_index().unwrap_or(0);
             let needs_more = guard.is_radio_mode()
                 && snapshot.entries.len().saturating_sub(current + 1) < 2;
-            (snapshot, guard.feedback_entries(), needs_more)
+            (
+                snapshot,
+                guard.feedback_entries(),
+                guard.continuation_token().map(ToOwned::to_owned),
+                needs_more,
+            )
         };
         if !needs_more {
             return Ok(0);
@@ -611,15 +616,20 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
                 .map_err(|_| "provider state unavailable")?;
             Arc::clone(&*guard)
         };
-        let search_query = if seed.artist.trim().is_empty() {
-            seed.title.trim().to_owned()
-        } else {
-            seed.artist.trim().to_owned()
-        };
-        if search_query.is_empty() {
-            return Ok(0);
-        }
-        let candidates = resolver.search(&search_query).await;
+        let seed_vid = seed
+            .video_id
+            .as_deref()
+            .or(Some(seed.provider_id.as_str()));
+        let radio_page = resolver
+            .get_radio_tracks(
+                seed_vid,
+                &seed.title,
+                &seed.artist,
+                continuation_token.as_deref(),
+            )
+            .await;
+        let next_continuation = radio_page.continuation;
+        let candidates = radio_page.results;
         let source: Vec<RecommendationTrack> = snapshot
             .entries
             .iter()
@@ -690,6 +700,7 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
         }
         let (added, updated) = {
             let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+            guard.set_continuation_token(next_continuation);
             let added = guard.append_radio_entries(entries);
             (added, guard.snapshot())
         };

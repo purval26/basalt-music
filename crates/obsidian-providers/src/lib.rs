@@ -255,6 +255,16 @@ pub trait MusicProvider: Send + Sync {
             "Browse details not supported by this provider".into(),
         ))
     }
+    async fn get_radio_tracks(
+        &self,
+        _video_id: &str,
+        _continuation_token: Option<&str>,
+    ) -> Result<SearchPage, ProviderError> {
+        Ok(SearchPage {
+            results: Vec::new(),
+            continuation: None,
+        })
+    }
     async fn resolve(
         &self,
         candidate: &TrackCandidate,
@@ -652,6 +662,87 @@ impl SourceResolver {
             ));
         };
         provider.browse_entity(trimmed, item_type).await
+    }
+
+    pub async fn get_radio_tracks(
+        &self,
+        seed_video_id: Option<&str>,
+        seed_title: &str,
+        seed_artist: &str,
+        continuation: Option<&str>,
+    ) -> SearchPage {
+        let yt_provider = self
+            .providers
+            .iter()
+            .find(|p| p.kind() == SourceKind::YouTube);
+        let clean_artist = {
+            let trimmed = seed_artist.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if trimmed.is_empty()
+                || lower == "youtube"
+                || lower == "unknown"
+                || lower == "unknown artist"
+                || lower == "obsidian music"
+            {
+                ""
+            } else {
+                trimmed
+            }
+        };
+        let is_yt_id = |id: &str| {
+            let t = id.trim();
+            t.len() == 11
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        };
+
+        if let (Some(yt), Some(vid)) = (yt_provider, seed_video_id) {
+            if is_yt_id(vid) {
+                if let Ok(page) = yt.get_radio_tracks(vid, continuation).await {
+                    if !page.results.is_empty() {
+                        return page;
+                    }
+                }
+            }
+        }
+
+        let query = if !seed_title.trim().is_empty() && !clean_artist.is_empty() {
+            format!("{} {}", seed_title.trim(), clean_artist)
+        } else if !clean_artist.is_empty() {
+            clean_artist.to_owned()
+        } else {
+            seed_title.trim().to_owned()
+        };
+        if query.is_empty() {
+            return SearchPage {
+                results: Vec::new(),
+                continuation: None,
+            };
+        }
+
+        // If the seed came from a non-YouTube provider, resolve its YouTube Music videoId first
+        // so we can still fetch real RDAMVM radio tracks.
+        if let Some(yt) = yt_provider {
+            if let Ok(yt_hits) = yt.search(&query).await {
+                if let Some(first_vid) = yt_hits
+                    .iter()
+                    .find_map(|c| c.video_id.as_deref().or(Some(c.provider_id.as_str())))
+                    .filter(|id| is_yt_id(id))
+                {
+                    if let Ok(page) = yt.get_radio_tracks(first_vid, None).await {
+                        if !page.results.is_empty() {
+                            return page;
+                        }
+                    }
+                }
+            }
+        }
+
+        let results = self.search(&query).await;
+        SearchPage {
+            results,
+            continuation: None,
+        }
     }
 
     pub async fn resolve(
