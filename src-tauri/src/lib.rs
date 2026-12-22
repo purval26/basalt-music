@@ -4338,6 +4338,23 @@ async fn translate_lyrics(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    {
+        // Prevent Edge WebView2 Tracking Prevention from blocking third-party
+        // storage/cookies required by Cloudflare Turnstile inside the Monochrome iframe.
+        let key = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+        let flag = "--disable-features=msTrackingPrevention";
+        let existing = std::env::var(key).unwrap_or_default();
+        if !existing.contains("msTrackingPrevention") {
+            let next = if existing.trim().is_empty() {
+                flag.to_owned()
+            } else {
+                format!("{existing} {flag}")
+            };
+            std::env::set_var(key, next);
+        }
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
