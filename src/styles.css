@@ -5153,7 +5153,7 @@ input:focus-visible {
 }
 
 .edge-beat-aura.is-active.is-extreme {
-  opacity: 0.98;
+  opacity: 1;
 }
 
 .edge-beat-aura-canvas {
@@ -5165,7 +5165,7 @@ input:focus-visible {
 }
 
 .edge-beat-aura.is-extreme .edge-beat-aura-canvas {
-  filter: blur(16px) saturate(1.48);
+  filter: blur(13px) saturate(1.58);
 }
 
 .obsidian-nav-dock {

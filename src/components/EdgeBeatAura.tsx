@@ -78,55 +78,7 @@ function createWispyPlumes(): Plume[] {
   return plumes;
 }
 
-function createExtremePlumes(): Plume[] {
-  const plumes: Plume[] = [];
-  // High-density, full-volume plumes along the BOTTOM edge
-  const bottomCount = 20;
-  for (let i = 0; i < bottomCount; i++) {
-    const t = i / (bottomCount - 1);
-    const seed = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
-    const frac = seed - Math.floor(seed);
-    const seed2 = Math.sin(i * 78.233 + 1.618) * 19283.4712;
-    const frac2 = seed2 - Math.floor(seed2);
-    plumes.push({
-      side: "bottom",
-      anchor: t + (frac - 0.5) * 0.05,
-      width: 0.085 + frac2 * 0.095,
-      height: 0.17 + frac * 0.17,
-      speed: 0.7 + frac2 * 0.85,
-      phase: frac * Math.PI * 2,
-      driftAmp: 0.018 + frac2 * 0.028,
-      colorIndex: i % 4,
-      weight: 0.36 + frac * 0.25,
-    });
-  }
-
-  // Fuller rising plumes along LEFT and RIGHT edges (leaving TOP empty)
-  const sideCount = 12;
-  for (const side of ["left", "right"] as const) {
-    for (let i = 0; i < sideCount; i++) {
-      const t = 0.29 + (i / (sideCount - 1)) * 0.7;
-      const seed = Math.sin(i * 39.123 + (side === "left" ? 2.1 : 9.7)) * 28411.91;
-      const frac = seed - Math.floor(seed);
-      const bottomBias = Math.pow((t - 0.27) / 0.73, 0.72);
-      plumes.push({
-        side,
-        anchor: t,
-        width: 0.105 + frac * 0.085,
-        height: (0.115 + frac * 0.09) * (0.64 + bottomBias * 0.65),
-        speed: 0.8 + frac * 0.9,
-        phase: frac * Math.PI * 2 + (side === "right" ? 1.8 : 0),
-        driftAmp: 0.028 + frac * 0.024,
-        colorIndex: (i + (side === "right" ? 2 : 0)) % 4,
-        weight: (0.31 + frac * 0.19) * (0.58 + bottomBias * 0.68),
-      });
-    }
-  }
-  return plumes;
-}
-
 const WISPY_PLUMES = createWispyPlumes();
-const EXTREME_PLUMES = createExtremePlumes();
 
 function extractPalette(artworkUrl: string | undefined): Promise<RGB[]> {
   return new Promise((resolve) => {
@@ -329,15 +281,16 @@ export function EdgeBeatAura({
         ctx.globalCompositeOperation = "lighter";
 
         if (isExtreme) {
-          // High density AND high dynamic swing so beats visibly surge beyond Vivid
-          const bottomEnergy = 0.42 + breath * 0.08 + sBass * 1.15 + sBeat * 1.05;
-          const sideEnergy = 0.38 + breath * 0.08 + sMid * 1.0 + sRms * 0.48 + sBeat * 0.88;
+          // True Extreme: same crisp wispy flame aesthetic as Vivid, turned up to 11
+          const extremeScale = 1.52;
+          const bottomEnergy = 0.4 + breath * 0.08 + sBass * 1.22 + sBeat * 1.08;
+          const sideEnergy = 0.38 + breath * 0.08 + sMid * 1.08 + sRms * 0.48 + sBeat * 0.94;
 
           drawPlume(
             w * 0.3,
             h * 1.03,
-            w * 0.47,
-            h * (0.14 + breath * 0.015 + sBass * 0.11 + sBeat * 0.11),
+            w * 0.46,
+            h * (0.14 + breath * 0.02 + sBass * 0.12 + sBeat * 0.12),
             colors[0],
             0.25 * level * Math.min(2.0, bottomEnergy),
             true,
@@ -345,8 +298,8 @@ export function EdgeBeatAura({
           drawPlume(
             w * 0.72,
             h * 1.03,
-            w * 0.47,
-            h * (0.14 + breath * 0.015 + sBass * 0.11 + sBeat * 0.11),
+            w * 0.46,
+            h * (0.14 + breath * 0.02 + sBass * 0.12 + sBeat * 0.12),
             colors[2] ?? colors[1],
             0.25 * level * Math.min(2.0, bottomEnergy),
             true,
@@ -354,52 +307,52 @@ export function EdgeBeatAura({
           drawPlume(
             -w * 0.03,
             h * 0.72,
-            w * (0.095 + breath * 0.012 + sMid * 0.07 + sBeat * 0.055),
-            h * 0.44,
+            w * (0.095 + breath * 0.015 + sMid * 0.075 + sBeat * 0.06),
+            h * 0.46,
             colors[1],
-            0.22 * level * Math.min(2.0, sideEnergy),
+            0.23 * level * Math.min(2.0, sideEnergy),
             true,
           );
           drawPlume(
             w * 1.03,
             h * 0.72,
-            w * (0.095 + breath * 0.012 + sMid * 0.07 + sBeat * 0.055),
-            h * 0.44,
+            w * (0.095 + breath * 0.015 + sMid * 0.075 + sBeat * 0.06),
+            h * 0.46,
             colors[3] ?? colors[0],
-            0.22 * level * Math.min(2.0, sideEnergy),
+            0.23 * level * Math.min(2.0, sideEnergy),
             true,
           );
 
-          for (let i = 0; i < EXTREME_PLUMES.length; i++) {
-            const p = EXTREME_PLUMES[i];
+          for (let i = 0; i < WISPY_PLUMES.length; i++) {
+            const p = WISPY_PLUMES[i];
             const rgb = colors[p.colorIndex % colors.length];
-            const wave = Math.sin(t * p.speed + p.phase);
-            const wave2 = Math.cos(t * (p.speed * 0.63) + p.phase * 1.7);
-            const rise = 0.5 + 0.5 * Math.sin(t * p.speed * 1.1 + p.phase);
+            const wave = Math.sin(t * p.speed * 1.15 + p.phase);
+            const wave2 = Math.cos(t * (p.speed * 0.7) + p.phase * 1.7);
+            const rise = 0.5 + 0.5 * Math.sin(t * p.speed * 1.25 + p.phase);
 
             if (p.side === "bottom") {
-              const x = (p.anchor + wave * p.driftAmp) * w;
-              const reach = p.height * h * (0.62 + rise * 0.24 + sBass * 0.82 + sBeat * 0.78);
-              const y = h + reach * 0.16 - rise * h * 0.035;
-              const rx = p.width * w * (0.86 + wave2 * 0.14 + sBeat * 0.28);
+              const x = (p.anchor + wave * p.driftAmp * 1.15) * w;
+              const reach = p.height * h * (0.68 + rise * 0.3 + sBass * 1.02 + sBeat * 1.05);
+              const y = h + reach * 0.16 - rise * h * 0.04;
+              const rx = p.width * w * (0.98 + wave2 * 0.14 + sBeat * 0.32);
               const ry = reach;
-              const alpha = p.weight * level * Math.min(2.2, 0.42 + rise * 0.1 + sBass * 0.98 + sBeat * 0.92);
+              const alpha = p.weight * level * extremeScale * Math.min(2.1, 0.42 + rise * 0.14 + sBass * 1.05 + sBeat * 0.96);
               drawPlume(x, y, rx, ry, rgb, alpha, true);
             } else if (p.side === "left") {
-              const y = (p.anchor - rise * 0.085 + wave2 * 0.02) * h;
-              const reach = p.height * w * (0.62 + rise * 0.22 + sMid * 0.72 + sRms * 0.32 + sBeat * 0.68);
-              const x = -reach * 0.15 + wave * w * 0.01;
+              const y = (p.anchor - rise * 0.1 + wave2 * 0.025) * h;
+              const reach = p.height * w * (0.68 + rise * 0.28 + sMid * 0.92 + sRms * 0.36 + sBeat * 0.92);
+              const x = -reach * 0.15 + wave * w * 0.012;
               const rx = reach;
-              const ry = p.width * h * (1.26 + rise * 0.22 + sBeat * 0.26);
-              const alpha = p.weight * level * Math.min(2.1, 0.4 + rise * 0.1 + sMid * 0.85 + sRms * 0.38 + sBeat * 0.82);
+              const ry = p.width * h * (1.3 + rise * 0.24 + sBeat * 0.28);
+              const alpha = p.weight * level * extremeScale * Math.min(2.05, 0.4 + rise * 0.14 + sMid * 0.92 + sRms * 0.38 + sBeat * 0.88);
               drawPlume(x, y, rx, ry, rgb, alpha, true);
             } else {
-              const y = (p.anchor - rise * 0.085 + wave2 * 0.02) * h;
-              const reach = p.height * w * (0.62 + rise * 0.22 + sMid * 0.72 + sRms * 0.32 + sBeat * 0.68);
-              const x = w + reach * 0.15 + wave * w * 0.01;
+              const y = (p.anchor - rise * 0.1 + wave2 * 0.025) * h;
+              const reach = p.height * w * (0.68 + rise * 0.28 + sMid * 0.92 + sRms * 0.36 + sBeat * 0.92);
+              const x = w + reach * 0.15 + wave * w * 0.012;
               const rx = reach;
-              const ry = p.width * h * (1.26 + rise * 0.22 + sBeat * 0.26);
-              const alpha = p.weight * level * Math.min(2.1, 0.4 + rise * 0.1 + sMid * 0.85 + sRms * 0.38 + sBeat * 0.82);
+              const ry = p.width * h * (1.3 + rise * 0.24 + sBeat * 0.28);
+              const alpha = p.weight * level * extremeScale * Math.min(2.05, 0.4 + rise * 0.14 + sMid * 0.92 + sRms * 0.38 + sBeat * 0.88);
               drawPlume(x, y, rx, ry, rgb, alpha, true);
             }
           }
