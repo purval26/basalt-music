@@ -2276,20 +2276,35 @@ body {
 }
 
 .np-circle-glass-btn {
-  width: 42px !important;
-  height: 42px !important;
-  min-width: 42px !important;
+  width: 44px !important;
+  height: 44px !important;
+  min-width: 44px !important;
   padding: 0 !important;
   border-radius: 999px !important;
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
+  color: rgba(255, 255, 255, 0.92) !important;
+}
+
+.np-circle-glass-btn svg {
+  width: 20px !important;
+  height: 20px !important;
 }
 
 .np-canvas-pill-btn {
   display: inline-flex !important;
   align-items: center;
   gap: 6px;
+}
+
+.np-circle-glass-btn.is-active,
+.np-action-glass-btn.is-active,
+.np-canvas-pill-btn.is-active,
+.np-extra-pill-btn.is-active {
+  background: rgba(255, 255, 255, 0.24) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34) !important;
+  color: #ffffff !important;
 }
 
 .np-sheet-top-right {
@@ -2356,6 +2371,10 @@ body {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.np-hero-media.is-yt-crop {
+  transform: scale(1.36);
 }
 
 .np-hero-fallback {
@@ -2521,12 +2540,16 @@ body {
   color: rgba(255, 255, 255, 0.62);
 }
 
-.np-quality-center {
+.np-quality-text {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.68);
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 /* Primary 3-button transport row */
@@ -2605,6 +2628,12 @@ body {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
+  color: rgba(255, 255, 255, 0.88) !important;
+}
+
+.np-action-glass-btn svg {
+  width: 21px !important;
+  height: 21px !important;
 }
 
 /* Expandable Shuffle / Repeat / Volume glass row */
@@ -2630,6 +2659,12 @@ body {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
+  color: rgba(255, 255, 255, 0.9) !important;
+}
+
+.np-extra-pill-btn svg {
+  width: 18px !important;
+  height: 18px !important;
 }
 
 .np-hero-volume {
