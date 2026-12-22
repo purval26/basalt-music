@@ -35,13 +35,11 @@ import {
   IconClose,
   IconDownload,
   IconHeart,
-  IconLayers,
   IconMax,
   IconMin,
   IconMusicNote,
   IconPlus,
   IconRestore,
-  IconWaveform,
 } from "./Icons";
 
 type TrackInfo = {
@@ -63,7 +61,10 @@ type PlaybackSnapshot = {
 };
 type Candidate = { id: string; title: string; artist: string; album: string; duration_ms: number; source_kind: "addon" | "monochrome" | "jio_saavn" | "you_tube"; provider_id: string; video_id: string | null; thumbnail_url?: string | null; item_type?: string | null; views?: number; album_id?: string | null; artist_id?: string | null };
 type SearchFilter = "ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS";
-type SearchPage = { results: Candidate[]; continuationToken: string | null; spellCorrection: string | null };
+type SearchPage = { results: Candidate[]; topMatch?: Candidate | null; continuationToken: string | null; spellCorrection: string | null };
+type SearchSuggestionsData = { queries: string[]; entities: Candidate[] };
+type MoodGenre = { title: string; browseId: string; params?: string | null; stripeColor?: number | null; thumbnailUrl?: string | null };
+type MoodGenreSection = { title: string; items: MoodGenre[] };
 type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
 type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
 type HistoryEntry = { video_id: string; title: string; uploader: string; play_count: number; last_source: string; timestamp_ms: number };
@@ -180,6 +181,9 @@ export default function App() {
   const [commandError, setCommandError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Candidate[]>([]);
+  const [topMatch, setTopMatch] = useState<Candidate | null>(null);
+  const [searchActive, setSearchActive] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState<Candidate | null>(null);
   const [entityDetail, setEntityDetail] = useState<BrowseEntityDetail | null>(null);
   const [entityLoading, setEntityLoading] = useState(false);
@@ -188,6 +192,9 @@ export default function App() {
   const [continuationToken, setContinuationToken] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [typeaheadEntities, setTypeaheadEntities] = useState<Candidate[]>([]);
+  const [exploreSections, setExploreSections] = useState<MoodGenreSection[]>([]);
+  const [exploreLoading, setExploreLoading] = useState(false);
   const [spellCorrection, setSpellCorrection] = useState<string | null>(null);
   const [providerBadge, setProviderBadge] = useState("");
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
@@ -311,27 +318,45 @@ export default function App() {
   }, [providerToggles]);
 
   useEffect(() => {
+    if (activeNav !== "search" || exploreSections.length > 0 || exploreLoading) return;
+    setExploreLoading(true);
+    void invoke<MoodGenreSection[]>("get_mood_and_genres")
+      .then((sections) => setExploreSections(sections))
+      .catch(() => {})
+      .finally(() => setExploreLoading(false));
+  }, [activeNav, exploreSections.length, exploreLoading]);
+
+  useEffect(() => {
     const trimmed = query.trim();
     if (trimmed !== lastSubmittedQuery.current) {
       searchRequestId.current += 1;
+      setSearchActive(false);
       setResults([]);
+      setTopMatch(null);
       setContinuationToken(null);
       setSpellCorrection(null);
     }
     const requestId = ++suggestionRequestId.current;
-    if (trimmed.length < 2 || trimmed === lastSubmittedQuery.current) {
+    if (!trimmed || trimmed === lastSubmittedQuery.current) {
       setSearchSuggestions([]);
+      setTypeaheadEntities([]);
       return;
     }
     const timer = window.setTimeout(() => {
-      void invoke<string[]>("get_search_suggestions", { query: trimmed })
-        .then((suggestions) => {
+      void invoke<SearchSuggestionsData>("get_search_suggestions", { query: trimmed })
+        .then((data) => {
           if (suggestionRequestId.current === requestId && query.trim() === trimmed) {
-            setSearchSuggestions([trimmed, ...suggestions.filter((item) => item.toLowerCase() !== trimmed.toLowerCase())].slice(0, 6));
+            setSearchSuggestions(
+              [trimmed, ...data.queries.filter((item) => item.toLowerCase() !== trimmed.toLowerCase())].slice(0, 4)
+            );
+            setTypeaheadEntities(data.entities.slice(0, 6));
           }
         })
         .catch(() => {
-          if (suggestionRequestId.current === requestId) setSearchSuggestions([]);
+          if (suggestionRequestId.current === requestId) {
+            setSearchSuggestions([]);
+            setTypeaheadEntities([]);
+          }
         });
     }, 120);
     return () => window.clearTimeout(timer);
@@ -379,29 +404,45 @@ export default function App() {
   const logUi = (event: string) => { void invoke("log_dev_event", { event }); };
   const search = async (searchQuery = query, filter = searchFilter) => {
     const trimmed = searchQuery.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      lastSubmittedQuery.current = "";
+      setSearchActive(false);
+      setSearchLoading(false);
+      setResults([]);
+      setTopMatch(null);
+      setContinuationToken(null);
+      setSpellCorrection(null);
+      setSearchSuggestions([]);
+      setTypeaheadEntities([]);
+      return;
+    }
     const requestId = ++searchRequestId.current;
     lastSubmittedQuery.current = trimmed;
     setCommandError(null);
     setQuery(trimmed);
     setSearchFilter(filter);
+    setSearchActive(true);
     setSearchSuggestions([]);
+    setTypeaheadEntities([]);
     setLoadingMore(false);
     setContinuationToken(null);
     setSpellCorrection(null);
     logUi(`search-submit:query-chars=${trimmed.length}:filter=${filter}`);
-    const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}:${providerToggles.enable_monochrome}:${providerToggles.enable_jiosaavn}:${providerToggles.enable_youtube}:${providerToggles.addon_url ?? ""}`;
+    const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}`;
     const cached = searchCache.current.get(cacheKey);
     if (cached) {
       searchCache.current.delete(cacheKey);
       searchCache.current.set(cacheKey, cached);
       if (searchRequestId.current === requestId) {
         setResults(cached.results);
+        setTopMatch(cached.topMatch ?? null);
         setContinuationToken(cached.continuationToken);
         setSpellCorrection(cached.spellCorrection);
+        setSearchLoading(false);
       }
       return;
     }
+    setSearchLoading(true);
     try {
       const page = await invoke<SearchPage>("search_tracks", {
         query: trimmed,
@@ -410,6 +451,7 @@ export default function App() {
       });
       if (searchRequestId.current !== requestId) return;
       setResults(page.results);
+      setTopMatch(page.topMatch ?? null);
       setContinuationToken(page.continuationToken);
       setSpellCorrection(page.spellCorrection);
       searchCache.current.set(cacheKey, page);
@@ -423,6 +465,10 @@ export default function App() {
       if (searchRequestId.current === requestId) {
         logUi("search-failed");
         setCommandError(String(error));
+      }
+    } finally {
+      if (searchRequestId.current === requestId) {
+        setSearchLoading(false);
       }
     }
   };
@@ -445,7 +491,7 @@ export default function App() {
         const known = new Set(current.map((item) => `${item.source_kind}:${item.provider_id}`));
         const appended = page.results.filter((item) => !known.has(`${item.source_kind}:${item.provider_id}`));
         const merged = [...current, ...appended];
-        const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}:${providerToggles.enable_monochrome}:${providerToggles.enable_jiosaavn}:${providerToggles.enable_youtube}:${providerToggles.addon_url ?? ""}`;
+        const cacheKey = `${filter}:${trimmed.toLocaleLowerCase()}`;
         const cached = searchCache.current.get(cacheKey);
         if (cached) searchCache.current.set(cacheKey, { ...cached, results: merged, continuationToken: page.continuationToken });
         return merged;
@@ -463,6 +509,36 @@ export default function App() {
       candidate.item_type === "artist" ||
       candidate.item_type === "playlist"
     );
+  }
+
+  async function openCategoryDetail(cat: MoodGenre) {
+    const synthetic: Candidate = {
+      id: cat.browseId,
+      title: cat.title,
+      artist: "Category",
+      album: "",
+      duration_ms: 0,
+      source_kind: "you_tube",
+      provider_id: cat.browseId,
+      video_id: null,
+      thumbnail_url: cat.thumbnailUrl ?? null,
+      item_type: "playlist",
+    };
+    setSelectedEntity(synthetic);
+    setEntityDetail(null);
+    setEntityError(null);
+    setEntityLoading(true);
+    try {
+      const detail = await invoke<BrowseEntityDetail>("browse_category", {
+        browseId: cat.browseId,
+        params: cat.params ?? null,
+      });
+      setEntityDetail(detail);
+    } catch (error) {
+      setEntityError(String(error));
+    } finally {
+      setEntityLoading(false);
+    }
   }
 
   async function openEntityDetail(candidate: Candidate) {
@@ -1142,7 +1218,7 @@ export default function App() {
             <section className="stage-section">
               <div className="stage-header">
                 <div>
-                  <div className="eyebrow">MULTI-PROVIDER CATALOG</div>
+                  <div className="eyebrow">YOUTUBE MUSIC CATALOG</div>
                   <h1>Search</h1>
                 </div>
               </div>
@@ -1153,7 +1229,7 @@ export default function App() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <ObsidianGlassSearch
                         label="Search"
-                        placeholder="Search tracks, albums, artists, or playlists…"
+                        placeholder="Search songs, artists, albums, or playlists…"
                         className="w-full"
                         tempo="quick"
                         value={query}
@@ -1161,22 +1237,10 @@ export default function App() {
                         onFallbackSubmit={(q) => { if (q) void search(q); }}
                         layers={[
                           {
-                            value: "tracks",
-                            label: "Tracks",
+                            value: "suggestions",
+                            label: "Suggestions",
                             icon: <IconMusicNote size={15} />,
                             items: searchSuggestions.map((s) => ({ value: s, label: s })),
-                          },
-                          {
-                            value: "monochrome",
-                            label: "Lossless",
-                            icon: <IconWaveform size={15} />,
-                            items: [],
-                          },
-                          {
-                            value: "sources",
-                            label: "All Sources",
-                            icon: <IconLayers size={15} />,
-                            items: [],
                           },
                         ]}
                         onAction={(item) => void search(item.label)}
@@ -1185,147 +1249,279 @@ export default function App() {
                     <ObsidianGlassButton onClick={() => void search()} disabled={!query.trim()}>Search</ObsidianGlassButton>
                   </div>
 
-                  {searchSuggestions.length > 0 && (
-                    <div className="search-suggestions" aria-label="Search suggestions">
-                      {searchSuggestions.map((suggestion) => (
-                        <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>
-                          {suggestion}
-                        </button>
-                      ))}
+                  {searchActive && (
+                    <div className="search-filter-row" role="group" aria-label="Search category">
+                      <ObsidianGlassTabs<"ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS">
+                        aria-label="Search category"
+                        value={searchFilter}
+                        size="sm"
+                        options={(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((f) => ({
+                          value: f,
+                          label: f[0] + f.slice(1).toLowerCase(),
+                        }))}
+                        onValueChange={(filter) => {
+                          setSearchFilter(filter);
+                          if (lastSubmittedQuery.current || query.trim()) {
+                            void search(lastSubmittedQuery.current || query, filter);
+                          }
+                        }}
+                      />
                     </div>
                   )}
 
-                  <div className="search-filter-row" role="group" aria-label="Search category">
-                    <ObsidianGlassTabs<"ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS">
-                      aria-label="Search category"
-                      value={searchFilter}
-                      size="sm"
-                      options={(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((f) => ({
-                        value: f,
-                        label: f[0] + f.slice(1).toLowerCase(),
-                      }))}
-                      onValueChange={(filter) => {
-                        setSearchFilter(filter);
-                        if (query.trim()) void search(query, filter);
-                      }}
-                    />
-                  </div>
-
-                {spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && (
-                  <button className="spell-correction" onClick={() => void search(spellCorrection)}>
-                    Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”
-                  </button>
-                )}
-
-                {searchHistory.length > 0 && (
-                  <div className="playlist-pills search-history-pills">
-                    {searchHistory.slice(0, 6).map((sh) => (
-                      <span className="search-history-pill" key={sh.video_id}>
-                        <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>
-                          {sh.title}
-                        </button>
-                        <button
-                          className="remove-history-button"
-                          title={`Remove ${sh.title} from search history`}
-                          onClick={() => void removeSearchHistoryItem(sh.video_id)}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {results.length > 0 && (
-                  <>
-                    <div className="top-match-card">
-                      <small>TOP MATCH</small>
-                      <button
-                        className="top-match-btn"
-                        onClick={() => {
-                          if (isBrowseEntity(results[0])) void openEntityDetail(results[0]);
-                          else void playCandidate(results[0]);
-                        }}
-                      >
-                        <TrackArt
-                          src={results[0].thumbnail_url}
-                          videoId={results[0].video_id || results[0].provider_id}
-                          source={results[0].source_kind}
-                          title={results[0].title}
-                          className="art-top-match"
-                          placeholderClassName="art-top-match art-thumb-fallback"
-                        />
-                        <div className="top-match-text">
-                        <strong>{results[0].title}</strong>
-                        <span>
-                          {results[0].artist} · {isBrowseEntity(results[0]) ? `VIEW ${results[0].item_type?.toUpperCase()} →` : results[0].source_kind.replace("_", " ")}
-                        </span>
-                        </div>
-                      </button>
-                    </div>
-                    <div className="search-results">
-                      {results.slice(1).map((candidate, index) => (
-                        <div className="search-result-row" key={`${candidate.source_kind}:${candidate.provider_id}:${index}`}>
-                          <button
-                            className="result-play"
-                            onClick={() => {
-                              if (isBrowseEntity(candidate)) void openEntityDetail(candidate);
-                              else void playCandidate(candidate);
-                            }}
-                          >
-                            <span className="row-with-art">
-                              <TrackArt
-                                src={candidate.thumbnail_url}
-                                videoId={candidate.video_id || candidate.provider_id}
-                                source={candidate.source_kind}
-                                title={candidate.title}
-                              />
-                              <span className="row-text">
-                                <strong>{candidate.title}</strong>
-                                <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
-                              </span>
+                  {!searchActive && query.trim().length > 0 && (
+                    <div className="search-idle-typeahead" style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                      {searchSuggestions.slice(0, 4).length > 0 && (
+                        <div className="search-suggestions" aria-label="Search suggestions">
+                          {searchSuggestions.slice(0, 4).map((suggestion, idx) => (
+                            <span key={suggestion} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <button className="suggestion-chip" onClick={() => void search(suggestion)}>
+                                {suggestion}
+                              </button>
+                              {idx > 0 && (
+                                <button
+                                  className="remove-history-button"
+                                  title={`Fill "${suggestion}"`}
+                                  onClick={() => setQuery(suggestion)}
+                                >
+                                  ↗
+                                </button>
+                              )}
                             </span>
-                            <span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span>
-                          </button>
-                          {!isBrowseEntity(candidate) && (
-                            <>
-                              <button className="result-queue icon-only" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}><IconHeart size={15} /></button>
-                              <button className="result-queue icon-only" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}><IconDownload size={15} /></button>
-                              <button className="result-queue icon-only" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}><IconPlus size={15} /></button>
-                              <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
-                              <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
-                              <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
-                              <button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button>
-                            </>
-                          )}
+                          ))}
                         </div>
-                      ))}
+                      )}
+                      {typeaheadEntities.length > 0 && (
+                        <div className="search-results">
+                          {typeaheadEntities.map((entity, idx) => (
+                            <div className="search-result-row" key={`ta:${entity.provider_id}:${idx}`}>
+                              <button
+                                className="result-play"
+                                onClick={() => {
+                                  if (isBrowseEntity(entity)) void openEntityDetail(entity);
+                                  else void playCandidate(entity);
+                                }}
+                              >
+                                <span className="row-with-art">
+                                  <TrackArt
+                                    src={entity.thumbnail_url}
+                                    videoId={entity.video_id || entity.provider_id}
+                                    source={entity.source_kind}
+                                    title={entity.title}
+                                  />
+                                  <span className="row-text">
+                                    <strong>{entity.title}</strong>
+                                    <small>{entity.artist ? `${entity.artist} · ` : ""}{entity.item_type ?? "song"}</small>
+                                  </span>
+                                </span>
+                                <span>{isBrowseEntity(entity) ? `VIEW ${entity.item_type?.toUpperCase()} →` : "PLAY →"}</span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    {continuationToken && (
-                      <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>
-                        {loadingMore ? "Loading more…" : "Load more results"}
-                      </button>
-                    )}
-                    {selectedEntity && (
-                      <EntityDetailPanel
-                        fallbackTitle={selectedEntity.title}
-                        fallbackSubtitle={selectedEntity.artist}
-                        fallbackType={selectedEntity.item_type ?? "playlist"}
-                        fallbackThumbnail={selectedEntity.thumbnail_url}
-                        detail={entityDetail}
-                        loading={entityLoading}
-                        error={entityError}
-                        onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
-                        onPlayTrack={(track) => void playCandidate(track)}
-                        onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
-                        onLikeTrack={(track) => void toggleLikeCandidate(track)}
-                        onDownloadTrack={(track) => void startDownloadCandidate(track)}
-                        onPlayAll={(detail) => void playEntityAll(detail)}
-                        onQueueAll={(detail) => void queueEntityAll(detail)}
-                      />
-                    )}
-                  </>
-                )}
+                  )}
+
+                  {!searchActive && !query.trim() && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 8 }}>
+                      {searchHistory.length > 0 && (
+                        <div className="playlist-pills search-history-pills">
+                          {searchHistory.slice(0, 6).map((sh) => (
+                            <span className="search-history-pill" key={sh.video_id}>
+                              <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>
+                                {sh.title}
+                              </button>
+                              <button
+                                className="remove-history-button"
+                                title={`Remove ${sh.title} from search history`}
+                                onClick={() => void removeSearchHistoryItem(sh.video_id)}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {exploreSections.length > 0 && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                          {exploreSections.map((section) => (
+                            <div key={section.title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                              <small style={{ opacity: 0.7, letterSpacing: "0.08em", textTransform: "uppercase" }}>{section.title}</small>
+                              <div className="playlist-pills" style={{ flexWrap: "wrap" }}>
+                                {section.items.map((cat) => (
+                                  <button
+                                    key={`${cat.browseId}:${cat.params ?? ""}`}
+                                    className="secondary-button"
+                                    style={cat.stripeColor ? { borderLeft: `3px solid #${(cat.stripeColor & 0xffffff).toString(16).padStart(6, "0")}` } : undefined}
+                                    onClick={() => void openCategoryDetail(cat)}
+                                  >
+                                    {cat.title}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {searchActive && spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && (
+                    <button className="spell-correction" onClick={() => void search(spellCorrection)}>
+                      Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”
+                    </button>
+                  )}
+
+                  {searchActive && searchLoading && results.length === 0 && (
+                    <p className="library-empty">Searching…</p>
+                  )}
+
+                  {searchActive && !searchLoading && results.length === 0 && !topMatch && (
+                    <p className="library-empty">No results found</p>
+                  )}
+
+                  {searchActive && (results.length > 0 || topMatch) && (() => {
+                    const renderCandidateRow = (candidate: Candidate, index: number, keyPrefix: string) => (
+                      <div className="search-result-row" key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}>
+                        <button
+                          className="result-play"
+                          onClick={() => {
+                            if (isBrowseEntity(candidate)) void openEntityDetail(candidate);
+                            else void playCandidate(candidate);
+                          }}
+                        >
+                          <span className="row-with-art">
+                            <TrackArt
+                              src={candidate.thumbnail_url}
+                              videoId={candidate.video_id || candidate.provider_id}
+                              source={candidate.source_kind}
+                              title={candidate.title}
+                            />
+                            <span className="row-text">
+                              <strong>{candidate.title}</strong>
+                              <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
+                            </span>
+                          </span>
+                          <span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span>
+                        </button>
+                        {!isBrowseEntity(candidate) && (
+                          <>
+                            <button className="result-queue icon-only" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}><IconHeart size={15} /></button>
+                            <button className="result-queue icon-only" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}><IconDownload size={15} /></button>
+                            <button className="result-queue icon-only" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}><IconPlus size={15} /></button>
+                            <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
+                            <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
+                            <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
+                            <button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button>
+                          </>
+                        )}
+                      </div>
+                    );
+
+                    if (searchFilter === "ALL") {
+                      const effectiveTopMatch = topMatch ?? results[0] ?? null;
+                      const rowsWithoutTop = effectiveTopMatch && isBrowseEntity(effectiveTopMatch)
+                        ? results.filter((r) => r.provider_id !== effectiveTopMatch.provider_id)
+                        : results;
+                      const audioSongs = rowsWithoutTop.filter((r) => (r.item_type ?? "song") === "song");
+                      const topSongs = audioSongs.length >= 8
+                        ? audioSongs.slice(0, 8)
+                        : [...audioSongs, ...rowsWithoutTop.filter((r) => r.item_type === "video")]
+                            .filter((item, idx, arr) => arr.findIndex((x) => x.provider_id === item.provider_id) === idx)
+                            .slice(0, 8);
+                      const topSongIds = new Set(topSongs.map((s) => s.provider_id));
+                      const sections: Array<{ title: string; filter: SearchFilter; rows: Candidate[] }> = (
+                        [
+                          { title: "Songs", filter: "SONGS" as const, rows: topSongs },
+                          { title: "Artists", filter: "ARTISTS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "artist").slice(0, 6) },
+                          { title: "Albums", filter: "ALBUMS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "album").slice(0, 6) },
+                          { title: "Videos", filter: "VIDEOS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "video" && !topSongIds.has(r.provider_id)).slice(0, 6) },
+                          { title: "Playlists", filter: "PLAYLISTS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "playlist").slice(0, 6) },
+                        ]
+                      ).filter((s) => s.rows.length > 0);
+
+                      return (
+                        <>
+                          {effectiveTopMatch && (
+                            <div className="top-match-card">
+                              <small>TOP MATCH</small>
+                              <button
+                                className="top-match-btn"
+                                onClick={() => {
+                                  if (isBrowseEntity(effectiveTopMatch)) void openEntityDetail(effectiveTopMatch);
+                                  else void playCandidate(effectiveTopMatch);
+                                }}
+                              >
+                                <TrackArt
+                                  src={effectiveTopMatch.thumbnail_url}
+                                  videoId={effectiveTopMatch.video_id || effectiveTopMatch.provider_id}
+                                  source={effectiveTopMatch.source_kind}
+                                  title={effectiveTopMatch.title}
+                                  className="art-top-match"
+                                  placeholderClassName="art-top-match art-thumb-fallback"
+                                />
+                                <div className="top-match-text">
+                                  <strong>{effectiveTopMatch.title}</strong>
+                                  <span>
+                                    {effectiveTopMatch.artist} · {isBrowseEntity(effectiveTopMatch) ? `VIEW ${effectiveTopMatch.item_type?.toUpperCase()} →` : (effectiveTopMatch.item_type ?? "song")}
+                                  </span>
+                                </div>
+                              </button>
+                            </div>
+                          )}
+                          {sections.map((section) => (
+                            <div key={section.title} style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
+                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                                <strong style={{ fontSize: 15 }}>{section.title}</strong>
+                                <button
+                                  className="secondary-button"
+                                  onClick={() => void search(lastSubmittedQuery.current || query, section.filter)}
+                                >
+                                  See all →
+                                </button>
+                              </div>
+                              <div className="search-results">
+                                {section.rows.map((candidate, index) => renderCandidateRow(candidate, index, section.title))}
+                              </div>
+                            </div>
+                          ))}
+                        </>
+                      );
+                    }
+
+                    return (
+                      <>
+                        <div className="search-results">
+                          {results.map((candidate, index) => renderCandidateRow(candidate, index, searchFilter))}
+                        </div>
+                        {continuationToken && (
+                          <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>
+                            {loadingMore ? "Loading more…" : "Load more results"}
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
+
+                  {selectedEntity && (
+                    <EntityDetailPanel
+                      fallbackTitle={selectedEntity.title}
+                      fallbackSubtitle={selectedEntity.artist}
+                      fallbackType={selectedEntity.item_type ?? "playlist"}
+                      fallbackThumbnail={selectedEntity.thumbnail_url}
+                      detail={entityDetail}
+                      loading={entityLoading}
+                      error={entityError}
+                      onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
+                      onPlayTrack={(track) => void playCandidate(track)}
+                      onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
+                      onLikeTrack={(track) => void toggleLikeCandidate(track)}
+                      onDownloadTrack={(track) => void startDownloadCandidate(track)}
+                      onPlayAll={(detail) => void playEntityAll(detail)}
+                      onQueueAll={(detail) => void queueEntityAll(detail)}
+                    />
+                  )}
                 </div>
               </ObsidianGlassCard>
             </section>

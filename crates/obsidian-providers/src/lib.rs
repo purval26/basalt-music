@@ -109,8 +109,34 @@ pub struct TrackCandidate {
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
     pub results: Vec<TrackCandidate>,
+    #[serde(default)]
+    pub top_match: Option<TrackCandidate>,
     pub continuation_token: Option<String>,
     pub spell_correction: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchSuggestionsData {
+    pub queries: Vec<String>,
+    pub entities: Vec<TrackCandidate>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoodGenre {
+    pub title: String,
+    pub browse_id: String,
+    pub params: Option<String>,
+    pub stripe_color: Option<u64>,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoodGenreSection {
+    pub title: String,
+    pub items: Vec<MoodGenre>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -246,6 +272,25 @@ pub trait MusicProvider: Send + Sync {
     async fn suggestions(&self, _query: &str) -> Result<Vec<String>, ProviderError> {
         Ok(Vec::new())
     }
+    async fn search_suggestions_data(
+        &self,
+        query: &str,
+    ) -> Result<SearchSuggestionsData, ProviderError> {
+        Ok(SearchSuggestionsData {
+            queries: self.suggestions(query).await?,
+            entities: Vec::new(),
+        })
+    }
+    async fn get_mood_and_genres(&self) -> Result<Vec<MoodGenreSection>, ProviderError> {
+        Ok(Vec::new())
+    }
+    async fn browse_category(
+        &self,
+        browse_id: &str,
+        _params: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        self.browse_entity(browse_id, Some("playlist")).await
+    }
     async fn browse_entity(
         &self,
         _browse_id: &str,
@@ -260,11 +305,7 @@ pub trait MusicProvider: Send + Sync {
         _video_id: &str,
         _continuation_token: Option<&str>,
     ) -> Result<SearchPage, ProviderError> {
-        Ok(SearchPage {
-            results: Vec::new(),
-            continuation_token: None,
-            spell_correction: None,
-        })
+        Ok(SearchPage::default())
     }
     async fn resolve(
         &self,
@@ -514,6 +555,74 @@ pub struct SourceResolver {
     pub prober: StreamHealthProber,
     pub cooldowns: Arc<Cooldowns>,
 }
+const FILTER_SONGS: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA==";
+const FILTER_VIDEOS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
+const FILTER_ALBUMS: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA==";
+const FILTER_ARTISTS: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA==";
+const FILTER_PLAYLISTS: &str = "EgWKAQIoAWoKEAkQChAFEAMQBA==";
+
+fn is_valid_yt_video_id(id: &str) -> bool {
+    id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn sanitize_candidate(mut item: TrackCandidate) -> TrackCandidate {
+    let declared = item.item_type.as_deref().unwrap_or("song");
+    let sanitized_type = if (declared == "song" || declared == "video")
+        && !is_valid_yt_video_id(&item.provider_id)
+    {
+        let upper = item.provider_id.to_ascii_uppercase();
+        if upper.starts_with("UC") || upper.starts_with("FE") {
+            "artist"
+        } else if upper.starts_with("MPRE") || upper.starts_with("OLAK5UY_") {
+            "album"
+        } else if upper.starts_with("VL")
+            || upper.starts_with("PL")
+            || upper.starts_with("RD")
+            || upper.starts_with("UU")
+        {
+            "playlist"
+        } else {
+            "unknown"
+        }
+    } else {
+        declared
+    };
+    item.item_type = Some(sanitized_type.into());
+    item
+}
+
+fn is_playable_type(item: &TrackCandidate) -> bool {
+    matches!(item.item_type.as_deref().unwrap_or("song"), "song" | "video")
+}
+
+fn dedupe_by_id(items: Vec<TrackCandidate>) -> Vec<TrackCandidate> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let key = if !item.provider_id.is_empty() {
+            item.provider_id.clone()
+        } else {
+            item.id.clone()
+        };
+        if seen.insert(key) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn has_altered_version_mismatch(query: &str, title: &str) -> bool {
+    const VERSIONS: &[&str] = &[
+        "remix", "slowed", "reverb", "sped up", "lofi", "lo-fi", "nightcore",
+        "instrumental", "karaoke", "acoustic", "live", "cover", "8d", "mashup",
+    ];
+    let q_low = query.to_ascii_lowercase();
+    let t_low = title.to_ascii_lowercase();
+    VERSIONS
+        .iter()
+        .any(|v| t_low.contains(v) && !q_low.contains(v))
+}
+
 impl SourceResolver {
     pub fn new(providers: Vec<Arc<dyn MusicProvider>>) -> Self {
         Self::with_breaker(providers, Arc::new(GlobalBotBreaker::default()))
@@ -540,6 +649,186 @@ impl SourceResolver {
         self.search_page(query, None, None).await.results
     }
 
+    fn youtube_provider(&self) -> Option<&Arc<dyn MusicProvider>> {
+        self.providers
+            .iter()
+            .find(|provider| provider.kind() == SourceKind::YouTube)
+    }
+
+    async fn fetch_broad_song_supplement(
+        &self,
+        provider: &Arc<dyn MusicProvider>,
+        raw_query: &str,
+        intent: &crate::ranking::QueryIntent,
+        known_playlists: &[TrackCandidate],
+        top_suggestion_query: Option<&str>,
+    ) -> Vec<TrackCandidate> {
+        let core_query = intent.core_query.as_str();
+        let core_fut = async {
+            if !core_query.is_empty() && !core_query.eq_ignore_ascii_case(raw_query) {
+                provider
+                    .search_page(core_query, Some(FILTER_SONGS), None)
+                    .await
+                    .map(|p| p.results)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
+        let sugg_fut = async {
+            if let Some(sq) = top_suggestion_query {
+                if !sq.is_empty()
+                    && !sq.eq_ignore_ascii_case(raw_query)
+                    && !sq.eq_ignore_ascii_case(core_query)
+                {
+                    return provider
+                        .search_page(sq, Some(FILTER_SONGS), None)
+                        .await
+                        .map(|p| p.results)
+                        .unwrap_or_default();
+                }
+            }
+            Vec::new()
+        };
+        let videos_fut = async {
+            provider
+                .search_page(raw_query, Some(FILTER_VIDEOS), None)
+                .await
+                .map(|p| p.results)
+                .unwrap_or_default()
+        };
+        let playlist_fut = async {
+            if !(intent.wants_editorial_or_soundtrack || intent.prefer_latest) {
+                return Vec::new();
+            }
+            let collections = if known_playlists.is_empty() {
+                provider
+                    .search_page(raw_query, Some(FILTER_PLAYLISTS), None)
+                    .await
+                    .map(|p| p.results)
+                    .unwrap_or_default()
+            } else {
+                known_playlists.to_vec()
+            };
+            let targets: Vec<TrackCandidate> = collections
+                .into_iter()
+                .filter(|c| {
+                    let u = c.provider_id.to_ascii_uppercase();
+                    u.starts_with("VL")
+                        || u.starts_with("PL")
+                        || u.starts_with("MPRE")
+                        || u.starts_with("OLAK")
+                })
+                .take(2)
+                .collect();
+            let futs = targets.into_iter().map(|col| async move {
+                let id = col.provider_id.clone();
+                let item_type = col.item_type.clone();
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(3500),
+                    provider.browse_entity(&id, item_type.as_deref()),
+                )
+                .await
+                {
+                    Ok(Ok(detail)) => detail
+                        .tracks
+                        .into_iter()
+                        .take(40)
+                        .filter(|t| !t.provider_id.is_empty() && is_playable_type(t))
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            });
+            futures_util::future::join_all(futs)
+                .await
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+
+        let (core_songs, sugg_songs, videos, playlist_tracks) =
+            tokio::join!(core_fut, sugg_fut, videos_fut, playlist_fut);
+        let mut combined = Vec::with_capacity(
+            sugg_songs.len() + core_songs.len() + playlist_tracks.len() + videos.len(),
+        );
+        combined.extend(sugg_songs);
+        combined.extend(core_songs);
+        combined.extend(playlist_tracks);
+        combined.extend(videos);
+        combined
+    }
+
+    async fn build_ranked_songs(
+        &self,
+        provider: &Arc<dyn MusicProvider>,
+        raw_query: &str,
+        intent: &crate::ranking::QueryIntent,
+        base_songs: Vec<TrackCandidate>,
+        suggestion_entities: &[TrackCandidate],
+        top_suggestion_query: Option<&str>,
+        known_playlists: &[TrackCandidate],
+    ) -> Vec<TrackCandidate> {
+        let suggestion_playables: Vec<TrackCandidate> = suggestion_entities
+            .iter()
+            .filter(|e| is_playable_type(e))
+            .cloned()
+            .collect();
+        let suggestion_collections: Vec<TrackCandidate> = suggestion_entities
+            .iter()
+            .filter(|e| {
+                let t = e.item_type.as_deref().unwrap_or("");
+                let u = e.provider_id.to_ascii_uppercase();
+                (t == "playlist" || t == "album")
+                    && (u.starts_with("VL")
+                        || u.starts_with("PL")
+                        || u.starts_with("MPRE")
+                        || u.starts_with("OLAK"))
+            })
+            .cloned()
+            .collect();
+
+        let mut seed_songs: Vec<TrackCandidate> = suggestion_playables
+            .iter()
+            .cloned()
+            .chain(base_songs)
+            .map(sanitize_candidate)
+            .filter(is_playable_type)
+            .collect();
+
+        let unique_seed_count = dedupe_by_id(seed_songs.clone()).len();
+        let needs_supplement = !crate::ranking::has_strong_matches(&seed_songs, raw_query, 5)
+            || intent.wants_editorial_or_soundtrack
+            || intent.prefer_latest
+            || (!suggestion_playables.is_empty() && unique_seed_count < 10);
+
+        if needs_supplement {
+            let mut merged_collections = suggestion_collections;
+            merged_collections.extend_from_slice(known_playlists);
+            let merged_collections = dedupe_by_id(merged_collections);
+            let supplement = self
+                .fetch_broad_song_supplement(
+                    provider,
+                    raw_query,
+                    intent,
+                    &merged_collections,
+                    top_suggestion_query,
+                )
+                .await;
+            seed_songs.extend(
+                supplement
+                    .into_iter()
+                    .map(sanitize_candidate)
+                    .filter(is_playable_type),
+            );
+        }
+
+        let suggested_ids: std::collections::HashSet<String> = suggestion_playables
+            .into_iter()
+            .map(|e| e.provider_id)
+            .collect();
+        crate::ranking::rank_results(seed_songs, raw_query, &suggested_ids)
+    }
+
     pub async fn search_page(
         &self,
         query: &str,
@@ -550,17 +839,13 @@ impl SourceResolver {
         if trimmed.is_empty() {
             return SearchPage::default();
         }
+        let Some(provider) = self.youtube_provider().cloned() else {
+            return SearchPage::default();
+        };
         if continuation.is_some() {
-            let Some(provider) = self.providers.iter().find(|provider| provider.kind() == SourceKind::YouTube) else {
-                return SearchPage::default();
-            };
             return match provider.search_page(trimmed, filter_params, continuation).await {
                 Ok(mut page) => {
-                    page.results = crate::ranking::rank_results(
-                        page.results,
-                        trimmed,
-                        &std::collections::HashSet::new(),
-                    );
+                    page.results = page.results.into_iter().map(sanitize_candidate).collect();
                     page
                 }
                 Err(error) => {
@@ -569,79 +854,313 @@ impl SourceResolver {
                 }
             };
         }
+
         crate::dev_log!(
-            "search started: providers={} query_chars={}",
-            self.providers.len(),
+            "search started: source=YouTube filter={:?} query_chars={}",
+            filter_params,
             trimmed.chars().count()
         );
-        let jobs = self.providers.iter().map(|p| {
-            crate::dev_log!("search request: source={:?}", p.kind());
-            async move {
-                if p.kind() == SourceKind::YouTube {
-                    p.search_page(trimmed, filter_params, None).await
-                } else if filter_params.is_none() || filter_params == Some("SONGS") {
-                    Ok(SearchPage {
-                        results: p.search(trimmed).await?,
-                        ..SearchPage::default()
-                    })
-                } else {
-                    Ok(SearchPage::default())
-                }
-            }
-        });
-        let mut result = Vec::new();
-        let mut continuation_token = None;
-        let mut spell_correction = None;
-        for (provider, job) in self
-            .providers
-            .iter()
-            .zip(futures_util::future::join_all(jobs).await)
-        {
-            match job {
-                Ok(page) => {
-                    crate::dev_log!(
-                        "search completed: source={:?} results={}",
-                        provider.kind(),
-                        page.results.len()
-                    );
-                    result.extend(page.results);
-                    if provider.kind() == SourceKind::YouTube {
-                        continuation_token = page.continuation_token;
-                        spell_correction = page.spell_correction;
+        let intent = crate::ranking::analyze_query(trimmed);
+
+        if filter_params.is_none() {
+            let (sugg_res, unfilt_res, songs_res) = tokio::join!(
+                provider.search_suggestions_data(trimmed),
+                provider.search_page(trimmed, None, None),
+                provider.search_page(trimmed, Some(FILTER_SONGS), None),
+            );
+            let unavailable = unfilt_res.is_err();
+            let unfiltered = unfilt_res.unwrap_or_default();
+            let initial: Vec<TrackCandidate> = unfiltered
+                .results
+                .iter()
+                .cloned()
+                .map(sanitize_candidate)
+                .collect();
+            let dedicated_songs = songs_res.map(|p| p.results).unwrap_or_default();
+            let suggestions = sugg_res.unwrap_or_default();
+
+            let shelf = |target_type: &'static str, cat_params: &'static str| {
+                let found: Vec<TrackCandidate> = initial
+                    .iter()
+                    .filter(|c| c.item_type.as_deref() == Some(target_type))
+                    .cloned()
+                    .collect();
+                let p = Arc::clone(&provider);
+                let q = trimmed.to_owned();
+                async move {
+                    if !found.is_empty() || unavailable {
+                        found
+                    } else {
+                        p.search_page(&q, Some(cat_params), None)
+                            .await
+                            .map(|page| {
+                                page.results
+                                    .into_iter()
+                                    .map(sanitize_candidate)
+                                    .filter(|c| c.item_type.as_deref() == Some(target_type))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
                     }
                 }
-                Err(error) => {
-                    crate::dev_log!("search failed: source={:?} error={error}", provider.kind())
+            };
+
+            let (artists, albums, playlists) = tokio::join!(
+                shelf("artist", FILTER_ARTISTS),
+                shelf("album", FILTER_ALBUMS),
+                shelf("playlist", FILTER_PLAYLISTS),
+            );
+
+            let suggestion_entities: Vec<TrackCandidate> = suggestions
+                .entities
+                .into_iter()
+                .map(sanitize_candidate)
+                .collect();
+            let top_suggestion_query = suggestions
+                .queries
+                .into_iter()
+                .find(|q| !q.eq_ignore_ascii_case(trimmed));
+
+            let mut merged_artists: Vec<TrackCandidate> = suggestion_entities
+                .iter()
+                .filter(|c| c.item_type.as_deref() == Some("artist"))
+                .cloned()
+                .collect();
+            merged_artists.extend(artists);
+            let merged_artists = dedupe_by_id(merged_artists);
+
+            let mut merged_albums: Vec<TrackCandidate> = suggestion_entities
+                .iter()
+                .filter(|c| c.item_type.as_deref() == Some("album"))
+                .cloned()
+                .collect();
+            merged_albums.extend(albums);
+            let merged_albums = dedupe_by_id(merged_albums);
+
+            let mut merged_playlists: Vec<TrackCandidate> = suggestion_entities
+                .iter()
+                .filter(|c| c.item_type.as_deref() == Some("playlist"))
+                .cloned()
+                .collect();
+            merged_playlists.extend(playlists);
+            let merged_playlists = dedupe_by_id(merged_playlists);
+
+            let ranked_playable = if unavailable && dedicated_songs.is_empty() {
+                Vec::new()
+            } else {
+                let mut base = dedicated_songs;
+                base.extend(initial.iter().filter(|c| is_playable_type(c)).cloned());
+                self.build_ranked_songs(
+                    &provider,
+                    trimmed,
+                    &intent,
+                    base,
+                    &suggestion_entities,
+                    top_suggestion_query.as_deref(),
+                    &merged_playlists,
+                )
+                .await
+            };
+
+            let explicit_top = unfiltered
+                .top_match
+                .map(sanitize_candidate)
+                .filter(|top| !has_altered_version_mismatch(trimmed, &top.title));
+            let enriched_explicit_top = explicit_top.map(|top| {
+                ranked_playable
+                    .iter()
+                    .find(|p| p.provider_id == top.provider_id)
+                    .cloned()
+                    .unwrap_or(top)
+            });
+
+            let exact_artist = merged_artists.iter().find(|a| {
+                a.title.eq_ignore_ascii_case(trimmed)
+                    || crate::ranking::normalize_artist(&a.title) == intent.core_query
+            });
+            let exact_album = merged_albums.iter().find(|a| {
+                a.title.eq_ignore_ascii_case(trimmed)
+                    || crate::ranking::normalize_title(&a.title) == intent.core_query
+            });
+            let exact_song = ranked_playable.iter().find(|s| {
+                s.title.eq_ignore_ascii_case(trimmed)
+                    || crate::ranking::normalize_title(&s.title) == intent.core_query
+            });
+            let top_famous_song = exact_song.or_else(|| ranked_playable.first());
+            let best_song_candidate = if let Some(es) = exact_song {
+                Some(es.clone())
+            } else if let Some(ref et) = enriched_explicit_top {
+                if is_playable_type(et)
+                    && top_famous_song.is_none_or(|t| et.views >= t.views)
+                {
+                    Some(et.clone())
+                } else {
+                    top_famous_song.cloned()
                 }
+            } else {
+                top_famous_song.cloned()
+            };
+
+            let is_pure_artist_search = !intent.wants_songs_explicitly
+                && !intent.wants_editorial_or_soundtrack
+                && !intent.prefer_latest
+                && exact_song.is_none()
+                && exact_artist.is_some_and(|a| {
+                    let u = a.provider_id.to_ascii_uppercase();
+                    u.starts_with("UC") || u.starts_with("FE")
+                });
+
+            let resolved_top_match = if (intent.wants_songs_explicitly
+                || intent.wants_editorial_or_soundtrack
+                || intent.prefer_latest)
+                && best_song_candidate.is_some()
+            {
+                best_song_candidate
+            } else if is_pure_artist_search {
+                exact_artist.cloned()
+            } else if best_song_candidate.is_some()
+                && (exact_song.is_some()
+                    || enriched_explicit_top.as_ref().is_none_or(is_playable_type))
+            {
+                best_song_candidate
+            } else if enriched_explicit_top.is_some() {
+                enriched_explicit_top
+            } else if let Some(ea) = exact_album.filter(|a| {
+                let u = a.provider_id.to_ascii_uppercase();
+                u.starts_with("MPRE") || u.starts_with("OLAK5UY_")
+            }) {
+                Some(ea.clone())
+            } else if let Some(first_sugg) = suggestion_entities.first() {
+                Some(first_sugg.clone())
+            } else if let Some(first_art) = merged_artists.first().filter(|a| {
+                let u = a.provider_id.to_ascii_uppercase();
+                u.starts_with("UC") || u.starts_with("FE")
+            }) {
+                Some(first_art.clone())
+            } else if let Some(first_alb) = merged_albums.first().filter(|a| {
+                let u = a.provider_id.to_ascii_uppercase();
+                u.starts_with("MPRE") || u.starts_with("OLAK5UY_")
+            }) {
+                Some(first_alb.clone())
+            } else {
+                initial.first().cloned()
+            };
+
+            let mut full_all = Vec::new();
+            full_all.extend(ranked_playable);
+            full_all.extend(initial);
+            full_all.extend(merged_artists);
+            full_all.extend(merged_albums);
+            full_all.extend(merged_playlists);
+            let results = dedupe_by_id(full_all);
+
+            crate::dev_log!("search finished: total_results={}", results.len());
+            return SearchPage {
+                results,
+                top_match: resolved_top_match,
+                continuation_token: unfiltered.continuation_token,
+                spell_correction: unfiltered.spell_correction,
+            };
+        }
+
+        if filter_params == Some(FILTER_SONGS) {
+            let (sugg_res, page_res) = tokio::join!(
+                provider.search_suggestions_data(trimmed),
+                provider.search_page(trimmed, Some(FILTER_SONGS), None),
+            );
+            let page = page_res.unwrap_or_default();
+            let suggestions = sugg_res.unwrap_or_default();
+            let suggestion_entities: Vec<TrackCandidate> = suggestions
+                .entities
+                .into_iter()
+                .map(sanitize_candidate)
+                .collect();
+            let top_suggestion_query = suggestions
+                .queries
+                .into_iter()
+                .find(|q| !q.eq_ignore_ascii_case(trimmed));
+            let base_songs: Vec<TrackCandidate> =
+                page.results.into_iter().map(sanitize_candidate).collect();
+            let ranked = self
+                .build_ranked_songs(
+                    &provider,
+                    trimmed,
+                    &intent,
+                    base_songs,
+                    &suggestion_entities,
+                    top_suggestion_query.as_deref(),
+                    &[],
+                )
+                .await;
+            return SearchPage {
+                results: ranked,
+                top_match: None,
+                continuation_token: page.continuation_token,
+                spell_correction: page.spell_correction,
+            };
+        }
+
+        match provider.search_page(trimmed, filter_params, None).await {
+            Ok(mut page) => {
+                let sanitized: Vec<TrackCandidate> =
+                    page.results.into_iter().map(sanitize_candidate).collect();
+                page.results = if filter_params == Some(FILTER_VIDEOS) {
+                    crate::ranking::rank_results(
+                        sanitized,
+                        trimmed,
+                        &std::collections::HashSet::new(),
+                    )
+                } else {
+                    sanitized
+                };
+                page
+            }
+            Err(error) => {
+                crate::dev_log!("search failed: source=YouTube error={error}");
+                SearchPage::default()
             }
         }
-        let ranked = crate::ranking::rank_results(result, trimmed, &std::collections::HashSet::new());
-        crate::dev_log!("search finished: total_results={}", ranked.len());
-        SearchPage {
-            results: ranked,
-            continuation_token,
-            spell_correction,
+    }
+
+    pub async fn search_suggestions_data(&self, query: &str) -> SearchSuggestionsData {
+        let query = query.trim();
+        if query.is_empty() {
+            return SearchSuggestionsData::default();
+        }
+        let Some(provider) = self.youtube_provider() else {
+            return SearchSuggestionsData::default();
+        };
+        match provider.search_suggestions_data(query).await {
+            Ok(mut data) => {
+                data.entities = data.entities.into_iter().map(sanitize_candidate).collect();
+                data
+            }
+            Err(_) => SearchSuggestionsData::default(),
         }
     }
 
     pub async fn search_suggestions(&self, query: &str) -> Vec<String> {
-        let query = query.trim();
-        if query.is_empty() {
+        self.search_suggestions_data(query).await.queries
+    }
+
+    pub async fn get_mood_and_genres(&self) -> Vec<MoodGenreSection> {
+        let Some(provider) = self.youtube_provider() else {
             return Vec::new();
-        }
-        let jobs = self.providers.iter().map(|provider| provider.suggestions(query));
-        let mut suggestions = Vec::new();
-        for result in futures_util::future::join_all(jobs).await {
-            if let Ok(items) = result {
-                for item in items {
-                    if !suggestions.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&item)) {
-                        suggestions.push(item);
-                    }
-                }
-            }
-        }
-        suggestions.truncate(8);
-        suggestions
+        };
+        provider.get_mood_and_genres().await.unwrap_or_default()
+    }
+
+    pub async fn browse_category(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        let Some(provider) = self.youtube_provider() else {
+            return Err(ProviderError::Unavailable(
+                "YouTube provider is disabled".into(),
+            ));
+        };
+        provider.browse_category(browse_id, params).await
     }
 
     pub async fn browse_entity(
@@ -717,6 +1236,7 @@ impl SourceResolver {
         if query.is_empty() {
             return SearchPage {
                 results: Vec::new(),
+                top_match: None,
                 continuation_token: None,
                 spell_correction: None,
             };
@@ -743,6 +1263,7 @@ impl SourceResolver {
         let results = self.search(&query).await;
         SearchPage {
             results,
+            top_match: None,
             continuation_token: None,
             spell_correction: None,
         }

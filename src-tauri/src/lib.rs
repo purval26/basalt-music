@@ -1223,10 +1223,10 @@ async fn scan_local_music_folder(
 async fn get_search_suggestions(
     query: String,
     providers: State<'_, ProviderState>,
-) -> Result<Vec<String>, String> {
+) -> Result<obsidian_providers::SearchSuggestionsData, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Ok(Vec::new());
+        return Ok(obsidian_providers::SearchSuggestionsData::default());
     }
     let resolver = Arc::clone(
         &*providers
@@ -1234,7 +1234,38 @@ async fn get_search_suggestions(
             .read()
             .map_err(|_| "provider state unavailable")?,
     );
-    Ok(resolver.search_suggestions(trimmed).await)
+    Ok(resolver.search_suggestions_data(trimmed).await)
+}
+
+#[tauri::command]
+async fn get_mood_and_genres(
+    providers: State<'_, ProviderState>,
+) -> Result<Vec<obsidian_providers::MoodGenreSection>, String> {
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    Ok(resolver.get_mood_and_genres().await)
+}
+
+#[tauri::command]
+async fn browse_category(
+    browse_id: String,
+    params: Option<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<BrowseEntityDetail, String> {
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    resolver
+        .browse_category(&browse_id, params.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3310,6 +3341,8 @@ pub fn run() {
             fetch_lyrics_from_source,
             search_tracks,
             browse_entity,
+            browse_category,
+            get_mood_and_genres,
             fetch_spotify_canvas,
             preview_spotify_import,
             import_spotify_playlist,

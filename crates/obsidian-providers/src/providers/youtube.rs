@@ -1068,32 +1068,57 @@ impl MusicProvider for YouTubeProvider {
             .call("search", body, name, version, client_id, "")
             .await?;
         let mut results = parse_search_candidates(&response);
-        results.truncate(25);
+        results.truncate(50);
+        let top_match = if continuation.is_none() {
+            parse_top_match(&response)
+        } else {
+            None
+        };
         let next = continuation_token(&response)
             .filter(|token| continuation != Some(token.as_str()));
         Ok(SearchPage {
             results,
+            top_match,
             continuation_token: next,
             spell_correction: spell_correction(&response),
         })
     }
     async fn suggestions(&self, query: &str) -> Result<Vec<String>, ProviderError> {
-        let value: Value = self
-            .client
-            .get("https://suggestqueries.google.com/complete/search")
-            .query(&[("client", "youtube"), ("ds", "yt"), ("hl", "en"), ("q", query)])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        Ok(self.search_suggestions_data(query).await?.queries)
+    }
+    async fn search_suggestions_data(
+        &self,
+        query: &str,
+    ) -> Result<crate::SearchSuggestionsData, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let body = serde_json::json!({ "input": query });
+        let response = self
+            .call("music/get_search_suggestions", body, name, version, client_id, "")
             .await?;
-        Ok(value[1]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect())
+        Ok(parse_search_suggestions(&response))
+    }
+    async fn get_mood_and_genres(&self) -> Result<Vec<crate::MoodGenreSection>, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let body = serde_json::json!({ "browseId": "FEmusic_moods_and_genres" });
+        let response = self
+            .call("browse", body, name, version, client_id, "")
+            .await?;
+        Ok(parse_mood_and_genres(&response))
+    }
+    async fn browse_category(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+    ) -> Result<BrowseEntityDetail, ProviderError> {
+        let (name, version, client_id) = CLIENTS[4];
+        let mut body = serde_json::json!({ "browseId": browse_id });
+        if let Some(p) = params.filter(|s| !s.is_empty()) {
+            body["params"] = Value::String(p.to_owned());
+        }
+        let response = self
+            .call("browse", body, name, version, client_id, "")
+            .await?;
+        Ok(parse_browse_response(&response, browse_id, "playlist"))
     }
     async fn browse_entity(
         &self,
@@ -1257,6 +1282,7 @@ impl MusicProvider for YouTubeProvider {
         let next_token = self::continuation_token(&json);
         Ok(SearchPage {
             results,
+            top_match: None,
             continuation_token: next_token,
             spell_correction: None,
         })
@@ -1359,6 +1385,342 @@ fn collect_radio_panel_items(
         }
         _ => {}
     }
+}
+
+fn parse_subtitle_artist_views_and_type(subtitle: &str) -> (String, u64, &str) {
+    let mut artist = String::new();
+    let mut views = 0u64;
+    let mut item_type = "song";
+    for part in subtitle.split(['\u{2022}', '\u{00B7}', '|']).map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        let lower = part.to_ascii_lowercase();
+        if lower == "video" {
+            item_type = "video";
+            continue;
+        }
+        if matches!(lower.as_str(), "song" | "artist" | "album" | "single" | "ep" | "playlist") {
+            continue;
+        }
+        if lower.contains("view") || lower.contains("play") || lower.contains("listener") {
+            let parsed_v = parse_views(part);
+            if parsed_v > views {
+                views = parsed_v;
+            }
+            continue;
+        }
+        if part.contains(':') && part.chars().all(|c| c.is_ascii_digit() || c == ':') {
+            continue;
+        }
+        if artist.is_empty() {
+            artist = part.to_owned();
+        }
+    }
+    (artist, views, item_type)
+}
+
+fn parse_top_match(response: &Value) -> Option<TrackCandidate> {
+    let contents = response["contents"]["tabbedSearchResultsRenderer"]["tabs"]
+        .as_array()?
+        .first()?["tabRenderer"]["content"]["sectionListRenderer"]["contents"]
+        .as_array()?;
+    for section in contents {
+        let Some(card) = section.get("musicCardShelfRenderer") else {
+            continue;
+        };
+        let title = join_runs_text(card.get("title")).unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let subtitle = join_runs_text(card.get("subtitle")).unwrap_or_default();
+        let thumb = card["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .and_then(|t| t["url"].as_str())
+            .map(str::to_owned);
+
+        let song_video_id = card["onTap"]["watchEndpoint"]["videoId"]
+            .as_str()
+            .or_else(|| card["title"]["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
+            .or_else(|| {
+                card["buttons"][0]["musicPlayButtonRenderer"]["playNavigationEndpoint"]["watchEndpoint"]["videoId"]
+                    .as_str()
+            })
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let browse_endpoint = card["onTap"]
+            .get("browseEndpoint")
+            .or_else(|| card["title"]["runs"][0]["navigationEndpoint"].get("browseEndpoint"));
+        let browse_id = browse_endpoint
+            .and_then(|b| b["browseId"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let page_type = browse_endpoint
+            .and_then(|b| {
+                b["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]["pageType"]
+                    .as_str()
+            })
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+
+        let sub_lower = subtitle.to_ascii_lowercase();
+        let is_explicit_song = sub_lower.starts_with("song")
+            || sub_lower.contains("• song")
+            || sub_lower.contains("song •");
+        let is_explicit_video = sub_lower.starts_with("video")
+            || sub_lower.contains("• video")
+            || sub_lower.contains("video •");
+        let (clean_artist, parsed_views, _) = parse_subtitle_artist_views_and_type(&subtitle);
+
+        if song_video_id.is_some() || is_explicit_song || is_explicit_video {
+            let final_id = song_video_id.or(browse_id).unwrap_or_default();
+            if final_id.is_empty() {
+                continue;
+            }
+            return Some(TrackCandidate {
+                id: final_id.clone(),
+                title,
+                artist: if clean_artist.is_empty() {
+                    "Song".into()
+                } else {
+                    clean_artist
+                },
+                source_kind: SourceKind::YouTube,
+                provider_id: final_id.clone(),
+                video_id: Some(final_id),
+                thumbnail_url: thumb,
+                views: parsed_views,
+                item_type: Some(if is_explicit_video { "video" } else { "song" }.into()),
+                ..Default::default()
+            });
+        }
+
+        if let Some(bid) = browse_id {
+            let upper = bid.to_ascii_uppercase();
+            let is_artist = (upper.starts_with("UC") || upper.starts_with("FE"))
+                && (page_type.contains("ARTIST") || sub_lower.contains("artist"));
+            let is_album = (upper.starts_with("MPRE") || upper.starts_with("OLAK5UY_"))
+                && (page_type.contains("ALBUM")
+                    || sub_lower.contains("album")
+                    || sub_lower.contains("single")
+                    || sub_lower.contains("ep"));
+            let is_playlist = upper.starts_with("VL") || upper.starts_with("PL");
+            let entity_type = if is_artist {
+                "artist"
+            } else if is_album {
+                "album"
+            } else if is_playlist {
+                "playlist"
+            } else {
+                "song"
+            };
+            let artist_name = if is_artist {
+                if !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("artist") {
+                    clean_artist
+                } else {
+                    title.clone()
+                }
+            } else {
+                clean_artist
+            };
+            return Some(TrackCandidate {
+                id: bid.clone(),
+                title,
+                artist: artist_name,
+                source_kind: SourceKind::YouTube,
+                provider_id: bid.clone(),
+                video_id: if entity_type == "song" { Some(bid) } else { None },
+                thumbnail_url: thumb,
+                views: parsed_views,
+                item_type: Some(entity_type.into()),
+                ..Default::default()
+            });
+        }
+    }
+    None
+}
+
+fn parse_search_suggestions(response: &Value) -> crate::SearchSuggestionsData {
+    let mut queries = Vec::new();
+    let mut entities = Vec::new();
+    let Some(contents) = response["contents"].as_array() else {
+        return crate::SearchSuggestionsData::default();
+    };
+    for section in contents {
+        let Some(items) = section["searchSuggestionsSectionRenderer"]["contents"].as_array() else {
+            continue;
+        };
+        for item in items {
+            if let Some(sr) = item.get("searchSuggestionRenderer") {
+                let text = sr["navigationEndpoint"]["searchEndpoint"]["query"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| join_runs_text(sr.get("suggestion")));
+                if let Some(q) = text.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+                    if !queries.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&q)) {
+                        queries.push(q);
+                    }
+                }
+                continue;
+            }
+            let Some(m) = item.get("musicResponsiveListItemRenderer") else {
+                continue;
+            };
+            let Some(flex) = m["flexColumns"].as_array() else {
+                continue;
+            };
+            let title = flex
+                .first()
+                .and_then(|c| join_runs_text(c["musicResponsiveListItemFlexColumnRenderer"].get("text")))
+                .unwrap_or_else(|| "Unknown".into());
+            let subtitle = flex
+                .get(1)
+                .and_then(|c| join_runs_text(c["musicResponsiveListItemFlexColumnRenderer"].get("text")))
+                .unwrap_or_default();
+
+            let thumb_renderer = &m["thumbnail"]["musicThumbnailRenderer"];
+            let is_circle =
+                thumb_renderer["thumbnailCrop"].as_str() == Some("MUSIC_THUMBNAIL_CROP_CIRCLE");
+            let thumb = thumb_renderer["thumbnail"]["thumbnails"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|t| t["url"].as_str())
+                .map(str::to_owned);
+
+            let nav = &m["navigationEndpoint"];
+            let browse_id = nav["browseEndpoint"]["browseId"].as_str();
+            let page_type = nav["browseEndpoint"]["browseEndpointContextSupportedConfigs"]
+                ["browseEndpointContextMusicConfig"]["pageType"]
+                .as_str()
+                .unwrap_or_default();
+            let watch_vid = nav["watchEndpoint"]["videoId"].as_str();
+            let play_vid = m["overlay"]["musicItemThumbnailOverlayRenderer"]["content"]
+                ["musicPlayButtonRenderer"]["playNavigationEndpoint"]["watchEndpoint"]["videoId"]
+                .as_str();
+
+            let Some(resolved_id) = watch_vid.or(play_vid).or(browse_id).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let upper = resolved_id.to_ascii_uppercase();
+            let (clean_artist, parsed_views, sub_type) =
+                parse_subtitle_artist_views_and_type(&subtitle);
+            let resolved_type = if is_circle
+                || page_type == "MUSIC_PAGE_TYPE_ARTIST"
+                || upper.starts_with("UC")
+                || resolved_id.starts_with("FEmusic_artist")
+            {
+                "artist"
+            } else if upper.starts_with("MPRE") || upper.starts_with("OLAK") {
+                "album"
+            } else if upper.starts_with("VL") || upper.starts_with("PL") {
+                "playlist"
+            } else {
+                sub_type
+            };
+
+            entities.push(TrackCandidate {
+                id: resolved_id.to_owned(),
+                title,
+                artist: clean_artist,
+                source_kind: SourceKind::YouTube,
+                provider_id: resolved_id.to_owned(),
+                video_id: if resolved_type == "song" || resolved_type == "video" {
+                    Some(resolved_id.to_owned())
+                } else {
+                    None
+                },
+                thumbnail_url: thumb,
+                views: parsed_views,
+                item_type: Some(resolved_type.into()),
+                ..Default::default()
+            });
+        }
+    }
+    crate::SearchSuggestionsData { queries, entities }
+}
+
+fn parse_mood_and_genres(response: &Value) -> Vec<crate::MoodGenreSection> {
+    let Some(section_list) = response["contents"]["singleColumnBrowseResultsRenderer"]["tabs"]
+        .as_array()
+        .and_then(|tabs| tabs.first())
+        .and_then(|tab| tab["tabRenderer"]["content"]["sectionListRenderer"]["contents"].as_array())
+    else {
+        return Vec::new();
+    };
+    let mut parsed_sections = Vec::new();
+    for section in section_list {
+        let Some(grid) = section.get("gridRenderer") else {
+            continue;
+        };
+        let section_title = join_runs_text(grid["header"]["gridHeaderRenderer"].get("title"))
+            .unwrap_or_default();
+        let Some(items_arr) = grid["items"].as_array() else {
+            continue;
+        };
+        let mut items = Vec::new();
+        for item in items_arr {
+            let Some(btn) = item.get("musicNavigationButtonRenderer") else {
+                continue;
+            };
+            let endpoint = btn
+                .get("clickCommand")
+                .and_then(|c| c.get("browseEndpoint"))
+                .or_else(|| btn["navigationEndpoint"].get("browseEndpoint"));
+            let Some(endpoint) = endpoint else {
+                continue;
+            };
+            let Some(browse_id) = endpoint["browseId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let params = endpoint["params"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let Some(label) = join_runs_text(btn.get("buttonText")).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let stripe_color = btn["solid"]["leftStripeColor"].as_u64().or_else(|| {
+                btn["solid"]["leftStripeColor"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+            });
+            items.push(crate::MoodGenre {
+                title: label,
+                browse_id: browse_id.to_owned(),
+                params,
+                stripe_color,
+                thumbnail_url: None,
+            });
+        }
+        if !section_title.is_empty() && !items.is_empty() {
+            parsed_sections.push(crate::MoodGenreSection {
+                title: section_title,
+                items,
+            });
+        }
+    }
+
+    // Drop shortcut duplicates and 'For you' matching MusicService.kt
+    let mut filtered = Vec::new();
+    for (idx, section) in parsed_sections.iter().enumerate() {
+        if section.title.eq_ignore_ascii_case("For you") {
+            continue;
+        }
+        let later: std::collections::HashSet<(&str, Option<&str>)> = parsed_sections[idx + 1..]
+            .iter()
+            .flat_map(|s| s.items.iter().map(|i| (i.browse_id.as_str(), i.params.as_deref())))
+            .collect();
+        let has_shortcut = section
+            .items
+            .iter()
+            .any(|i| later.contains(&(i.browse_id.as_str(), i.params.as_deref())));
+        if !has_shortcut {
+            filtered.push(section.clone());
+        }
+    }
+    filtered
 }
 
 #[cfg(test)]
