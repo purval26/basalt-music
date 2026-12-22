@@ -4575,9 +4575,10 @@ body {
 /* === M37: 1:1 Settings Hub & Playback Screens (1000482327.jpg / 1000482329.jpg) === */
 
 .profile-view.obs-set-root {
-  max-width: 720px;
+  width: 100%;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 12px 18px 110px;
+  padding: 12px 24px 110px;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -4703,11 +4704,12 @@ body {
   background: rgba(239, 68, 68, 0.12);
 }
 
-/* Hub primary navigation rows */
+/* Hub primary navigation rows (desktop 2-col grid, collapses on narrow viewports) */
 .obs-set-nav-list {
-  display: flex;
-  flex-direction: column;
-  margin-top: 2px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  margin-top: 4px;
 }
 
 .obs-set-hub-row {
@@ -4715,18 +4717,19 @@ body {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 18px 8px;
-  border: 0;
-  background: transparent;
+  padding: 20px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.028);
   color: #ffffff;
   cursor: pointer;
-  border-radius: 14px;
-  transition: background 140ms ease;
+  border-radius: 18px;
+  transition: background 140ms ease, border-color 140ms ease;
   text-align: left;
 }
 
 .obs-set-hub-row:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .obs-set-hub-label {
@@ -4740,16 +4743,17 @@ body {
   flex-shrink: 0;
 }
 
-/* Section groups & flat lists */
+/* Section groups & flat lists (desktop 2-col grid) */
 .obs-set-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 6px 24px;
+  margin-top: 10px;
 }
 
 .obs-set-group-label {
-  padding: 4px 8px 8px;
+  grid-column: 1 / -1;
+  padding: 4px 8px 6px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.09em;
@@ -4762,14 +4766,22 @@ body {
 }
 
 .obs-set-flat-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 28px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .obs-set-flat-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 .obs-set-divider {
+  grid-column: 1 / -1;
   height: 1px;
-  margin: 8px 8px;
+  margin: 10px 8px;
   background: rgba(255, 255, 255, 0.06);
 }
 
@@ -4854,6 +4866,7 @@ body {
 }
 
 .obs-set-material-row {
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   justify-content: space-between;
   padding-bottom: 14px;
