@@ -303,6 +303,18 @@ export function ProfileSettingsView({
   >(null);
   const [livePolicyText, setLivePolicyText] = useState<string | null>(null);
   const [liveNerdText, setLiveNerdText] = useState<string | null>(null);
+  const [translationLanguages, setTranslationLanguages] = useState<
+    Array<{ code: string; fallbackName: string }>
+  >([]);
+
+  useEffect(() => {
+    if (activeSubPage !== "appearance" || translationLanguages.length > 0) return;
+    void invoke<Array<{ code: string; fallbackName: string }>>("get_translation_languages")
+      .then((langs) => {
+        if (Array.isArray(langs) && langs.length > 0) setTranslationLanguages(langs);
+      })
+      .catch(() => {});
+  }, [activeSubPage, translationLanguages.length]);
 
   useEffect(() => {
     if (activeSubPage !== "audio_quality" && activeSubPage !== "playback") return;
@@ -866,18 +878,42 @@ export function ProfileSettingsView({
                 <SelectRow
                   glassMode={glassMode}
                   title="Translation language"
-                  subtitle="Show translated subtitle lines when available"
-                  value={settings.translationLanguage}
-                  options={[
-                    { value: "Off", label: "Off" },
-                    { value: "English", label: "English" },
-                    { value: "Hindi", label: "Hindi" },
-                    { value: "Spanish", label: "Spanish" },
-                    { value: "Japanese", label: "Japanese" },
-                    { value: "Korean", label: "Korean" },
-                    { value: "French", label: "French" },
-                    { value: "German", label: "German" },
-                  ]}
+                  subtitle={
+                    translationLanguages.length > 0
+                      ? `Translate non-TTML lyrics (${translationLanguages.length} languages)`
+                      : "Translate lyrics when available"
+                  }
+                  value={(() => {
+                    const current = settings.translationLanguage;
+                    if (!current || current === "Off") return "Off";
+                    const lower = current.toLowerCase();
+                    const match = translationLanguages.find(
+                      (l) =>
+                        l.code.toLowerCase() === lower ||
+                        l.fallbackName.toLowerCase() === lower,
+                    );
+                    return match ? match.code : current;
+                  })()}
+                  options={
+                    translationLanguages.length > 0
+                      ? [
+                          { value: "Off", label: "Off" },
+                          ...translationLanguages.map((l) => ({
+                            value: l.code,
+                            label: l.fallbackName,
+                          })),
+                        ]
+                      : [
+                          { value: "Off", label: "Off" },
+                          { value: "en", label: "English" },
+                          { value: "hi", label: "Hindi" },
+                          { value: "es", label: "Spanish" },
+                          { value: "ja", label: "Japanese" },
+                          { value: "ko", label: "Korean" },
+                          { value: "fr", label: "French" },
+                          { value: "de", label: "German" },
+                        ]
+                  }
                   onChange={(v) => update("translationLanguage", v)}
                 />
               </>

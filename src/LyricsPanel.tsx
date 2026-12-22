@@ -162,6 +162,32 @@ function SweptVoiceLine({
   );
 }
 
+type TranslationResult =
+  | {
+      status: "translated";
+      lines: LyricLine[];
+      sourceLanguage: string;
+      fromCache: boolean;
+    }
+  | { status: "sameLanguage"; language: string }
+  | { status: "unavailable" };
+
+const LEGACY_LANG_CODES: Record<string, string> = {
+  english: "en",
+  hindi: "hi",
+  spanish: "es",
+  japanese: "ja",
+  korean: "ko",
+  french: "fr",
+  german: "de",
+};
+
+function resolveTargetLangCode(setting: string): string {
+  const trimmed = (setting || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "off") return "en";
+  return LEGACY_LANG_CODES[trimmed.toLowerCase()] ?? trimmed;
+}
+
 /**
  * 1:1 port of reference-android's DynamicLyricsView.kt styled with Liquid Glass.
  */
@@ -178,6 +204,10 @@ export function LyricsPanel({
   const [sourceFilter, setSourceFilter] = useState<LyricsSource | "AUTO">("AUTO");
   const [smoothPos, setSmoothPos] = useState(positionMs);
   const [browsing, setBrowsing] = useState(false);
+  const [translationActive, setTranslationActive] = useState(false);
+  const [translatedMap, setTranslatedMap] = useState<Record<number, string> | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [translationNote, setTranslationNote] = useState<string | null>(null);
 
   const clockRef = useRef(new AnchorClock());
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -185,6 +215,7 @@ export function LyricsPanel({
   const browseTimerRef = useRef<number | null>(null);
   const lastTrackKeyRef = useRef<string | null>(null);
   const lastFocusRef = useRef<number>(-1);
+  const lastTranslationKeyRef = useRef<string | null>(null);
 
   const effectiveDurationMs = track && track.durationMs > 0 ? track.durationMs : durationMs;
 
@@ -240,6 +271,9 @@ export function LyricsPanel({
               isrc: null,
             });
       setLyrics(result);
+      setTranslatedMap(null);
+      setTranslationNote(null);
+      lastTranslationKeyRef.current = null;
       lastFocusRef.current = -1;
       if (!result) {
         setError(
@@ -260,7 +294,11 @@ export function LyricsPanel({
     if (!track || !track.title.trim()) {
       setLyrics(null);
       setError(null);
+      setTranslatedMap(null);
+      setTranslationActive(false);
+      setTranslationNote(null);
       lastTrackKeyRef.current = null;
+      lastTranslationKeyRef.current = null;
       return;
     }
     const key = `${track.videoId}::${track.title}::${track.artist}`;
@@ -273,11 +311,73 @@ export function LyricsPanel({
   const settings = loadObsidianSettings();
   const blurUnfocused = settings.blurUnfocusedLyrics;
   const syncedLyricsEnabled = settings.syncedLyrics;
+  const configuredLang = settings.translationLanguage;
+  const targetLangCode = resolveTargetLangCode(configuredLang);
+
+  const runTranslation = async (rawLines: LyricLine[], targetCode: string) => {
+    const tKey = `${targetCode}::${rawLines.length}::${rawLines[0]?.text ?? ""}`;
+    if (translatedMap && lastTranslationKeyRef.current === tKey) {
+      setTranslationActive(true);
+      setTranslationNote(null);
+      return;
+    }
+    setTranslating(true);
+    setTranslationNote(null);
+    try {
+      const res = await invoke<TranslationResult>("translate_lyrics", {
+        lines: rawLines,
+        targetLanguage: targetCode,
+      });
+      if (res.status === "translated") {
+        const map: Record<number, string> = {};
+        res.lines.forEach((l, i) => {
+          const orig = rawLines[i]?.text.trim() ?? "";
+          if (l.text.trim() && l.text.trim() !== orig) {
+            map[i] = l.text;
+          }
+        });
+        setTranslatedMap(map);
+        setTranslationActive(true);
+        lastTranslationKeyRef.current = tKey;
+      } else if (res.status === "sameLanguage") {
+        setTranslationActive(false);
+        setTranslationNote(`Already in ${res.language.toUpperCase()}`);
+      } else {
+        setTranslationActive(false);
+        setTranslationNote("Translation unavailable");
+      }
+    } catch {
+      setTranslationActive(false);
+      setTranslationNote("Translation unavailable");
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleToggleTranslation = () => {
+    if (!lyrics || lyrics.lines.length === 0 || translating) return;
+    if (translationActive) {
+      setTranslationActive(false);
+      setTranslationNote(null);
+      return;
+    }
+    void runTranslation(lyrics.lines, targetLangCode);
+  };
+
   const lines = useMemo(() => {
     const raw = lyrics?.lines ?? [];
-    if (syncedLyricsEnabled) return raw;
-    return raw.map((l) => ({ ...l, words: [] }));
-  }, [lyrics?.lines, syncedLyricsEnabled]);
+    return raw.map((l, idx) => {
+      const translated =
+        translationActive && translatedMap && !l.translation
+          ? translatedMap[idx] ?? null
+          : l.translation ?? null;
+      return {
+        ...l,
+        words: syncedLyricsEnabled ? l.words : [],
+        translation: translated,
+      };
+    });
+  }, [lyrics?.lines, syncedLyricsEnabled, translationActive, translatedMap]);
   const isDuet = useMemo(() => lines.some((l) => l.alignment === "end"), [lines]);
 
   // DynamicLyricFocus: keep every unfinished vocal visible (overlapping rows)
@@ -486,6 +586,12 @@ export function LyricsPanel({
         </div>
       )}
 
+      {translationNote && (
+        <div className="dl-translation-toast" role="status">
+          {translationNote}
+        </div>
+      )}
+
       {/* Floating liquid-glass bottom provider pill matching LyricsProviderPill in DynamicLyricsView.kt */}
       <div className="dl-pill-dock">
         <GlassMenu>
@@ -528,6 +634,23 @@ export function LyricsPanel({
             </GlassMenuGroup>
           </GlassMenuContent>
         </GlassMenu>
+
+        <ObsidianGlassButton
+          size="sm"
+          variant="clear"
+          disabled={!lyrics || lyrics.lines.length === 0 || translating}
+          title={
+            translationActive
+              ? "Hide translation"
+              : `Translate lyrics (${targetLangCode.toUpperCase()})`
+          }
+          aria-label="Translate lyrics"
+          aria-pressed={translationActive}
+          className={`dl-translate-btn${translationActive ? " is-active" : ""}`}
+          onClick={handleToggleTranslation}
+        >
+          {translating ? "…" : "文A"}
+        </ObsidianGlassButton>
 
         <ObsidianGlassButton
           size="sm"

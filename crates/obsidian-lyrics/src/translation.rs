@@ -144,11 +144,11 @@ impl LyricsTranslator {
 
         let detected_source = completed
             .first()
-            .map(|a| a.source_language.as_str())
-            .unwrap_or("");
+            .map(|a| a.source_language.clone())
+            .unwrap_or_default();
         if detected_source.eq_ignore_ascii_case(&target) {
             return TranslationResult::SameLanguage {
-                language: detected_source.to_owned(),
+                language: detected_source,
             };
         }
 
@@ -160,7 +160,7 @@ impl LyricsTranslator {
         let translated_lines = apply_translations(lines, &slots, &all_translations);
         let result = TranslationResult::Translated {
             lines: translated_lines,
-            source_language: detected_source.to_owned(),
+            source_language: detected_source,
             from_cache: false,
         };
 

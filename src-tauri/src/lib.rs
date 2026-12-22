@@ -3549,6 +3549,24 @@ async fn fetch_lyrics_from_source(
     .await)
 }
 
+#[tauri::command]
+fn get_translation_languages() -> Vec<obsidian_lyrics::TranslationLanguage> {
+    obsidian_lyrics::TRANSLATION_LANGUAGES.to_vec()
+}
+
+#[tauri::command]
+async fn translate_lyrics(
+    translator: tauri::State<'_, obsidian_lyrics::LyricsTranslator>,
+    lines: Vec<obsidian_lyrics::LyricLine>,
+    target_language: String,
+) -> Result<obsidian_lyrics::TranslationResult, String> {
+    dev_log!(
+        "IPC translate_lyrics lines={} target={target_language}",
+        lines.len()
+    );
+    Ok(translator.translate(&lines, &target_language).await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -3557,6 +3575,7 @@ pub fn run() {
         }))
         .manage(ExitGuard(AtomicBool::new(false)))
         .manage(auth_bridge::AuthBridgeState::default())
+        .manage(obsidian_lyrics::LyricsTranslator::new())
         .invoke_handler(tauri::generate_handler![
             release_main_window,
             log_dev_event,
@@ -3611,6 +3630,8 @@ pub fn run() {
             set_youtube_cookie,
             fetch_lyrics,
             fetch_lyrics_from_source,
+            get_translation_languages,
+            translate_lyrics,
             search_tracks,
             browse_entity,
             browse_category,
