@@ -602,10 +602,25 @@ impl AuthBridgeState {
             .map_err(|e| format!("Failed to open YouTube login WebView2: {e}"))?;
 
         let result = tokio::time::timeout(Duration::from_secs(YOUTUBE_LOGIN_TIMEOUT_SECS), rx).await;
+        // Read full native WebView2 cookie jar (including HttpOnly SID/SSID/HSID/__Secure-*PSID cookies)
+        // BEFORE closing the login window, matching Android CookieManager.getCookie().
+        let native_cookie_header = app.get_webview_window(YOUTUBE_LOGIN_WINDOW).and_then(|w| {
+            let music_url: tauri::Url = format!("{YOUTUBE_MUSIC_ORIGIN}/").parse().ok()?;
+            let cookies = w.cookies_for_url(music_url).ok()?;
+            if cookies.is_empty() {
+                return None;
+            }
+            let joined = cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            (!joined.is_empty()).then_some(joined)
+        });
         if let Some(w) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
             let _ = w.close();
         }
-        let capture = match result {
+        let mut capture = match result {
             Ok(Ok(Ok(cap))) => cap,
             Ok(Ok(Err(e))) => return Err(e),
             Ok(Err(_)) => return Err("YouTube login bridge channel closed".to_owned()),
@@ -614,6 +629,9 @@ impl AuthBridgeState {
                 return Err("YouTube login timed out (you can also paste a music.youtube.com Cookie header)".to_owned());
             }
         };
+        if let Some(native) = native_cookie_header.as_deref() {
+            capture.cookie = merge_cookie_headers(native, &capture.cookie);
+        }
 
         // Fetch account profile (name, email/handle, avatarUrl) via SAPISIDHASH-signed account_menu
         let (name, email, avatar) = match fetch_youtube_account_menu(
@@ -1180,6 +1198,26 @@ pub async fn fetch_youtube_account_menu(
         }
     }
     AccountMenuResult::NetworkError(format!("account_menu returned HTTP {status}"))
+}
+
+/// Merges two `Cookie` headers, preferring values from `primary` (e.g. native WebView2 jar with
+/// HttpOnly cookies) and appending any keys only present in `fallback` (e.g. `document.cookie`).
+pub fn merge_cookie_headers(primary: &str, fallback: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for source in [primary, fallback] {
+        for part in source.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if !key.is_empty() && !val.is_empty() && seen.insert(key.to_owned()) {
+                    out.push(format!("{key}={val}"));
+                }
+            }
+        }
+    }
+    out.join("; ")
 }
 
 pub fn has_youtube_apisid(cookie: &str) -> bool {

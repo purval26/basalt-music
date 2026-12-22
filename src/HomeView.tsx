@@ -110,6 +110,12 @@ export function HomeView({
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [quickQuery, setQuickQuery] = useState("");
 
+  const [ytAccount, setYtAccount] = useState<{
+    youtubeLoggedIn: boolean;
+    youtubeAccountName: string | null;
+    youtubeAccountAvatarUrl: string | null;
+  } | null>(null);
+
   useEffect(() => {
     let active = true;
     invoke<HomeShelf[]>("get_home_shelves")
@@ -123,6 +129,15 @@ export function HomeView({
     invoke<RemoteHomePage>("get_remote_home_page", { params: null, continuation: null })
       .then((page) => {
         if (active && page.chips.length > 0) setRemoteChips(page.chips);
+      })
+      .catch(() => {});
+    invoke<{
+      youtubeLoggedIn: boolean;
+      youtubeAccountName: string | null;
+      youtubeAccountAvatarUrl: string | null;
+    }>("get_auth_bridge_status")
+      .then((st) => {
+        if (active) setYtAccount(st);
       })
       .catch(() => {});
     return () => {
@@ -180,12 +195,29 @@ export function HomeView({
             onAction={(item) => onGoSearch(item.label)}
           />
           <ObsidianGlassButton
-            className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0"
+            className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0 overflow-hidden"
             onClick={onGoProfile}
-            title="Profile & Settings"
+            title={
+              ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName
+                ? `${ytAccount.youtubeAccountName} — Profile & Settings`
+                : "Profile & Settings"
+            }
             aria-label="Open Profile and Settings"
           >
-            <IconUser size={16} />
+            {ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountAvatarUrl ? (
+              <img
+                src={ytAccount.youtubeAccountAvatarUrl}
+                alt={ytAccount.youtubeAccountName || "Profile"}
+                referrerPolicy="no-referrer"
+                style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%", display: "block" }}
+              />
+            ) : ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName ? (
+              <span style={{ fontWeight: 600, fontSize: 13 }}>
+                {ytAccount.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"}
+              </span>
+            ) : (
+              <IconUser size={16} />
+            )}
           </ObsidianGlassButton>
         </div>
       </header>

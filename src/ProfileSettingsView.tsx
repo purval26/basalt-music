@@ -639,6 +639,41 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
+                  icon={
+                    authStatus?.youtubeLoggedIn && authStatus.youtubeAccountAvatarUrl ? (
+                      <img
+                        src={authStatus.youtubeAccountAvatarUrl}
+                        alt={authStatus.youtubeAccountName || "YouTube profile"}
+                        referrerPolicy="no-referrer"
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: "50%",
+                          objectFit: "cover",
+                          display: "block",
+                          border: "1px solid rgba(255,255,255,0.14)",
+                        }}
+                      />
+                    ) : authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName ? (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: "50%",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          background: "rgba(255,255,255,0.12)",
+                          color: "#fff",
+                          fontWeight: 600,
+                          fontSize: 14,
+                        }}
+                      >
+                        {authStatus.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"}
+                      </span>
+                    ) : undefined
+                  }
                   title={
                     authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName
                       ? authStatus.youtubeAccountName
