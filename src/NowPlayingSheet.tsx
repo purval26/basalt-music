@@ -330,15 +330,17 @@ export function NowPlayingSheet({
     };
   }, [open]);
 
-  const applyLyricsDomStyles = (rawProgress: number, expProgress: number) => {
+  const isLyricsVisibleRef = useRef(open);
+  isLyricsVisibleRef.current = isLyricsVisible;
+
+  const applyLyricsDomStyles = (rawProgress: number, expProgress: number, visible = isLyricsVisibleRef.current) => {
     const p = computeCoupledLyricsProgress(rawProgress, expProgress);
-    const visible = (sideOpen && !isCollapsingToDock && open) || (rawProgress > 0.005 && expProgress > 0.78);
     const gridEl = sheetGridRef.current;
     if (gridEl) {
       gridEl.style.gridTemplateColumns = visible
         ? `minmax(340px, 440px) minmax(0, ${p.toFixed(3)}fr)`
         : "minmax(0, 940px)";
-      gridEl.style.gap = `${Math.round(52 * p)}px`;
+      gridEl.style.gap = visible ? `${Math.round(52 * p)}px` : "0px";
     }
     const slotEl = sidePanelSlotRef.current;
     if (slotEl) {
@@ -479,7 +481,7 @@ export function NowPlayingSheet({
   // Sync coupled side-panel DOM styles whenever expansionProgress or visibility changes
   useLayoutEffect(() => {
     if (!mounted) return;
-    applyLyricsDomStyles(lyricsValRef.current, expansionProgress);
+    applyLyricsDomStyles(lyricsValRef.current, expansionProgress, isLyricsVisible);
   }, [mounted, isLyricsVisible, expansionProgress]);
 
   // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
