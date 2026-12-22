@@ -176,8 +176,8 @@ function LosslessIcon({ className = "" }: { className?: string }) {
   return (
     <svg
       className={className}
-      width="16"
-      height="9.6"
+      width="20"
+      height="12"
       viewBox="0 0 15 9"
       fill="currentColor"
       aria-hidden="true"
@@ -194,8 +194,8 @@ function DolbyAtmosIcon({ className = "" }: { className?: string }) {
   return (
     <svg
       className={className}
-      width="14.8"
-      height="10"
+      width="18.5"
+      height="12.5"
       viewBox="0 0 18.338 12.388"
       fill="currentColor"
       aria-hidden="true"
@@ -212,8 +212,8 @@ function GraphicEqIcon({ className = "" }: { className?: string }) {
   return (
     <svg
       className={className}
-      width="12"
-      height="12"
+      width="15"
+      height="15"
       viewBox="0 0 24 24"
       fill="currentColor"
       aria-hidden="true"
