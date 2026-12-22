@@ -10,10 +10,15 @@ pub mod tag_writer;
 pub use tag_writer::{build_id3v23_tag, build_vorbis_comment_payload, write_audio_tags, write_flac_tags, write_mp3_tags, AudioMetadata};
 pub use local_scanner::{infer_artist_title_from_stem, is_supported_audio_extension, scan_local_folder, LocalAudioEntry};
 pub mod output_policy;
+pub mod playback_fallback;
 mod mixer;
 mod processor;
 mod state;
 pub mod wasapi_exclusive;
+
+pub use playback_fallback::{
+    extract_http_status, PlaybackFallback, StreamRetryDecision, StreamRetryState,
+};
 
 pub use automix::{
     analyze_file, analyze_file_with_limit, analyze_samples, assess_transition_tier,

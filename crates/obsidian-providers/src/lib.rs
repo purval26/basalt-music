@@ -1370,34 +1370,52 @@ impl SourceResolver {
         self.in_flight_prewarms.lock().await.remove(&key);
     }
 
+    pub fn cache_key_for(candidate: &TrackCandidate) -> String {
+        candidate_cache_key(candidate)
+    }
+
     pub async fn resolve(
         &self,
         candidate: &TrackCandidate,
     ) -> Result<ResolvedStream, ProviderError> {
+        self.resolve_with_options(candidate, false, false).await
+    }
+
+    pub async fn resolve_with_options(
+        &self,
+        candidate: &TrackCandidate,
+        force_fresh: bool,
+        direct_youtube_only: bool,
+    ) -> Result<ResolvedStream, ProviderError> {
         let cache_key = candidate_cache_key(candidate);
         if !cache_key.is_empty() {
-            let cached = {
-                let guard = self.stream_cache.read().await;
-                guard.get(&cache_key).and_then(|entry| {
-                    (entry.cached_at.elapsed() < STREAM_CACHE_TTL).then(|| entry.stream.clone())
-                })
-            };
-            if let Some(stream) = cached {
-                if !self.cooldowns.url_blocked(&stream.url).await
-                    && !self.cooldowns.host_blocked(&stream.url).await
-                {
-                    crate::dev_log!(
-                        "stream cache hit: key={cache_key} source={:?} quality={:?}",
-                        stream.source_kind,
-                        stream.quality
-                    );
-                    return Ok(stream);
-                }
+            if force_fresh {
                 self.stream_cache.write().await.remove(&cache_key);
+            } else {
+                let cached = {
+                    let guard = self.stream_cache.read().await;
+                    guard.get(&cache_key).and_then(|entry| {
+                        (entry.cached_at.elapsed() < STREAM_CACHE_TTL)
+                            .then(|| entry.stream.clone())
+                    })
+                };
+                if let Some(stream) = cached {
+                    if !self.cooldowns.url_blocked(&stream.url).await
+                        && !self.cooldowns.host_blocked(&stream.url).await
+                    {
+                        crate::dev_log!(
+                            "stream cache hit: key={cache_key} source={:?} quality={:?}",
+                            stream.source_kind,
+                            stream.quality
+                        );
+                        return Ok(stream);
+                    }
+                    self.stream_cache.write().await.remove(&cache_key);
+                }
             }
         }
         crate::dev_log!(
-            "resolution started: source={:?} title={:?}",
+            "resolution started: source={:?} title={:?} force_fresh={force_fresh} direct_youtube={direct_youtube_only}",
             candidate.source_kind,
             candidate.title
         );
@@ -1408,7 +1426,24 @@ impl SourceResolver {
         let artist_hint = fold_match_text(&candidate.artist);
         let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
         let mut siblings = vec![candidate.clone()];
+        if direct_youtube_only {
+            if let Some(vid) = candidate.video_id.as_deref().filter(|s| !s.is_empty()) {
+                let mut yt_candidate = candidate.clone();
+                yt_candidate.source_kind = SourceKind::YouTube;
+                yt_candidate.provider_id = vid.to_owned();
+                yt_candidate.id = vid.to_owned();
+                siblings = vec![yt_candidate];
+            } else {
+                siblings.retain(|item| item.source_kind == SourceKind::YouTube);
+                if siblings.is_empty() {
+                    siblings.push(candidate.clone());
+                }
+            }
+        }
         for provider in &self.providers {
+            if direct_youtube_only && provider.kind() != SourceKind::YouTube {
+                continue;
+            }
             match provider.search(&query).await {
                 Ok(matches) => {
                     let total = matches.len();

@@ -1,10 +1,14 @@
 mod auth_bridge;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
-    download_remote_bounded_with, flac_probe_format, flac_verify_file, is_opus_decoder_available,
-    list_output_devices, plan_transition, synthesize_analysis, AudioEngine, AudioOutputDeviceInfo,
-    AutomixPerformanceMode, decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup, DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, JadooDspSettings, SavedEqPreset,
-    PlaybackSnapshot, PlanRequest, SpatialSoundCapabilities, TrackAnalysis, TrackAnalyzer, TransitionTrackInfo,
+    extract_http_status, download_remote_bounded_with, flac_probe_format, flac_verify_file,
+    is_opus_decoder_available, list_output_devices, plan_transition, synthesize_analysis,
+    AudioEngine, AudioOutputDeviceInfo, AutomixPerformanceMode, decode_dsp_backup,
+    encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup,
+    DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport,
+    JadooDspSettings, SavedEqPreset, PlaybackFallback, PlaybackSnapshot, PlaybackState,
+    PlanRequest, SpatialSoundCapabilities, StreamRetryState, TrackAnalysis, TrackAnalyzer,
+    TransitionTrackInfo,
 };
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
@@ -286,6 +290,241 @@ struct ProviderState {
     cooldowns: Arc<Cooldowns>,
     config_ready: Arc<tokio::sync::Notify>,
     config_initialized: AtomicBool,
+}
+
+#[derive(Clone)]
+struct ActiveStream {
+    candidate: TrackCandidate,
+    cache_key: String,
+    url: String,
+    source_kind: SourceKind,
+    direct_youtube: bool,
+    last_error_handled: Option<String>,
+    last_position_ms: u64,
+    stable_since: Option<std::time::Instant>,
+}
+
+struct ActiveStreamState {
+    retry_state: Mutex<StreamRetryState>,
+    active: Mutex<Option<ActiveStream>>,
+    recovering: AtomicBool,
+}
+
+impl Default for ActiveStreamState {
+    fn default() -> Self {
+        Self {
+            retry_state: Mutex::new(StreamRetryState::new()),
+            active: Mutex::new(None),
+            recovering: AtomicBool::new(false),
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct StreamFallbackPayload {
+    cache_key: String,
+    attempt: u32,
+    direct_youtube: bool,
+    source_kind: SourceKind,
+    resume_position_ms: u64,
+    reason: String,
+}
+
+fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
+    let Some(active_state) = app.try_state::<ActiveStreamState>() else {
+        return;
+    };
+    if let Some(err) = snap.error.as_deref() {
+        let _ = trigger_stream_fallback_inner(app.clone(), err.to_owned(), snap.position_ms, false);
+        return;
+    }
+    if snap.state == PlaybackState::Playing {
+        let mut stable_ms = None;
+        if let Ok(mut guard) = active_state.active.lock() {
+            if let Some(ref mut active) = *guard {
+                active.last_position_ms = snap.position_ms;
+                let since = active
+                    .stable_since
+                    .get_or_insert_with(std::time::Instant::now);
+                stable_ms = Some(since.elapsed().as_millis() as u64);
+            }
+        }
+        if let Some(ms) = stable_ms {
+            if let Ok(mut retry) = active_state.retry_state.lock() {
+                retry.on_playback_stable(ms);
+            }
+        }
+    } else if let Ok(mut guard) = active_state.active.lock() {
+        if let Some(ref mut active) = *guard {
+            active.stable_since = None;
+        }
+    }
+}
+
+fn trigger_stream_fallback_inner(
+    app: AppHandle,
+    err_msg: String,
+    position_ms: u64,
+    force_fresh_on_error: bool,
+) -> bool {
+    let Some(active_state) = app.try_state::<ActiveStreamState>() else {
+        return false;
+    };
+    if active_state.recovering.load(Ordering::Acquire) {
+        return false;
+    }
+    let snapshot = {
+        let Ok(mut guard) = active_state.active.lock() else {
+            return false;
+        };
+        let Some(ref mut active) = *guard else {
+            return false;
+        };
+        if PlaybackFallback::should_skip_fallback(Some(&active.cache_key), &active.url) {
+            return false;
+        }
+        if !force_fresh_on_error && active.last_error_handled.as_deref() == Some(err_msg.as_str()) {
+            return false;
+        }
+        active.last_error_handled = Some(err_msg.clone());
+        active.stable_since = None;
+        active.clone()
+    };
+
+    let http_status = extract_http_status(&err_msg);
+    let allow_client_rotation = snapshot.source_kind == SourceKind::YouTube;
+    let decision = {
+        let Ok(mut retry) = active_state.retry_state.lock() else {
+            return false;
+        };
+        retry.on_error(
+            Some(&snapshot.cache_key),
+            force_fresh_on_error,
+            http_status,
+            0,
+            allow_client_rotation,
+        )
+    };
+    if !decision.should_retry {
+        dev_log!(
+            "StreamFallback exhausted: key={} attempt={} http={http_status:?} err={err_msg}",
+            snapshot.cache_key,
+            decision.attempt
+        );
+        return false;
+    }
+
+    if active_state
+        .recovering
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    let resume_pos = position_ms.max(snapshot.last_position_ms);
+    let direct_youtube = snapshot.direct_youtube
+        || snapshot.source_kind != SourceKind::YouTube
+        || decision.attempt >= 2;
+    let force_fresh = decision.force_fresh || force_fresh_on_error;
+
+    dev_log!(
+        "StreamFallback triggered: key={} attempt={} direct_yt={direct_youtube} force_fresh={force_fresh} backoff_ms={} resume_ms={resume_pos} err={err_msg}",
+        snapshot.cache_key,
+        decision.attempt,
+        decision.backoff_ms
+    );
+
+    tauri::async_runtime::spawn(async move {
+        let resolver_opt = app
+            .try_state::<ProviderState>()
+            .and_then(|p| p.resolver.read().ok().map(|g| Arc::clone(&*g)));
+        let Some(resolver) = resolver_opt else {
+            if let Some(st) = app.try_state::<ActiveStreamState>() {
+                st.recovering.store(false, Ordering::Release);
+            }
+            return;
+        };
+
+        // 1. Invalidate failed URL in stream_cache and record cooldown.
+        resolver.invalidate_cached_stream(&snapshot.cache_key).await;
+        if let Some(status) = http_status {
+            resolver.cooldowns.record_http(&snapshot.url, status).await;
+        }
+        resolver.cooldowns.record_url_failure(&snapshot.url).await;
+
+        // 2. Backoff before re-resolving.
+        if decision.backoff_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(decision.backoff_ms)).await;
+        }
+
+        // 3. Resolve next provider/client (forcing direct YouTube fallback when appropriate).
+        match resolver
+            .resolve_with_options(&snapshot.candidate, force_fresh, direct_youtube)
+            .await
+        {
+            Ok(new_stream) => {
+                if let Some(audio) = app.try_state::<AudioEngine>() {
+                    match audio.play_url(new_stream.url.clone(), new_stream.headers.clone()) {
+                        Ok(()) => {
+                            if resume_pos > 1_500 {
+                                let _ = audio.seek(resume_pos);
+                            }
+                            record_nerd_stats_remote(&app, &new_stream);
+                            if let Some(st) = app.try_state::<ActiveStreamState>() {
+                                if let Ok(mut guard) = st.active.lock() {
+                                    *guard = Some(ActiveStream {
+                                        candidate: snapshot.candidate.clone(),
+                                        cache_key: snapshot.cache_key.clone(),
+                                        url: new_stream.url.clone(),
+                                        source_kind: new_stream.source_kind,
+                                        direct_youtube,
+                                        last_error_handled: None,
+                                        last_position_ms: resume_pos,
+                                        stable_since: None,
+                                    });
+                                }
+                            }
+                            let _ = app.emit(
+                                "stream-fallback",
+                                StreamFallbackPayload {
+                                    cache_key: snapshot.cache_key.clone(),
+                                    attempt: decision.attempt,
+                                    direct_youtube,
+                                    source_kind: new_stream.source_kind,
+                                    resume_position_ms: resume_pos,
+                                    reason: err_msg,
+                                },
+                            );
+                            dev_log!(
+                                "StreamFallback succeeded: key={} source={:?} direct_yt={direct_youtube} resume_ms={resume_pos}",
+                                snapshot.cache_key,
+                                new_stream.source_kind
+                            );
+                        }
+                        Err(play_err) => {
+                            dev_log!(
+                                "StreamFallback play_url failed: key={} err={play_err}",
+                                snapshot.cache_key
+                            );
+                        }
+                    }
+                }
+            }
+            Err(resolve_err) => {
+                dev_log!(
+                    "StreamFallback resolve failed: key={} direct_yt={direct_youtube} err={resolve_err}",
+                    snapshot.cache_key
+                );
+            }
+        }
+
+        if let Some(st) = app.try_state::<ActiveStreamState>() {
+            st.recovering.store(false, Ordering::Release);
+        }
+    });
+
+    true
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1463,6 +1702,11 @@ async fn resolve_and_play(
                     "offline-first hit: video_id={video_id} codec={codec} quality={quality:?}"
                 );
                 record_nerd_stats_local(&app, file_path, "offline", "Offline Cache");
+                if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+                    if let Ok(mut active) = active_state.active.lock() {
+                        *active = None;
+                    }
+                }
                 audio.play_file(local_path.clone())?;
                 media.loaded_meta(
                     &candidate.title,
@@ -1521,12 +1765,34 @@ async fn resolve_and_play(
             .read()
             .map_err(|_| "provider state unavailable")?,
     );
+    let cache_key = SourceResolver::cache_key_for(&candidate);
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        if let Ok(mut retry) = active_state.retry_state.lock() {
+            retry.on_user_play_requested(Some(&cache_key));
+            retry.on_track_changed(Some(&cache_key));
+        }
+    }
     let stream = resolver
         .resolve(&candidate)
         .await
         .map_err(|e| e.to_string())?;
     record_nerd_stats_remote(&app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        active_state.recovering.store(false, Ordering::Release);
+        if let Ok(mut active) = active_state.active.lock() {
+            *active = Some(ActiveStream {
+                candidate: candidate.clone(),
+                cache_key,
+                url: stream.url.clone(),
+                source_kind: stream.source_kind,
+                direct_youtube: false,
+                last_error_handled: None,
+                last_position_ms: 0,
+                stable_since: None,
+            });
+        }
+    }
     media.loaded_meta(
         &candidate.title,
         &candidate.artist,
@@ -3003,8 +3269,35 @@ fn set_volume(volume: f32, audio: State<'_, AudioEngine>) {
 }
 
 #[tauri::command]
-fn get_playback_state(audio: State<'_, AudioEngine>) -> PlaybackSnapshot {
-    audio.snapshot()
+fn get_playback_state(app: AppHandle, audio: State<'_, AudioEngine>) -> PlaybackSnapshot {
+    let snap = audio.snapshot();
+    maybe_trigger_stream_fallback(&app, &snap);
+    snap
+}
+
+#[tauri::command]
+async fn recover_playback_stream(
+    app: AppHandle,
+    audio: State<'_, AudioEngine>,
+    force_direct_youtube: Option<bool>,
+) -> Result<bool, String> {
+    let snap = audio.snapshot();
+    if let Some(true) = force_direct_youtube {
+        let active_state = app.state::<ActiveStreamState>();
+        if let Ok(mut guard) = active_state.active.lock() {
+            if let Some(ref mut active) = *guard {
+                active.direct_youtube = true;
+                active.last_error_handled = None;
+            }
+        }
+    }
+    let triggered = trigger_stream_fallback_inner(
+        app.clone(),
+        snap.error.clone().unwrap_or_else(|| "manual recovery".to_owned()),
+        snap.position_ms,
+        true,
+    );
+    Ok(triggered)
 }
 
 #[tauri::command]
@@ -3618,6 +3911,7 @@ pub fn run() {
         .manage(auth_bridge::AuthBridgeState::default())
         .manage(obsidian_lyrics::LyricsTranslator::new())
         .manage(std::sync::Arc::new(TrackAnalyzer::new()))
+        .manage(ActiveStreamState::default())
         .invoke_handler(tauri::generate_handler![
             release_main_window,
             log_dev_event,
@@ -3641,6 +3935,7 @@ pub fn run() {
             compute_iso226_contour,
             get_automix_performance_mode,
             set_automix_performance_mode,
+            recover_playback_stream,
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,
