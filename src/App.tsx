@@ -197,6 +197,7 @@ export default function App() {
   const [exploreLoading, setExploreLoading] = useState(false);
   const [spellCorrection, setSpellCorrection] = useState<string | null>(null);
   const [providerBadge, setProviderBadge] = useState("");
+  const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("playlists");
@@ -317,9 +318,46 @@ export default function App() {
         }));
       }
     });
+    const unlistenFallbackPromise = listen<{
+      cache_key: string;
+      attempt: number;
+      direct_youtube: boolean;
+      source_kind: string;
+      resume_position_ms: number;
+      reason: string;
+    }>("stream-fallback", (event) => {
+      const p = event.payload;
+      setProviderBadge(`${p.source_kind.replace("_", " ").toUpperCase()} • FALLBACK`);
+      setStreamNotice(
+        p.direct_youtube
+          ? "Switched to direct YouTube fallback"
+          : `Stream recovered (attempt #${p.attempt})`,
+      );
+    });
+    const unlistenUpgradePromise = listen<{
+      cache_key: string;
+      source_kind: string;
+      quality: string;
+      codec: string;
+      resume_position_ms: number;
+    }>("quality-upgraded", (event) => {
+      const p = event.payload;
+      const qual = p.quality.replace(/_/g, " ").toUpperCase();
+      setProviderBadge(
+        `${p.source_kind.replace("_", " ").toUpperCase()} • ${qual}${p.codec ? ` • ${p.codec.toUpperCase()}` : ""}`,
+      );
+      setStreamNotice(`Upgraded to ${qual}`);
+    });
+    const unlistenSleepPromise = listen("sleep-timer-expired", () => {
+      setSleepRemaining(0);
+      setStreamNotice("Sleep timer paused playback");
+    });
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
       void unlistenQueuePromise.then((unlisten) => unlisten());
+      void unlistenFallbackPromise.then((unlisten) => unlisten());
+      void unlistenUpgradePromise.then((unlisten) => unlisten());
+      void unlistenSleepPromise.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -2195,6 +2233,22 @@ export default function App() {
         formatTime={formatTime}
         onDirectSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
         isLiked={Boolean(effectiveCurrentTrack && likedIds.has(effectiveCurrentTrack.videoId))}
+        streamNotice={streamNotice}
+        sleepRemainingSec={sleepRemaining}
+        onUpgradeQuality={() => {
+          void invoke<boolean>("recover_playback_stream", { forceDirectYoutube: false })
+            .then((ok) => {
+              setStreamNotice(ok ? "Checking higher quality stream…" : "Already at best available quality");
+            })
+            .catch(() => {});
+        }}
+        onOriginalAudio={() => {
+          void invoke<boolean>("recover_playback_stream", { forceDirectYoutube: true })
+            .then((ok) => {
+              setStreamNotice(ok ? "Switching to direct YouTube audio…" : "Already playing direct audio");
+            })
+            .catch(() => {});
+        }}
         onToggleLike={
           effectiveCurrentTrack
             ? () => {

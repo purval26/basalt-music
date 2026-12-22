@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { loadObsidianSettings } from "./ProfileSettingsView";
+import { loadObsidianSettings, resolveLyricsSourcePreferences } from "./ProfileSettingsView";
 import {
   AnchorClock,
   DYNAMIC_LYRICS,
@@ -354,6 +354,7 @@ export function LyricsPanel({
       setProviderStates((prev) => ({ ...prev, [source]: "FETCHING" }));
     }
     try {
+      const prefs = resolveLyricsSourcePreferences(loadObsidianSettings());
       const result =
         source === "AUTO"
           ? await invoke<LyricsResult | null>("fetch_lyrics", {
@@ -363,6 +364,8 @@ export function LyricsPanel({
                 artist: target.artist,
                 durationMs: Math.max(0, Math.round(durMs)),
                 album: target.album || null,
+                sources: prefs.sources.length > 0 ? prefs.sources : null,
+                order: prefs.order.length > 0 ? prefs.order : null,
                 prioritizeSyllableSync: true,
               },
             })

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   FLUID_MORPH_CURVE,
   clamp01,
@@ -109,6 +110,8 @@ type Props = {
   onUpgradeQuality?: () => void;
   onOriginalAudio?: () => void;
   onDownloadTrack?: () => void;
+  streamNotice?: string | null;
+  sleepRemainingSec?: number;
 };
 
 const SLEEP_PRESETS = [
@@ -154,6 +157,8 @@ export function NowPlayingSheet({
   onUpgradeQuality,
   onOriginalAudio,
   onDownloadTrack,
+  streamNotice,
+  sleepRemainingSec,
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
@@ -432,6 +437,12 @@ export function NowPlayingSheet({
   };
 
   useEffect(() => {
+    if (streamNotice) {
+      showAlert(streamNotice);
+    }
+  }, [streamNotice]);
+
+  useEffect(() => {
     return () => {
       if (alertTimerRef.current) window.clearTimeout(alertTimerRef.current);
     };
@@ -520,7 +531,9 @@ export function NowPlayingSheet({
 
   if (!mounted) return null;
 
-  const sleepTimerActive = Boolean(sleepEndAt) || sleepEndOfTrack;
+  const effectiveSleepRemainingMs =
+    sleepRemainingMs > 0 ? sleepRemainingMs : Math.max(0, (sleepRemainingSec ?? 0) * 1000);
+  const sleepTimerActive = effectiveSleepRemainingMs > 0 || sleepEndOfTrack;
   const activeEntry = queueEntries[activeQueueIndex];
   const isLocalTrack = activeEntry?.sourceKind === "local";
   const isLossless = Boolean(providerBadge && /lossless|hi-res|flac|atmos/i.test(providerBadge));
@@ -554,12 +567,15 @@ export function NowPlayingSheet({
   const startSleepTimer = (ms: number, label: string) => {
     setSleepEndOfTrack(false);
     setSleepEndAt(Date.now() + ms);
+    const minutes = Math.max(1, Math.round(ms / 60_000));
+    void invoke("set_sleep_timer", { minutes }).catch(() => {});
     showAlert(`Sleep timer set for ${label}`);
   };
 
   const startSleepEndOfTrack = () => {
     setSleepEndAt(null);
     setSleepEndOfTrack(true);
+    void invoke("set_sleep_timer", { minutes: 0 }).catch(() => {});
     showAlert("Will stop at end of track");
   };
 
@@ -567,6 +583,7 @@ export function NowPlayingSheet({
     setSleepEndAt(null);
     setSleepEndOfTrack(false);
     setSleepRemainingMs(0);
+    void invoke("set_sleep_timer", { minutes: 0 }).catch(() => {});
     showAlert("Sleep timer canceled");
   };
 
@@ -858,7 +875,7 @@ export function NowPlayingSheet({
                           <small>
                             {sleepEndOfTrack
                               ? "Stopping at end of track"
-                              : `${formatTime(sleepRemainingMs)} remaining`}
+                              : `${formatTime(effectiveSleepRemainingMs)} remaining`}
                           </small>
                         </span>
                       </GlassMenuItem>

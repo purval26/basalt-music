@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconLayers, IconWaveform } from "./Icons";
-import { ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
+import { ObsidianGlassButton, ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassCard } from "@/components/liquid-glass/glass-card";
 import {
@@ -86,7 +86,52 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
 };
 
 const STORAGE_KEY = "obsidian.settings.v1";
-const ALL_LYRICS_SOURCES = ["LRCLib", "BiniLyrics", "LyricsPlus", "Unison", "PaxSenix", "LRC.red", "YouTube"];
+const ALL_LYRICS_SOURCES = [
+  "LRC.red",
+  "BiniLyrics",
+  "BetterLyrics",
+  "Portato",
+  "PaxSenix",
+  "LyricsPlus",
+  "Unison",
+  "Musixmatch",
+  "KuGou",
+  "LRCLib",
+  "YouTube",
+  "Genius",
+];
+
+const LYRICS_SOURCE_MAP: Record<string, string[]> = {
+  "LRC.red": ["LRC_RED"],
+  BiniLyrics: ["BINI_LYRICS"],
+  BetterLyrics: ["BETTER_LYRICS"],
+  Portato: ["BETTER_LYRICS_PORTATO"],
+  PaxSenix: ["PAXSENIX"],
+  LyricsPlus: ["LYRICS_PLUS"],
+  Unison: ["UNISON"],
+  Musixmatch: ["MUSIXMATCH"],
+  KuGou: ["KUGOU"],
+  LRCLib: ["LRCLIB"],
+  YouTube: ["YOUTUBE_MUSIC", "YOUTUBE_TRANSCRIPT"],
+  Genius: ["GENIUS"],
+};
+
+export function resolveLyricsSourcePreferences(settings?: ObsidianSettings): {
+  sources: string[];
+  order: string[];
+} {
+  const active = (settings ?? loadObsidianSettings()).lyricsSources;
+  const resolved: string[] = [];
+  for (const label of active) {
+    const mapped = LYRICS_SOURCE_MAP[label];
+    if (mapped) {
+      for (const code of mapped) {
+        if (!resolved.includes(code)) resolved.push(code);
+      }
+    }
+  }
+  return { sources: resolved, order: resolved };
+}
 
 export function loadObsidianSettings(): ObsidianSettings {
   try {
@@ -403,6 +448,19 @@ export function ProfileSettingsView({
         ? prev.lyricsSources.filter((s) => s !== src)
         : [...prev.lyricsSources, src];
       return { ...prev, lyricsSources: next.length > 0 ? next : [src] };
+    });
+  };
+
+  const moveLyricsSource = (src: string, delta: -1 | 1) => {
+    setSettings((prev) => {
+      const idx = prev.lyricsSources.indexOf(src);
+      if (idx === -1) return prev;
+      const target = idx + delta;
+      if (target < 0 || target >= prev.lyricsSources.length) return prev;
+      const next = [...prev.lyricsSources];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return { ...prev, lyricsSources: next };
     });
   };
 
@@ -983,16 +1041,49 @@ export function ProfileSettingsView({
           </GlassDialogDescription>
 
           {openModal === "lyrics_sources" && (
-            <div className="mt-3 flex flex-col gap-1">
-              {ALL_LYRICS_SOURCES.map((src) => (
-                <ToggleRow
-                  key={src}
-                  glassMode={glassMode}
-                  title={src}
-                  checked={settings.lyricsSources.includes(src)}
-                  onChange={() => toggleLyricsSource(src)}
-                />
-              ))}
+            <div className="mt-3 flex flex-col gap-1 max-h-[340px] overflow-y-auto pr-1">
+              {[
+                ...settings.lyricsSources.filter((s) => ALL_LYRICS_SOURCES.includes(s)),
+                ...ALL_LYRICS_SOURCES.filter((s) => !settings.lyricsSources.includes(s)),
+              ].map((src) => {
+                const enabledIdx = settings.lyricsSources.indexOf(src);
+                const isEnabled = enabledIdx !== -1;
+                return (
+                  <div key={src} className="flex items-center gap-1">
+                    <div className="flex-1">
+                      <ToggleRow
+                        glassMode={glassMode}
+                        title={src}
+                        subtitle={isEnabled ? `Priority #${enabledIdx + 1}` : "Disabled"}
+                        checked={isEnabled}
+                        onChange={() => toggleLyricsSource(src)}
+                      />
+                    </div>
+                    {isEnabled && (
+                      <div className="flex items-center gap-1 pr-1">
+                        <ObsidianGlassButton
+                          size="sm"
+                          className="px-2"
+                          disabled={enabledIdx === 0}
+                          aria-label={`Move ${src} up`}
+                          onClick={() => moveLyricsSource(src, -1)}
+                        >
+                          ↑
+                        </ObsidianGlassButton>
+                        <ObsidianGlassButton
+                          size="sm"
+                          className="px-2"
+                          disabled={enabledIdx === settings.lyricsSources.length - 1}
+                          aria-label={`Move ${src} down`}
+                          onClick={() => moveLyricsSource(src, 1)}
+                        >
+                          ↓
+                        </ObsidianGlassButton>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
