@@ -4622,6 +4622,20 @@ body {
   border: 0;
 }
 
+[data-glass-host] input,
+[data-glass-host] input:focus,
+[data-glass-host] input:focus-visible {
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+input:focus,
+input:focus-visible {
+  outline: none !important;
+}
+
 .ps-fallback-select {
   background: rgba(255, 255, 255, 0.07);
   color: #f0ebe1;
