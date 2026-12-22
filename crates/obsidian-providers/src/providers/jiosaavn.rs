@@ -98,6 +98,100 @@ pub fn rewrite_320(url: &str, enabled: bool) -> String {
     url.to_owned()
 }
 
+/// Selects the best JioSaavn stream URL and bitrate matching `JioSaavnService.selectBestSaavnStream`.
+pub fn select_best_saavn_stream(
+    decrypted_url: &str,
+    supports_320: bool,
+) -> Option<(String, Option<u32>)> {
+    let url = decrypted_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let (path, query) = match url.split_once(['?', '#']) {
+        Some((p, _)) => {
+            let split_at = p.len();
+            (&url[..split_at], &url[split_at..])
+        }
+        None => (url, ""),
+    };
+    let Some(dot) = path.rfind('.') else {
+        return Some((url.to_owned(), None));
+    };
+    let stem = &path[..dot];
+    let ext = &path[dot..];
+    let ext_lower = ext.to_ascii_lowercase();
+    if !matches!(ext_lower.as_str(), ".mp4" | ".aac" | ".mp3" | ".m4a") {
+        return Some((url.to_owned(), None));
+    }
+    for (suffix, kbps) in [("_320", 320u32), ("_160", 160), ("_96", 96), ("_48", 48)] {
+        if stem.ends_with(suffix) {
+            if !supports_320 {
+                return Some((url.to_owned(), Some(kbps)));
+            }
+            let prefix = &stem[..stem.len() - suffix.len()];
+            return Some((format!("{prefix}_320{ext}{query}"), Some(320)));
+        }
+    }
+    Some((url.to_owned(), None))
+}
+
+fn parse_saavn_duration_ms(more_info: &Value, obj: &Value) -> u64 {
+    let raw = more_info
+        .get("duration")
+        .or_else(|| more_info.get("song_duration"))
+        .or_else(|| obj.get("duration"));
+    let secs = match raw {
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+        Some(Value::Number(n)) => n.as_u64(),
+        _ => None,
+    };
+    secs.unwrap_or(0) * 1000
+}
+
+fn extract_saavn_artists(more_info: &Value, obj: &Value) -> String {
+    if let Some(arr) = more_info["artistMap"]["primary_artists"].as_array() {
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|a| a["name"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .collect();
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+    }
+    obj["artist"]
+        .as_str()
+        .or_else(|| more_info["music"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Artist")
+        .to_owned()
+}
+
+fn extract_saavn_song_object<'a>(result: &'a Value, song_id: &str) -> Option<&'a Value> {
+    if let Some(first) = result["songs"].as_array().and_then(|a| a.first()) {
+        if first.is_object() {
+            return Some(first);
+        }
+    }
+    if let Some(obj) = result.get(song_id).filter(|v| v.is_object()) {
+        return Some(obj);
+    }
+    if let Some(first) = result.as_array().and_then(|a| a.first()) {
+        if first.is_object() {
+            return Some(first);
+        }
+    }
+    if let Some(map) = result.as_object() {
+        if result.get("more_info").is_some() || result.get("encrypted_media_url").is_some() {
+            return Some(result);
+        }
+        if let Some(first_obj) = map.values().find(|v| v.is_object()) {
+            return Some(first_obj);
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct JioSaavnProvider {
     client: reqwest::Client,
@@ -136,47 +230,62 @@ impl JioSaavnProvider {
                 "JioSaavn cooling down after repeated failures".into(),
             ));
         }
-        let response = self
-            .client
-            .get(API)
-            .query(params)
-            .header("User-Agent", UA)
-            .header("Accept", "application/json")
-            .header("X-Forwarded-For", "49.36.0.1")
-            .send()
-            .await;
-        let (result, count_failure) = match response {
-            Ok(resp) => {
-                let status = resp.status();
-                if status.is_success() {
-                    match resp.json().await {
-                        Ok(v) => (Ok(v), false),
-                        Err(e) => (Err(ProviderError::from(e)), true),
+
+        let mut last_err = None;
+        let mut count_failure = false;
+        for attempt in 0..=1 {
+            let response = self
+                .client
+                .get(API)
+                .query(params)
+                .header("User-Agent", UA)
+                .header("Accept", "application/json")
+                .header("X-Forwarded-For", "49.36.0.1")
+                .send()
+                .await;
+            match response {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        match resp.json::<Value>().await {
+                            Ok(v) => {
+                                self.failures.store(0, Ordering::Relaxed);
+                                return Ok(v);
+                            }
+                            Err(e) => {
+                                count_failure = true;
+                                last_err = Some(ProviderError::from(e));
+                                break;
+                            }
+                        }
+                    } else {
+                        count_failure = status.as_u16() == 429 || status.is_server_error();
+                        last_err = Some(ProviderError::Network(format!("JioSaavn HTTP {status}")));
+                        break;
                     }
-                } else {
-                    let retryable = status.as_u16() == 429 || status.is_server_error();
-                    (
-                        Err(ProviderError::Network(format!("JioSaavn HTTP {status}"))),
-                        retryable,
-                    )
+                }
+                Err(error) => {
+                    let retryable = error.is_timeout() || error.is_connect();
+                    count_failure = true;
+                    last_err = Some(ProviderError::from(error));
+                    if attempt == 0 && retryable {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        continue;
+                    }
+                    break;
                 }
             }
-            Err(error) => (Err(ProviderError::from(error)), true),
-        };
-        if count_failure {
-            if self.failures.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
-                self.failures.store(0, Ordering::Relaxed);
-                if let Ok(mut slot) = self.cooldown_until.lock() {
-                    *slot = Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
-                }
-            }
-        } else if result.is_ok() {
+        }
+        let err =
+            last_err.unwrap_or_else(|| ProviderError::Network("JioSaavn request failed".into()));
+        if count_failure && self.failures.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
             self.failures.store(0, Ordering::Relaxed);
+            if let Ok(mut slot) = self.cooldown_until.lock() {
+                *slot = Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
+            }
         }
-        if let Err(error) = &result {
-            crate::dev_log!("JioSaavn request failed: {error}");
-        }
-        result
+        crate::dev_log!("JioSaavn request failed: {err}");
+        Err(err)
     }
 }
 
@@ -186,6 +295,10 @@ impl MusicProvider for JioSaavnProvider {
         SourceKind::JioSaavn
     }
     async fn search(&self, query: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
         let result = self
             .call(&[
                 ("__call", "search.getResults"),
@@ -193,7 +306,7 @@ impl MusicProvider for JioSaavnProvider {
                 ("_marker", "0"),
                 ("api_version", "4"),
                 ("ctx", "android"),
-                ("q", query),
+                ("q", trimmed),
                 ("p", "1"),
                 ("n", "10"),
             ])
@@ -204,29 +317,26 @@ impl MusicProvider for JioSaavnProvider {
             .flatten()
             .filter_map(|v| {
                 let id = v["id"].as_str()?;
-                let artist_raw = v["more_info"]["music"]
+                let more_info = &v["more_info"];
+                let artist_raw = extract_saavn_artists(more_info, v);
+                let album_raw = more_info["album"]
                     .as_str()
-                    .or_else(|| {
-                        v["more_info"]["artistMap"]["primary_artists"][0]["name"].as_str()
-                    })
+                    .or_else(|| v["album"].as_str())
                     .unwrap_or_default();
+                let image = v["image"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.replace("150x150", "500x500").replace("50x50", "500x500"));
                 Some(TrackCandidate {
                     id: id.into(),
                     title: decode_html_entities(v["title"].as_str().unwrap_or_default()),
-                    artist: decode_html_entities(artist_raw),
-                    album: decode_html_entities(v["album"].as_str().unwrap_or_default()),
-                    duration_ms: v["more_info"]["song_duration"]
-                        .as_str()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0)
-                        * 1000,
+                    artist: decode_html_entities(&artist_raw),
+                    album: decode_html_entities(album_raw),
+                    duration_ms: parse_saavn_duration_ms(more_info, v),
                     source_kind: SourceKind::JioSaavn,
                     provider_id: id.into(),
                     video_id: None,
-                    thumbnail_url: v["image"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.replace("150x150", "500x500")),
+                    thumbnail_url: image,
                     item_type: Some("song".into()),
                     ..Default::default()
                 })
@@ -250,38 +360,47 @@ impl MusicProvider for JioSaavnProvider {
                 ("pids", &candidate.provider_id),
             ])
             .await?;
-        let song = result
-            .get(&candidate.provider_id)
-            .or_else(|| result.as_array().and_then(|a| a.first()))
-            .unwrap_or(&result);
-        let more = song.get("more_info").unwrap_or(song);
-        let is_320 =
-            more["320kbps"].as_str() == Some("true") || song["320kbps"].as_str() == Some("true");
-        let kbps = more["bitrate"]
-            .as_str()
-            .and_then(|s| s.trim_end_matches("kbps").parse::<u32>().ok())
-            .or_else(|| song["bitrate"].as_str().and_then(|s| s.parse::<u32>().ok()))
-            .unwrap_or(if is_320 { 320 } else { 0 });
-        if kbps <= 160 {
+        let Some(song) = extract_saavn_song_object(&result, &candidate.provider_id) else {
             crate::dev_log!(
-                "JioSaavn candidate rejected: id={} bitrate_kbps={kbps}",
+                "JioSaavn song.getDetails returned no song object for id={}",
                 candidate.provider_id
             );
             return Ok(None);
-        }
+        };
+        let more = song.get("more_info").unwrap_or(song);
+        let is_320 = more["320kbps"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+            || song["320kbps"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("true"));
         let encrypted = more["encrypted_media_url"]
             .as_str()
             .or_else(|| song["encrypted_media_url"].as_str())
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| ProviderError::Response("missing encrypted media URL".into()))?;
-        let url = rewrite_320(&decrypt_media_url(encrypted)?, is_320);
+        let decrypted = decrypt_media_url(encrypted)?;
+        let Some((url, kbps_opt)) = select_best_saavn_stream(&decrypted, is_320) else {
+            return Ok(None);
+        };
+        if let Some(kbps) = kbps_opt {
+            if kbps <= 160 {
+                crate::dev_log!(
+                    "JioSaavn candidate rejected: id={} bitrate_kbps={kbps}",
+                    candidate.provider_id
+                );
+                return Ok(None);
+            }
+        }
+        let reported_kbps = kbps_opt.unwrap_or(320);
         crate::dev_log!(
-            "JioSaavn candidate accepted: id={} bitrate_kbps={kbps} upgraded_320={is_320}",
+            "JioSaavn candidate accepted: id={} bitrate_kbps={reported_kbps} upgraded_320={is_320}",
             candidate.provider_id
         );
         Ok(Some(ResolvedStream {
             candidate: candidate.clone(),
             source_kind: SourceKind::JioSaavn,
-            quality: if is_320 {
+            quality: if reported_kbps >= 256 {
                 AudioQualityTier::High
             } else {
                 AudioQualityTier::Standard
@@ -289,7 +408,7 @@ impl MusicProvider for JioSaavnProvider {
             url,
             mime_type: "audio/mp4".into(),
             codec: "aac".into(),
-            bitrate: kbps * 1000,
+            bitrate: reported_kbps * 1000,
             headers: HashMap::from([
                 ("User-Agent".into(), UA.into()),
                 ("X-Forwarded-For".into(), "49.36.0.1".into()),
