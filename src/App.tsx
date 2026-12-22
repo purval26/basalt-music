@@ -18,7 +18,12 @@ import {
   useLiquidGlassPointer,
   type GlassMode,
 } from "@/components/liquid-glass/LiquidGlassSurface";
-import { GlassModeProvider } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  GlassModeProvider,
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassTabs,
+} from "@/components/liquid-glass/ObsidianGlass";
 import {
   IconClose,
   IconDownload,
@@ -1152,42 +1157,44 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="glass-card provider-search">
-                <div className="path-row">
-                  <input
-                    id="provider-query"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") void search(); }}
-                    placeholder="Search tracks, albums, artists, or playlists…"
-                  />
-                  <button className="primary-button" onClick={() => void search()} disabled={!query.trim()}>Search</button>
-                </div>
-
-                {searchSuggestions.length > 0 && (
-                  <div className="search-suggestions" aria-label="Search suggestions">
-                    {searchSuggestions.map((suggestion) => (
-                      <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>
-                        {suggestion}
-                      </button>
-                    ))}
+              <ObsidianGlassCard className="p-4">
+                <div className="provider-search" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+                  <div className="path-row">
+                    <input
+                      id="provider-query"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") void search(); }}
+                      placeholder="Search tracks, albums, artists, or playlists…"
+                    />
+                    <ObsidianGlassButton onClick={() => void search()} disabled={!query.trim()}>Search</ObsidianGlassButton>
                   </div>
-                )}
 
-                <div className="search-filter-row" role="group" aria-label="Search category">
-                  {(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((filter) => (
-                    <button
-                      key={filter}
-                      className={`search-filter${searchFilter === filter ? " active" : ""}`}
-                      onClick={() => {
+                  {searchSuggestions.length > 0 && (
+                    <div className="search-suggestions" aria-label="Search suggestions">
+                      {searchSuggestions.map((suggestion) => (
+                        <button className="suggestion-chip" key={suggestion} onClick={() => void search(suggestion)}>
+                          {suggestion}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="search-filter-row" role="group" aria-label="Search category">
+                    <ObsidianGlassTabs<"ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS">
+                      aria-label="Search category"
+                      value={searchFilter}
+                      size="sm"
+                      options={(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((f) => ({
+                        value: f,
+                        label: f[0] + f.slice(1).toLowerCase(),
+                      }))}
+                      onValueChange={(filter) => {
                         setSearchFilter(filter);
                         if (query.trim()) void search(query, filter);
                       }}
-                    >
-                      {filter[0] + filter.slice(1).toLowerCase()}
-                    </button>
-                  ))}
-                </div>
+                    />
+                  </div>
 
                 {spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && (
                   <button className="spell-correction" onClick={() => void search(spellCorrection)}>
@@ -1304,7 +1311,8 @@ export default function App() {
                     )}
                   </>
                 )}
-              </div>
+                </div>
+              </ObsidianGlassCard>
             </section>
           )}
 
@@ -1315,29 +1323,25 @@ export default function App() {
                   <div className="eyebrow">PERSONAL COLLECTION</div>
                   <h1>Library</h1>
                 </div>
-                <div className="library-tabs">
-                  {(["playlists", "history", "downloads", "local"] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      className={`tab-button${libraryTab === tab ? " active" : ""}`}
-                      onClick={() => {
-                        setLibraryTab(tab);
-                        if (tab !== "local") void refreshLibrary();
-                      }}
-                    >
-                      {tab === "playlists"
-                        ? "Playlists"
-                        : tab === "history"
-                          ? "History"
-                          : tab === "downloads"
-                            ? `Downloads (${downloads.length})`
-                            : "Local Files"}
-                    </button>
-                  ))}
-                </div>
+                <ObsidianGlassTabs<"playlists" | "history" | "downloads" | "local">
+                  aria-label="Library sections"
+                  value={libraryTab}
+                  size="sm"
+                  options={[
+                    { value: "playlists", label: "Playlists" },
+                    { value: "history", label: "History" },
+                    { value: "downloads", label: `Downloads (${downloads.length})` },
+                    { value: "local", label: "Local Files" },
+                  ]}
+                  onValueChange={(tab) => {
+                    setLibraryTab(tab);
+                    if (tab !== "local") void refreshLibrary();
+                  }}
+                />
               </div>
 
-              <div className="glass-card library-panel">
+              <ObsidianGlassCard className="p-4">
+                <div className="library-panel" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
                 {libraryTab === "playlists" && (
                   <div className="library-body">
                     <div className="path-row">
@@ -1347,7 +1351,7 @@ export default function App() {
                         onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }}
                         placeholder="New playlist name"
                       />
-                      <button className="secondary-button" onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</button>
+                      <ObsidianGlassButton onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</ObsidianGlassButton>
                     </div>
                     <div className="playlist-pills">
                       {playlists.map((pl) => (
@@ -1484,7 +1488,8 @@ export default function App() {
                     <LocalLibraryPanel onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })} />
                   </div>
                 )}
-              </div>
+                </div>
+              </ObsidianGlassCard>
             </section>
           )}
 

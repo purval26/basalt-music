@@ -169,7 +169,7 @@ footer { min-height: 36px; flex: 0 0 36px; padding: 0 20px 14px; color: #555; fo
 .tab-button.active, .secondary-button.active { border-color: #a17d50; color: #e1c398; background: #14100a; }
 .library-body { display: grid; gap: 10px; }
 .playlist-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-.library-list { display: grid; max-height: 200px; overflow: auto; }
+.library-list { display: grid; max-height: 480px; overflow: auto; }
 .library-row { border-top: 1px solid #171717; }
 .library-row-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
 .library-row-actions .result-queue { width: auto; padding: 0 10px; color: #957b57; font-size: 13px; }
