@@ -444,6 +444,52 @@ export function NowPlayingSheet({
     prevTrackIdRef.current = trackKey;
   }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
 
+  const isLyricsVisible =
+    effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
+
+  // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
+  useLayoutEffect(() => {
+    const artEl = artFlipRef.current;
+    const ctrlEl = controlsFlipRef.current;
+    if (!mounted || !artEl || !ctrlEl) {
+      prevLyricsVisibleRef.current = null;
+      prevFlipRectsRef.current = null;
+      return;
+    }
+    const nextArt = artEl.getBoundingClientRect();
+    const nextCtrl = ctrlEl.getBoundingClientRect();
+    const prevVis = prevLyricsVisibleRef.current;
+    const prevRects = prevFlipRectsRef.current;
+    prevLyricsVisibleRef.current = isLyricsVisible;
+
+    if (
+      prevVis !== null &&
+      prevVis !== isLyricsVisible &&
+      prevRects &&
+      expansionProgress > 0.85 &&
+      !isCollapsingToDock &&
+      nextArt.width > 40 &&
+      nextCtrl.width > 40
+    ) {
+      const animateFlip = (el: HTMLElement, from: DOMRect, to: DOMRect) => {
+        const dx = from.left - to.left;
+        const dy = from.top - to.top;
+        const sx = from.width / to.width;
+        const sy = from.height / to.height;
+        el.style.transition = "none";
+        el.style.transformOrigin = "top left";
+        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        void el.offsetWidth;
+        el.style.transition = "transform 460ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+      };
+      animateFlip(artEl, prevRects.art, nextArt);
+      animateFlip(ctrlEl, prevRects.controls, nextCtrl);
+    }
+
+    prevFlipRectsRef.current = { art: nextArt, controls: nextCtrl };
+  }, [mounted, isLyricsVisible, expansionProgress, isCollapsingToDock]);
+
   if (!mounted) return null;
 
   const sleepTimerActive = Boolean(sleepEndAt) || sleepEndOfTrack;
@@ -515,51 +561,6 @@ export function NowPlayingSheet({
     phaseProgress(expansionProgress, 0.0, 0.55),
   );
   const lyricsProgress = computeCoupledLyricsProgress(lyricsProgressRaw, expansionProgress);
-  const isLyricsVisible =
-    effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
-
-  // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
-  useLayoutEffect(() => {
-    const artEl = artFlipRef.current;
-    const ctrlEl = controlsFlipRef.current;
-    if (!mounted || !artEl || !ctrlEl) {
-      prevLyricsVisibleRef.current = null;
-      prevFlipRectsRef.current = null;
-      return;
-    }
-    const nextArt = artEl.getBoundingClientRect();
-    const nextCtrl = ctrlEl.getBoundingClientRect();
-    const prevVis = prevLyricsVisibleRef.current;
-    const prevRects = prevFlipRectsRef.current;
-    prevLyricsVisibleRef.current = isLyricsVisible;
-
-    if (
-      prevVis !== null &&
-      prevVis !== isLyricsVisible &&
-      prevRects &&
-      expansionProgress > 0.85 &&
-      !isCollapsingToDock &&
-      nextArt.width > 40 &&
-      nextCtrl.width > 40
-    ) {
-      const animateFlip = (el: HTMLElement, from: DOMRect, to: DOMRect) => {
-        const dx = from.left - to.left;
-        const dy = from.top - to.top;
-        const sx = from.width / to.width;
-        const sy = from.height / to.height;
-        el.style.transition = "none";
-        el.style.transformOrigin = "top left";
-        el.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-        void el.offsetWidth;
-        el.style.transition = "transform 460ms cubic-bezier(0.22, 1, 0.36, 1)";
-        el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
-      };
-      animateFlip(artEl, prevRects.art, nextArt);
-      animateFlip(ctrlEl, prevRects.controls, nextCtrl);
-    }
-
-    prevFlipRectsRef.current = { art: nextArt, controls: nextCtrl };
-  }, [mounted, isLyricsVisible, expansionProgress, isCollapsingToDock]);
 
   // Shared-element artwork flight layer (PlayerScreen.kt:11869-11904)
   const isArtFlying = expansionProgress < 0.995;
