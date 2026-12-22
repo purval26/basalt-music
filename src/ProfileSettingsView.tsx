@@ -1,5 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { IconChevronDown, IconLayers, IconWaveform } from "./Icons";
+import { IconLayers, IconWaveform } from "./Icons";
+import {
+  GlassButton,
+  GlassCard,
+  GlassModal,
+  GlassSegmented,
+  GlassSelect,
+  GlassSlider,
+  GlassSwitch,
+} from "@/components/liquid-glass/controls";
 import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
 
 export type ObsidianSettings = {
@@ -124,16 +133,7 @@ function ToggleRow({
         </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={title}
-        className={`ps-switch${checked ? " on" : ""}`}
-        onClick={() => onChange(!checked)}
-      >
-        <span className="ps-switch-thumb" />
-      </button>
+      <GlassSwitch checked={checked} onChange={onChange} label={title} />
     </div>
   );
 }
@@ -162,18 +162,7 @@ function SelectRow<T extends string>({
         </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      <select
-        className="ps-select"
-        aria-label={title}
-        value={value}
-        onChange={(e) => onChange(e.target.value as T)}
-      >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      <GlassSelect value={value} options={options} onChange={onChange} ariaLabel={title} />
     </div>
   );
 }
@@ -198,7 +187,7 @@ function ActionRow({
         <strong>{title}</strong>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      <span className="ps-row-action">{actionLabel} →</span>
+      <span className="lg-row-pill">{actionLabel} →</span>
     </button>
   );
 }
@@ -259,7 +248,7 @@ export function ProfileSettingsView({
       {/* PLAYBACK */}
       <section className="ps-section">
         <div className="ps-section-title">PLAYBACK</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <ToggleRow
             title="AutoMix [Beta]"
             subtitle="Beat-matched phrase transitions and crossfading between tracks"
@@ -280,14 +269,14 @@ export function ProfileSettingsView({
                   <strong>Fallback Transition Time</strong>
                   <small>{(crossfadeMs / 1000).toFixed(1)}s crossfade duration</small>
                 </div>
-                <input
-                  className="obsidian-range ps-slider"
-                  type="range"
+                <GlassSlider
+                  value={crossfadeMs}
                   min={4000}
                   max={12000}
                   step={500}
-                  value={crossfadeMs}
-                  onChange={(e) => onCrossfadeMsChange(Number(e.target.value))}
+                  ariaLabel="Fallback Transition Time"
+                  formatValue={(v) => `${(v / 1000).toFixed(1)}s`}
+                  onChange={onCrossfadeMsChange}
                 />
               </div>
               <SelectRow
@@ -360,13 +349,13 @@ export function ProfileSettingsView({
             onClick={onOpenSources}
             icon={<IconLayers size={17} />}
           />
-        </div>
+        </GlassCard>
       </section>
 
       {/* AUDIO QUALITY */}
       <section className="ps-section">
         <div className="ps-section-title">AUDIO QUALITY</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <SelectRow
             title="On Wi-Fi"
             badge="In use"
@@ -412,13 +401,13 @@ export function ProfileSettingsView({
             checked={settings.focusQuality}
             onChange={(v) => update("focusQuality", v)}
           />
-        </div>
+        </GlassCard>
       </section>
 
       {/* NATIVE LOSSLESS */}
       <section className="ps-section">
         <div className="ps-section-title">NATIVE LOSSLESS</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <ActionRow
             title="Native Lossless Session"
             subtitle="Configure and persist Monochrome lossless session tokens"
@@ -442,13 +431,13 @@ export function ProfileSettingsView({
             actionLabel="Verify"
             onClick={onOpenSources}
           />
-        </div>
+        </GlassCard>
       </section>
 
       {/* DOWNLOADS */}
       <section className="ps-section">
         <div className="ps-section-title">DOWNLOADS</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <SelectRow
             title="Download Quality"
             subtitle="Audio tier saved for offline playback"
@@ -479,13 +468,13 @@ export function ProfileSettingsView({
               onChange={(e) => update("downloadLocation", e.target.value)}
             />
           </div>
-        </div>
+        </GlassCard>
       </section>
 
       {/* APPEARANCE */}
       <section className="ps-section">
         <div className="ps-section-title">APPEARANCE</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <div className="ps-row ps-material-row">
             <div className="ps-row-text">
               <div className="ps-row-title-line">
@@ -494,29 +483,19 @@ export function ProfileSettingsView({
               </div>
               <small>Switch between refracting Liquid Glass, lightweight Frosted CSS, or flat Pure OLED</small>
             </div>
-            <div className="ps-segmented" role="radiogroup" aria-label="Surface Material">
-              {(
-                [
-                  { id: "liquid_glass", label: "Liquid Glass" },
-                  { id: "frosted", label: "Frosted" },
-                  { id: "pure_oled", label: "Pure OLED" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={glassMode === opt.id}
-                  className={`ps-seg-btn${glassMode === opt.id ? " active" : ""}`}
-                  onClick={() => {
-                    update("glassMode", opt.id);
-                    onGlassModeChange(opt.id);
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <GlassSegmented<GlassMode>
+              value={glassMode}
+              ariaLabel="Surface Material"
+              options={[
+                { value: "liquid_glass", label: "Liquid Glass" },
+                { value: "frosted", label: "Frosted" },
+                { value: "pure_oled", label: "Pure OLED" },
+              ]}
+              onChange={(mode) => {
+                update("glassMode", mode);
+                onGlassModeChange(mode);
+              }}
+            />
           </div>
           <ToggleRow
             title="Animated cover art"
@@ -641,13 +620,13 @@ export function ProfileSettingsView({
             ]}
             onChange={(v) => update("musicChangeTransition", v)}
           />
-        </div>
+        </GlassCard>
       </section>
 
       {/* YOUR DATA */}
       <section className="ps-section">
         <div className="ps-section-title">YOUR DATA</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <ActionRow
             title="Export Data (JSON)"
             subtitle="Backup listening history, playlists, and settings to a JSON file"
@@ -679,13 +658,13 @@ export function ProfileSettingsView({
               }}
             />
           </label>
-        </div>
+        </GlassCard>
       </section>
 
       {/* MORE */}
       <section className="ps-section">
         <div className="ps-section-title">MORE</div>
-        <div className="ps-card">
+        <GlassCard className="ps-glass-card">
           <ActionRow
             title="Check Update"
             subtitle="Current build: v0.1.0 (Desktop Nightly)"
@@ -698,53 +677,54 @@ export function ProfileSettingsView({
             actionLabel="View"
             onClick={() => setOpenModal("about")}
           />
-        </div>
+        </GlassCard>
       </section>
 
-      {/* Inline Dialog Modals */}
+      {/* Inline Liquid Glass Dialog Modals */}
       {openModal && (
-        <div className="ps-modal-backdrop" onClick={() => setOpenModal(null)}>
-          <div className="ps-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-head">
-              <h3>
-                {openModal === "lyrics_sources"
-                  ? "Lyrics Sources"
-                  : openModal === "update"
-                    ? "Check Update"
-                    : "About Obsidian Desktop"}
-              </h3>
-              <button className="inspector-close" onClick={() => setOpenModal(null)}>
-                <IconChevronDown size={16} />
-              </button>
+        <GlassModal
+          title={
+            openModal === "lyrics_sources"
+              ? "Lyrics Sources"
+              : openModal === "update"
+                ? "Check Update"
+                : "About Obsidian Desktop"
+          }
+          onClose={() => setOpenModal(null)}
+        >
+          {openModal === "lyrics_sources" && (
+            <>
+              {ALL_LYRICS_SOURCES.map((src) => (
+                <ToggleRow
+                  key={src}
+                  title={src}
+                  checked={settings.lyricsSources.includes(src)}
+                  onChange={() => toggleLyricsSource(src)}
+                />
+              ))}
+            </>
+          )}
+          {openModal === "update" && (
+            <div className="lg-modal-copy">
+              <p>You are running <strong>Obsidian Music Desktop v0.1.0</strong> (Tauri v2 + Rust Float32 engine).</p>
+              <p className="muted">Auto-updater channel integration is queued for the release milestone.</p>
+              <GlassButton variant="primary" onClick={() => setOpenModal(null)}>
+                Got it
+              </GlassButton>
             </div>
-            {openModal === "lyrics_sources" && (
-              <div className="ps-modal-body">
-                {ALL_LYRICS_SOURCES.map((src) => (
-                  <ToggleRow
-                    key={src}
-                    title={src}
-                    checked={settings.lyricsSources.includes(src)}
-                    onChange={() => toggleLyricsSource(src)}
-                  />
-                ))}
-              </div>
-            )}
-            {openModal === "update" && (
-              <div className="ps-modal-body">
-                <p>You are running <strong>Obsidian Music Desktop v0.1.0</strong> (Tauri v2 + Rust Float32 engine).</p>
-                <p style={{ color: "var(--obs-text-muted)" }}>Auto-updater channel integration is queued for the release milestone.</p>
-              </div>
-            )}
-            {openModal === "about" && (
-              <div className="ps-modal-body">
-                <p><strong>Obsidian Music Desktop</strong> — native Rust & Tauri v2 desktop port of Obsidian-Music.</p>
-                <p style={{ color: "var(--obs-text-muted)" }}>
-                  Pure OLED black UI, dual-deck Float32 DSP engine, 16-band PEQ, Jadoo psychoacoustic DSP, multi-provider search (Monochrome, JioSaavn, YouTube, self-hosted addons), synced lyrics, offline FLAC cache, and Spotify Canvas.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
+          )}
+          {openModal === "about" && (
+            <div className="lg-modal-copy">
+              <p><strong>Obsidian Music Desktop</strong> — native Rust & Tauri v2 desktop port of Obsidian-Music.</p>
+              <p className="muted">
+                Pure OLED black UI, dual-deck Float32 DSP engine, 16-band PEQ, Jadoo psychoacoustic DSP, multi-provider search (Monochrome, JioSaavn, YouTube, self-hosted addons), synced lyrics, offline FLAC cache, and Spotify Canvas.
+              </p>
+              <GlassButton variant="primary" onClick={() => setOpenModal(null)}>
+                Close
+              </GlassButton>
+            </div>
+          )}
+        </GlassModal>
       )}
     </div>
   );

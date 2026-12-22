@@ -3461,3 +3461,439 @@ body {
   background: #121212 !important;
   border-color: #1f1f1f !important;
 }
+
+
+/* === M20 LIQUID GLASS SETTINGS COMPONENTS === */
+
+/* Card with pointer-tracked specular sheen & Fresnel rim */
+.lg-card {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--obs-surface-1);
+  border: 1px solid var(--obs-border);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.lg-card-rim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  border-radius: inherit;
+  z-index: 1;
+}
+
+.lg-card-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+}
+
+.obsidian-app[data-glass-mode="liquid_glass"] .lg-card {
+  background: linear-gradient(
+    145deg,
+    rgba(38, 38, 48, 0.44) 0%,
+    rgba(14, 14, 19, 0.62) 100%
+  );
+  backdrop-filter: blur(28px) saturate(1.7);
+  -webkit-backdrop-filter: blur(28px) saturate(1.7);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 20px 48px rgba(0, 0, 0, 0.52);
+}
+
+.obsidian-app[data-glass-mode="liquid_glass"] .lg-card:hover .lg-card-rim {
+  opacity: 1;
+  background: radial-gradient(
+    360px circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
+    rgba(240, 235, 225, 0.12),
+    transparent 60%
+  );
+}
+
+.obsidian-app[data-glass-mode="frosted"] .lg-card {
+  background: rgba(18, 18, 22, 0.78);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.obsidian-app[data-glass-mode="pure_oled"] .lg-card {
+  background: #121212;
+  border: 1px solid #1f1f1f;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+/* Liquid Glass Action Pill inside rows */
+.lg-row-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--obs-accent-light);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  white-space: nowrap;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s ease;
+}
+
+.ps-row-btn:hover .lg-row-pill {
+  background: rgba(240, 235, 225, 0.16);
+  border-color: rgba(240, 235, 225, 0.3);
+  transform: translateX(2px);
+}
+
+/* Liquid Glass Button */
+.lg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s ease;
+}
+
+.lg-btn:hover {
+  transform: scale(1.04);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lg-btn:active {
+  transform: scale(0.95);
+}
+
+.lg-btn-primary {
+  background: linear-gradient(180deg, #f7f3ec 0%, #dcd4c6 100%);
+  color: #000000;
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.lg-btn-primary:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #e7e0d4 100%);
+}
+
+.lg-btn-ghost {
+  padding: 5px 12px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* Liquid Glass Switch with spring-loaded clear-lens thumb */
+.lg-switch {
+  position: relative;
+  width: 50px;
+  height: 28px;
+  flex: 0 0 50px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lg-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: background 0.22s ease, border-color 0.22s ease;
+}
+
+.lg-switch.on .lg-switch-track {
+  background: linear-gradient(90deg, rgba(240, 235, 225, 0.88), rgba(174, 166, 155, 0.92));
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 0 18px rgba(240, 235, 225, 0.24);
+}
+
+.lg-switch-thumb {
+  position: relative;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  margin-left: 3px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98) 0%, rgba(220, 220, 226, 0.86) 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    0 3px 10px rgba(0, 0, 0, 0.45);
+  transition:
+    transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1),
+    width 0.16s ease,
+    background 0.2s ease;
+}
+
+.lg-switch:active .lg-switch-thumb {
+  width: 26px;
+}
+
+.lg-switch.on .lg-switch-thumb {
+  transform: translateX(22px);
+  background: linear-gradient(145deg, #1b1b20 0%, #050507 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+.lg-switch.on:active .lg-switch-thumb {
+  transform: translateX(18px);
+}
+
+/* Liquid Glass Slider with magnifying droplet thumb */
+.lg-slider-wrap {
+  position: relative;
+  width: 184px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+}
+
+.lg-slider-track {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.lg-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--obs-accent), var(--obs-accent-light));
+}
+
+.lg-slider-droplet {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.96), rgba(220, 214, 204, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55), inset 0 1px 2px rgba(255, 255, 255, 0.9);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.16s ease, height 0.16s ease;
+  pointer-events: none;
+}
+
+.lg-slider-wrap.dragging .lg-slider-droplet {
+  width: 28px;
+  height: 24px;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.4), rgba(240, 235, 225, 0.16));
+  backdrop-filter: blur(6px) saturate(1.8);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65), inset 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+
+.lg-slider-bubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(16, 16, 22, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--obs-accent-light);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lg-slider-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Sliding Liquid Glass Segmented Control */
+.lg-segmented {
+  position: relative;
+  display: grid;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+  min-width: 280px;
+}
+
+.lg-seg-lens {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(224, 218, 208, 0.92) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+  transition: transform 0.28s cubic-bezier(0.34, 1.38, 0.64, 1);
+  pointer-events: none;
+}
+
+.lg-seg-option {
+  position: relative;
+  z-index: 2;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--obs-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s ease;
+}
+
+.lg-seg-option:hover {
+  color: #ffffff;
+}
+
+.lg-seg-option.active {
+  color: #000000;
+  font-weight: 700;
+}
+
+/* Liquid Glass Select Capsule */
+.lg-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lg-select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 7px 30px 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.lg-select:hover,
+.lg-select:focus {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(240, 235, 225, 0.36);
+}
+
+.lg-select option {
+  background: #141418;
+  color: #ffffff;
+}
+
+.lg-select-caret {
+  position: absolute;
+  right: 11px;
+  font-size: 10px;
+  color: var(--obs-accent-light);
+  pointer-events: none;
+}
+
+/* Elevated Liquid Glass Modal */
+.lg-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(16px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  animation: lgFadeIn 0.18s ease;
+}
+
+@keyframes lgFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.lg-modal {
+  position: relative;
+  width: min(460px, 100%);
+  border-radius: 26px;
+  overflow: hidden;
+  background: linear-gradient(155deg, rgba(42, 42, 54, 0.72), rgba(14, 14, 19, 0.86));
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 28px 72px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(36px) saturate(1.7);
+  animation: lgPopIn 0.24s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+@keyframes lgPopIn {
+  from { opacity: 0; transform: scale(0.92) translateY(10px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.lg-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lg-modal-head h3 {
+  margin: 0;
+  font-family: "ObsidianDisplay", sans-serif;
+  font-size: 18px;
+}
+
+.lg-modal-body {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.lg-modal-copy {
+  padding: 18px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.lg-modal-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.lg-modal-copy .muted {
+  color: var(--obs-text-muted);
+}
