@@ -2572,3 +2572,253 @@ body {
     max-height: 420px;
   }
 }
+
+
+/* === M17 1:1 PROFILE & SETTINGS VIEW === */
+
+.subpage-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--obs-border-alt);
+  background: var(--obs-surface-1);
+  color: var(--obs-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subpage-back-btn:hover {
+  background: var(--obs-surface-2);
+  color: #ffffff;
+}
+
+.profile-view {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 820px;
+}
+
+.ps-status-toast {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(46, 204, 113, 0.14);
+  border: 1px solid rgba(46, 204, 113, 0.35);
+  color: #6ee7a0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ps-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-section-title {
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--obs-text-muted);
+}
+
+.ps-card {
+  background: var(--obs-surface-1);
+  border: 1px solid var(--obs-border);
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ps-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  background: transparent;
+  color: #ffffff;
+  text-align: left;
+  width: 100%;
+}
+
+.ps-row:last-child {
+  border-bottom: none;
+}
+
+.ps-row.indent {
+  padding-left: 34px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.ps-row-btn {
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.ps-row-btn:hover {
+  background: var(--obs-surface-2);
+}
+
+.ps-row-icon {
+  color: var(--obs-accent-light);
+  display: inline-flex;
+  align-items: center;
+}
+
+.ps-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ps-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-row-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.ps-row-text small {
+  font-size: 12px;
+  color: var(--obs-text-muted);
+  line-height: 1.35;
+}
+
+.ps-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--obs-surface-3);
+  color: var(--obs-text-secondary);
+}
+
+.ps-badge.active {
+  background: rgba(240, 235, 225, 0.14);
+  color: var(--obs-accent-light);
+}
+
+.ps-row-action {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--obs-accent-alt);
+  white-space: nowrap;
+}
+
+.ps-switch {
+  width: 44px;
+  height: 24px;
+  flex: 0 0 44px;
+  border-radius: 999px;
+  border: 1px solid var(--obs-border-alt);
+  background: var(--obs-surface-3);
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.ps-switch.on {
+  background: var(--obs-accent-light);
+  border-color: var(--obs-accent-light);
+}
+
+.ps-switch-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+}
+
+.ps-switch.on .ps-switch-thumb {
+  transform: translateX(20px);
+  background: #000000;
+}
+
+.ps-select,
+.ps-text-input {
+  background: var(--obs-surface-2);
+  border: 1px solid var(--obs-border-alt);
+  border-radius: 10px;
+  padding: 7px 11px;
+  color: #ffffff;
+  font-size: 12.5px;
+  max-width: 220px;
+  outline: none;
+}
+
+.ps-select:focus,
+.ps-text-input:focus {
+  border-color: var(--obs-accent);
+}
+
+.ps-slider {
+  max-width: 180px;
+}
+
+.ps-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.ps-modal {
+  width: min(460px, 100%);
+  background: var(--obs-surface-1);
+  border: 1px solid var(--obs-border-alt);
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+}
+
+.ps-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--obs-border);
+}
+
+.ps-modal-head h3 {
+  margin: 0;
+  font-family: "ObsidianDisplay", sans-serif;
+  font-size: 17px;
+}
+
+.ps-modal-body {
+  padding: 10px 0;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.ps-modal-body p {
+  margin: 10px 20px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}

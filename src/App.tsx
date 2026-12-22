@@ -12,13 +12,13 @@ import { HomeView } from "./HomeView";
 import { LocalLibraryPanel } from "./LocalLibraryPanel";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
+import { ProfileSettingsView } from "./ProfileSettingsView";
 import {
   IconClose,
   IconDownload,
   IconExpand,
   IconHeart,
   IconHome,
-  IconLayers,
   IconLibrary,
   IconLyrics,
   IconMax,
@@ -36,8 +36,8 @@ import {
   IconShuffle,
   IconSparkle,
   IconStop,
+  IconUser,
   IconVolume,
-  IconWaveform,
 } from "./Icons";
 
 type TrackInfo = {
@@ -91,7 +91,7 @@ type SavedQueue = {
 };
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
 type LibraryTab = "playlists" | "history" | "downloads" | "local";
-type NavView = "home" | "search" | "library" | "audio" | "sources";
+type NavView = "home" | "search" | "library" | "profile" | "audio" | "sources";
 type RightPanel = "now_playing" | "lyrics" | "queue" | null;
 type CanvasFetchResponse = { url: string | null; needsAuth: boolean; reason: string | null };
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
@@ -1043,19 +1043,18 @@ export default function App() {
                 { id: "home", label: "Home", Icon: IconHome },
                 { id: "search", label: "Search", Icon: IconSearch },
                 { id: "library", label: "Library", Icon: IconLibrary },
-                { id: "audio", label: "Audio & DSP", Icon: IconWaveform },
-                { id: "sources", label: "Sources & Sync", Icon: IconLayers },
+                { id: "profile", label: "Profile", Icon: IconUser },
               ] as const
             ).map((item) => (
               <button
                 key={item.id}
-                className={`nav-item${activeNav === item.id ? " active" : ""}`}
+                className={`nav-item${activeNav === item.id || (item.id === "profile" && (activeNav === "audio" || activeNav === "sources")) ? " active" : ""}`}
                 onClick={() => {
                   setActiveNav(item.id);
                   if (item.id === "library") void refreshLibrary();
                 }}
               >
-                <span className="nav-icon" aria-hidden="true"><item.Icon size={17} /></span>
+                <span className="nav-icon" aria-hidden="true"><item.Icon size={18} /></span>
                 <span>{item.label}</span>
               </button>
             ))}
@@ -1475,12 +1474,64 @@ export default function App() {
             </section>
           )}
 
+          {activeNav === "profile" && (
+            <section className="stage-section">
+              <ProfileSettingsView
+                spatialEnabled={spatialEnabled}
+                onToggleSpatial={(enabled) => {
+                  setSpatialEnabled(enabled);
+                  void runCommand("set_spatial_audio", { enabled });
+                }}
+                canvasEnabled={canvasEnabled}
+                onToggleCanvas={(enabled) => setCanvasEnabled(enabled)}
+                crossfadeMs={crossfadeMs}
+                onCrossfadeMsChange={setCrossfadeMs}
+                crossfadeStyle={crossfadeStyle}
+                onCrossfadeStyleChange={setCrossfadeStyle}
+                audioSummary={
+                  snapshot.track
+                    ? `${(snapshot.track.sample_rate / 1000).toFixed(1)} kHz${snapshot.track.bits_per_sample ? ` · ${snapshot.track.bits_per_sample}-bit` : ""} · ${snapshot.track.channels}ch → ${snapshot.output_sample_rate ? `${(snapshot.output_sample_rate / 1000).toFixed(1)} kHz Float32` : "Float32"}`
+                    : "Float32 dual-deck DSP pipeline ready"
+                }
+                onOpenEqualizer={() => setActiveNav("audio")}
+                onOpenSources={() => setActiveNav("sources")}
+                onExportBackup={() => {
+                  const payload = {
+                    version: 1,
+                    exportedAt: new Date().toISOString(),
+                    settings: (() => {
+                      try { return JSON.parse(localStorage.getItem("obsidian.settings.v1") || "{}"); } catch { return {}; }
+                    })(),
+                    playlists,
+                    history,
+                  };
+                  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "obsidian-backup.json";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                onImportBackup={(file) => {
+                  file.text().then((raw) => {
+                    const parsed = JSON.parse(raw);
+                    if (parsed?.settings) {
+                      localStorage.setItem("obsidian.settings.v1", JSON.stringify(parsed.settings));
+                    }
+                  }).catch((e) => setCommandError(`Import failed: ${String(e)}`));
+                }}
+              />
+            </section>
+          )}
+
           {activeNav === "audio" && (
             <section className="stage-section">
               <div className="stage-header">
                 <div>
+                  <button className="subpage-back-btn" onClick={() => setActiveNav("profile")}>← Back to Profile</button>
                   <div className="eyebrow">FLOAT32 ENGINE · JADOO DSP · WASAPI</div>
-                  <h1>Audio & DSP</h1>
+                  <h1>Equalizer & Audio Pipeline</h1>
                 </div>
               </div>
 
@@ -1615,6 +1666,7 @@ export default function App() {
             <section className="stage-section">
               <div className="stage-header">
                 <div>
+                  <button className="subpage-back-btn" onClick={() => setActiveNav("profile")}>← Back to Profile</button>
                   <div className="eyebrow">PROVIDERS · IMPORT · AUTH BRIDGE</div>
                   <h1>Sources & Sync</h1>
                 </div>

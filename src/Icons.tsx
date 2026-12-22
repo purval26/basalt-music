@@ -286,3 +286,12 @@ export function IconRestore(p: IconProps) {
     </Svg>
   );
 }
+
+export function IconUser(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="12" cy="8.5" r="3.8" />
+      <path d="M5 19.8c0-3.3 3.1-5.6 7-5.6s7 2.3 7 5.6" />
+    </Svg>
+  );
+}
