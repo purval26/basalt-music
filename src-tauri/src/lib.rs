@@ -508,6 +508,10 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         source_kind_label(stream.source_kind),
     );
     persist_queue_snapshot(&db, &queue, Some(0));
+    let prewarm_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        prewarm_next_track(&prewarm_app).await;
+    });
     Ok(())
 }
 
@@ -714,6 +718,41 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
     .await;
     queue.radio_fetching.store(false, Ordering::Release);
     result
+}
+
+async fn prewarm_next_track(app: &AppHandle) {
+    let next_entry = {
+        let queue = app.state::<QueueState>();
+        let Ok(manager) = queue.manager.read() else { return };
+        if manager.repeat_mode() == RepeatMode::One {
+            return;
+        }
+        let snapshot = manager.snapshot();
+        let Some(index) = snapshot.index_of_entry(snapshot.current_entry.as_deref()) else { return };
+        snapshot.entries.get(index + 1).cloned().or_else(|| {
+            (manager.repeat_mode() == RepeatMode::All)
+                .then(|| snapshot.entries.first().cloned())
+                .flatten()
+        })
+    };
+    let Some(entry) = next_entry else { return };
+    if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
+        return;
+    }
+    let candidate = entry_to_candidate(&entry);
+    let video_id = candidate_video_id(&candidate);
+    let db = app.state::<Database>();
+    if let Ok(Some(record)) = db.get_completed_download(&video_id) {
+        if record.local_file_path.as_deref().is_some_and(|p| Path::new(p).is_file()) {
+            return;
+        }
+    }
+    let resolver = {
+        let providers = app.state::<ProviderState>();
+        let Ok(guard) = providers.resolver.read() else { return };
+        Arc::clone(&*guard)
+    };
+    resolver.prewarm(&candidate).await;
 }
 
 async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<SavedQueueEntry>, String> {
@@ -1336,6 +1375,7 @@ async fn resolve_and_play(
                     if let Err(error) = fill_radio_queue(&radio_app).await {
                         dev_log!("radio recommendations after offline play failed: {error}");
                     }
+                    prewarm_next_track(&radio_app).await;
                 });
                 return Ok(ResolvedStream {
                     source_kind: candidate.source_kind,
@@ -1397,6 +1437,7 @@ async fn resolve_and_play(
         if let Err(error) = fill_radio_queue(&radio_app).await {
             dev_log!("radio recommendations after resolve_and_play failed: {error}");
         }
+        prewarm_next_track(&radio_app).await;
     });
     dev_log!(
         "IPC remote playback queued source={:?} quality={:?} codec={}",
@@ -1806,10 +1847,49 @@ async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Resu
 
 async fn transition_scheduler_loop(app: AppHandle) {
     let mut was_playing = false;
+    let mut last_standby_promotions = 0u64;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let audio = app.state::<AudioEngine>();
         let playback = audio.snapshot();
+        if playback.standby_promotions != last_standby_promotions {
+            last_standby_promotions = playback.standby_promotions;
+            let queue = app.state::<QueueState>();
+            let db = app.state::<Database>();
+            let advanced = {
+                let Ok(mut manager) = queue.manager.write() else { continue };
+                let next = manager.advance_next(true);
+                (next, manager.snapshot())
+            };
+            if let (Some(next), snapshot) = advanced {
+                let next_id = next.video_id.as_deref().unwrap_or(&next.id);
+                app.state::<MediaControls>().loaded_meta(
+                    &next.title,
+                    if next.artist.is_empty() { "Unknown Artist" } else { &next.artist },
+                    next.album.as_deref().unwrap_or("Obsidian Music"),
+                    (!next.art.is_empty()).then(|| next.art.clone()),
+                );
+                let _ = db.record_play(
+                    next_id,
+                    &next.title,
+                    &next.artist,
+                    &next.art,
+                    if next.source_kind.is_empty() { "gapless" } else { &next.source_kind },
+                );
+                persist_queue_snapshot(&db, &queue, Some(0));
+                emit_queue_updated(&app, &snapshot);
+                let scheduler = app.state::<TransitionScheduler>();
+                if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
+                if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
+                let refill_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = fill_radio_queue(&refill_handle).await {
+                        dev_log!("post-gapless radio refill failed: {error}");
+                    }
+                    prewarm_next_track(&refill_handle).await;
+                });
+            }
+        }
         if playback.state == obsidian_audio::PlaybackState::Idle {
             if was_playing {
                 was_playing = false;
@@ -2331,7 +2411,11 @@ async fn start_download(
     })?;
     emit_download_progress(&app, &video_id, 0.0, DownloadStatus::Pending, None, None);
 
+    static DOWNLOAD_SEMAPHORE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let dl_sem = Arc::clone(DOWNLOAD_SEMAPHORE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(3))));
     tauri::async_runtime::spawn(async move {
+        let Ok(_permit) = dl_sem.acquire_owned().await else { return };
         let _ = db.update_download_progress(&video_id, 0.01, DownloadStatus::Downloading, None);
         emit_download_progress(
             &app,

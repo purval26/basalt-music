@@ -730,4 +730,34 @@ mod tests {
         assert!(err.to_lowercase().contains("cancel"));
         assert!(!temp_path.exists());
     }
+
+    #[test]
+    fn progressive_state_unblocks_readers_and_propagates_cancel_and_error() {
+        let temp_path = std::env::temp_dir().join(format!(
+            "obsidian-prog-state-{}.bin",
+            std::process::id()
+        ));
+        let state = Arc::new(ProgressiveState::new(temp_path));
+        state.update_progress(1024, Some(4096));
+        assert_eq!(state.byte_len(), Some(4096));
+        assert_eq!(state.wait_for_read(512).unwrap(), 1024);
+
+        let reader_state = Arc::clone(&state);
+        let handle = thread::spawn(move || reader_state.wait_for_read(1024));
+        thread::sleep(Duration::from_millis(20));
+        state.update_progress(2048, Some(4096));
+        assert_eq!(handle.join().unwrap().unwrap(), 2048);
+
+        state.finish(Ok(2048));
+        assert_eq!(state.wait_for_read(2048).unwrap(), 2048);
+
+        let err_state = ProgressiveState::new(std::env::temp_dir().join("obsidian-prog-err.bin"));
+        err_state.finish(Err("upstream 403".into()));
+        assert_eq!(err_state.wait_for_read(0).unwrap_err(), "upstream 403");
+
+        let cancel_state = ProgressiveState::new(std::env::temp_dir().join("obsidian-prog-cancel.bin"));
+        cancel_state.cancel();
+        assert!(cancel_state.is_cancelled());
+        assert!(cancel_state.wait_for_read(0).is_err());
+    }
 }

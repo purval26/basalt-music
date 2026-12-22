@@ -251,6 +251,8 @@ struct SharedState {
     underrun_frames: AtomicU64,
     ring_full_retries: AtomicU64,
     active_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    standby_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    standby_promotions: AtomicU64,
     output_mode: AtomicU8,
 }
 
@@ -271,7 +273,6 @@ enum Command {
 
 enum MediaInput {
     Local(PathBuf),
-    Buffered(PathBuf),
     Progressive {
         path: PathBuf,
         state: Arc<crate::download::ProgressiveState>,
@@ -286,7 +287,6 @@ impl std::fmt::Debug for MediaInput {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Local(path) => formatter.debug_tuple("Local").field(path).finish(),
-            Self::Buffered(path) => formatter.debug_tuple("Buffered").field(path).finish(),
             Self::Progressive { path, ext_hint, .. } => formatter
                 .debug_struct("Progressive")
                 .field("path", path)
@@ -303,11 +303,82 @@ impl std::fmt::Debug for MediaInput {
         }
     }
 }
+fn spawn_progressive_remote_download(
+    slot: &std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    prefix: &str,
+    url: String,
+    headers: std::collections::HashMap<String, String>,
+    on_ready: impl FnOnce(Result<MediaInput, String>) + Send + 'static,
+    on_error_after_ready: impl FnOnce(String) + Send + 'static,
+) -> Result<(), String> {
+    static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "obsidian-{prefix}-{}-{id}.media",
+        std::process::id()
+    ));
+    let ext_hint = url
+        .split('?')
+        .next()
+        .and_then(|s| s.rsplit('.').next())
+        .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(|ext| ext.to_ascii_lowercase());
+    let state = Arc::new(crate::download::ProgressiveState::new(path.clone()));
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(prev) = guard.replace(Arc::clone(&state)) {
+            prev.cancel();
+        }
+    }
+    let _cleanup = state.cleanup();
+    let thread_state = Arc::clone(&state);
+    thread::Builder::new()
+        .name(format!("obsidian-{prefix}-stream"))
+        .spawn(move || {
+            let mut ready_cb = Some(on_ready);
+            let mut sent_ready = false;
+            let ready_path = path.clone();
+            let ready_state = Arc::clone(&thread_state);
+            let result = crate::download::download_remote_progressive(
+                &url,
+                &headers,
+                &path,
+                thread_state,
+                |written, total| {
+                    sent_ready = true;
+                    dev_log!(
+                        "remote progressive ready: buffered_bytes={written} total={total:?}"
+                    );
+                    if let Some(cb) = ready_cb.take() {
+                        cb(Ok(MediaInput::Progressive {
+                            path: ready_path.clone(),
+                            state: Arc::clone(&ready_state),
+                            ext_hint: ext_hint.clone(),
+                        }));
+                    }
+                },
+            );
+            match result {
+                Ok(bytes) => dev_log!("remote progressive stream complete: bytes={bytes}"),
+                Err(error) => {
+                    if !sent_ready {
+                        if let Some(cb) = ready_cb.take() {
+                            cb(Err(error));
+                        }
+                    } else {
+                        on_error_after_ready(error);
+                    }
+                }
+            }
+            drop(_cleanup);
+        })
+        .map_err(|error| format!("Unable to start remote stream: {error}"))?;
+    Ok(())
+}
+
 impl MediaInput {
     fn open(self) -> Result<AudioDecoder, String> {
         match self {
             Self::Local(path) => AudioDecoder::open(path),
-            Self::Buffered(path) => AudioDecoder::open_temp(path),
             Self::Progressive {
                 path,
                 state,
@@ -315,20 +386,6 @@ impl MediaInput {
             } => AudioDecoder::open_progressive(path, state, ext_hint.as_deref()),
             Self::Remote { url, headers } => AudioDecoder::open_url(&url, &headers),
         }
-    }
-
-    fn buffer_remote(self) -> Result<Self, String> {
-        let Self::Remote { url, headers } = self else {
-            return Ok(self);
-        };
-        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("obsidian-remote-{}-{id}.media", std::process::id()));
-        crate::download::download_remote_bounded(&url, &headers, &path).map(|bytes| {
-            dev_log!("remote standby buffered: bytes={bytes}");
-            Self::Buffered(path)
-        })
     }
 }
 
@@ -377,6 +434,8 @@ impl AudioEngine {
             underrun_frames: AtomicU64::new(0),
             ring_full_retries: AtomicU64::new(0),
             active_stream: std::sync::Mutex::new(None),
+            standby_stream: std::sync::Mutex::new(None),
+            standby_promotions: AtomicU64::new(0),
             output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
         });
 
@@ -683,6 +742,7 @@ impl AudioEngine {
             self.shared.output_channels.load(Ordering::Acquire),
             f32::from_bits(self.shared.volume_bits.load(Ordering::Acquire)),
             error,
+            self.shared.standby_promotions.load(Ordering::Acquire),
         )
     }
 
@@ -1099,6 +1159,7 @@ fn run_decode_worker(
                     }
                     shared.clock.begin(track.duration_ms);
                     shared.clock.seek(position);
+                    shared.standby_promotions.fetch_add(1, Ordering::Release);
                     shared.producer_done.store(false, Ordering::Release);
                 } else {
                     eof = true;
@@ -1193,70 +1254,24 @@ fn apply_command(
 
     match command {
         Command::Play(MediaInput::Remote { url, headers }) => {
-            static NEXT_PLAY_ID: AtomicU64 = AtomicU64::new(1);
-            let id = NEXT_PLAY_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "obsidian-stream-{}-{id}.media",
-                std::process::id()
-            ));
-            let ext_hint = url
-                .split('?')
-                .next()
-                .and_then(|s| s.rsplit('.').next())
-                .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
-                .map(|ext| ext.to_ascii_lowercase());
-            let state = Arc::new(crate::download::ProgressiveState::new(path.clone()));
-            if let Ok(mut slot) = shared.active_stream.lock() {
-                if let Some(prev) = slot.replace(Arc::clone(&state)) {
+            if let Ok(mut slot) = shared.standby_stream.lock() {
+                if let Some(prev) = slot.take() {
                     prev.cancel();
                 }
             }
-            let _cleanup = state.cleanup();
             let commands = worker_commands.clone();
-            let thread_path = path.clone();
-            let thread_state = Arc::clone(&state);
-            thread::Builder::new()
-                .name("obsidian-remote-play-stream".into())
-                .spawn(move || {
-                    let ready_commands = commands.clone();
-                    let ready_path = thread_path.clone();
-                    let ready_state = Arc::clone(&thread_state);
-                    let ready_ext = ext_hint.clone();
-                    let mut sent_ready = false;
-                    let result = crate::download::download_remote_progressive(
-                        &url,
-                        &headers,
-                        &thread_path,
-                        thread_state,
-                        |written, total| {
-                            sent_ready = true;
-                            dev_log!(
-                                "remote progressive play ready: buffered_bytes={written} total={total:?}"
-                            );
-                            if let Err(error) =
-                                ready_commands.send(Command::PlayReady(Ok(MediaInput::Progressive {
-                                    path: ready_path.clone(),
-                                    state: Arc::clone(&ready_state),
-                                    ext_hint: ready_ext.clone(),
-                                })))
-                            {
-                                dev_log!("remote progressive ready discarded: {error}");
-                            }
-                        },
-                    );
-                    match result {
-                        Ok(bytes) => dev_log!("remote progressive stream complete: bytes={bytes}"),
-                        Err(error) => {
-                            if !sent_ready {
-                                let _ = commands.send(Command::PlayReady(Err(error)));
-                            } else {
-                                dev_log!("remote progressive stream ended: {error}");
-                            }
-                        }
+            spawn_progressive_remote_download(
+                &shared.active_stream,
+                "stream",
+                url,
+                headers,
+                move |res| {
+                    if let Err(error) = commands.send(Command::PlayReady(res)) {
+                        dev_log!("remote progressive ready discarded: {error}");
                     }
-                    drop(_cleanup);
-                })
-                .map_err(|error| format!("Unable to start remote play stream: {error}"))?;
+                },
+                |error| dev_log!("remote progressive stream ended: {error}"),
+            )?;
             dev_log!("remote progressive play stream started in background");
         }
         Command::PlayReady(Err(error)) => return Err(error),
@@ -1304,16 +1319,36 @@ fn apply_command(
             shared.clock.begin(track.duration_ms);
             *decoder = Some(opened);
         }
+        Command::QueueNext(MediaInput::Remote { url, headers }) => {
+            let commands = worker_commands.clone();
+            let expected_gen = *generation;
+            spawn_progressive_remote_download(
+                &shared.standby_stream,
+                "standby",
+                url,
+                headers,
+                move |res| {
+                    let result = res.and_then(|ready| {
+                        StandbyDeck::open(ready, output_sample_rate, output_channels)
+                    });
+                    if let Err(error) = commands.send(Command::QueueNextReady {
+                        generation: expected_gen,
+                        result,
+                    }) {
+                        dev_log!("standby deck result was discarded: {error}");
+                    }
+                },
+                |error| dev_log!("remote standby progressive stream ended: {error}"),
+            )?;
+            dev_log!("remote standby progressive prefetch started in background");
+        }
         Command::QueueNext(input) => {
             let commands = worker_commands.clone();
             let expected_gen = *generation;
-            let is_remote = matches!(input, MediaInput::Remote { .. });
             thread::Builder::new()
                 .name("obsidian-standby-prepare".into())
                 .spawn(move || {
-                    let result = input
-                        .buffer_remote()
-                        .and_then(|ready| StandbyDeck::open(ready, output_sample_rate, output_channels));
+                    let result = StandbyDeck::open(input, output_sample_rate, output_channels);
                     if let Err(error) = commands.send(Command::QueueNextReady {
                         generation: expected_gen,
                         result,
@@ -1322,11 +1357,7 @@ fn apply_command(
                     }
                 })
                 .map_err(|error| format!("Unable to prepare standby deck: {error}"))?;
-            if is_remote {
-                dev_log!("remote standby prefetch started in background");
-            } else {
-                dev_log!("local standby open started in background");
-            }
+            dev_log!("local standby open started in background");
         }
         Command::QueueNextReady {
             generation: ready_gen,

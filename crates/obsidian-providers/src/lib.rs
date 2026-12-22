@@ -549,11 +549,31 @@ fn source_rank(kind: SourceKind) -> u8 {
     }
 }
 
+const MAX_STREAM_URL_CACHE: usize = 48;
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+struct CachedStream {
+    stream: ResolvedStream,
+    cached_at: Instant,
+}
+
+fn candidate_cache_key(candidate: &TrackCandidate) -> String {
+    if let Some(vid) = candidate.video_id.as_deref().filter(|s| !s.is_empty()) {
+        return vid.to_owned();
+    }
+    if !candidate.provider_id.is_empty() {
+        return candidate.provider_id.clone();
+    }
+    candidate.id.clone()
+}
+
 pub struct SourceResolver {
     providers: Vec<Arc<dyn MusicProvider>>,
     pub breaker: Arc<GlobalBotBreaker>,
     pub prober: StreamHealthProber,
     pub cooldowns: Arc<Cooldowns>,
+    stream_cache: tokio::sync::RwLock<HashMap<String, CachedStream>>,
+    in_flight_prewarms: tokio::sync::Mutex<std::collections::HashSet<String>>,
 }
 const FILTER_SONGS: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA==";
 const FILTER_VIDEOS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
@@ -643,6 +663,8 @@ impl SourceResolver {
             breaker,
             prober: StreamHealthProber::default(),
             cooldowns,
+            stream_cache: tokio::sync::RwLock::new(HashMap::new()),
+            in_flight_prewarms: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
     pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
@@ -1269,10 +1291,62 @@ impl SourceResolver {
         }
     }
 
+    pub async fn invalidate_cached_stream(&self, key: &str) {
+        self.stream_cache.write().await.remove(key);
+    }
+
+    pub async fn prewarm(&self, candidate: &TrackCandidate) {
+        let key = candidate_cache_key(candidate);
+        if key.is_empty() {
+            return;
+        }
+        {
+            let guard = self.stream_cache.read().await;
+            if let Some(entry) = guard.get(&key) {
+                if entry.cached_at.elapsed() < STREAM_CACHE_TTL
+                    && !self.cooldowns.url_blocked(&entry.stream.url).await
+                    && !self.cooldowns.host_blocked(&entry.stream.url).await
+                {
+                    return;
+                }
+            }
+        }
+        {
+            let mut inflight = self.in_flight_prewarms.lock().await;
+            if !inflight.insert(key.clone()) {
+                return;
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(20), self.resolve(candidate)).await;
+        self.in_flight_prewarms.lock().await.remove(&key);
+    }
+
     pub async fn resolve(
         &self,
         candidate: &TrackCandidate,
     ) -> Result<ResolvedStream, ProviderError> {
+        let cache_key = candidate_cache_key(candidate);
+        if !cache_key.is_empty() {
+            let cached = {
+                let guard = self.stream_cache.read().await;
+                guard.get(&cache_key).and_then(|entry| {
+                    (entry.cached_at.elapsed() < STREAM_CACHE_TTL).then(|| entry.stream.clone())
+                })
+            };
+            if let Some(stream) = cached {
+                if !self.cooldowns.url_blocked(&stream.url).await
+                    && !self.cooldowns.host_blocked(&stream.url).await
+                {
+                    crate::dev_log!(
+                        "stream cache hit: key={cache_key} source={:?} quality={:?}",
+                        stream.source_kind,
+                        stream.quality
+                    );
+                    return Ok(stream);
+                }
+                self.stream_cache.write().await.remove(&cache_key);
+            }
+        }
         crate::dev_log!(
             "resolution started: source={:?} title={:?}",
             candidate.source_kind,
@@ -1450,6 +1524,25 @@ impl SourceResolver {
             stream.codec,
             stream.bitrate
         );
+        if !cache_key.is_empty() {
+            let mut guard = self.stream_cache.write().await;
+            if guard.len() >= MAX_STREAM_URL_CACHE && !guard.contains_key(&cache_key) {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.cached_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(
+                cache_key,
+                CachedStream {
+                    stream: stream.clone(),
+                    cached_at: Instant::now(),
+                },
+            );
+        }
         Ok(stream)
     }
 }
@@ -1507,6 +1600,42 @@ mod tests {
         assert!(source_rank(SourceKind::Addon) < source_rank(SourceKind::Monochrome));
         assert!(source_rank(SourceKind::Monochrome) < source_rank(SourceKind::JioSaavn));
         assert!(source_rank(SourceKind::JioSaavn) < source_rank(SourceKind::YouTube));
+    }
+
+    #[tokio::test]
+    async fn stream_cache_stores_returns_and_invalidates_entries() {
+        let resolver = SourceResolver::new(Vec::new());
+        let candidate = TrackCandidate {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Test Track".into(),
+            artist: "Test Artist".into(),
+            source_kind: SourceKind::YouTube,
+            provider_id: "dQw4w9WgXcQ".into(),
+            video_id: Some("dQw4w9WgXcQ".into()),
+            ..Default::default()
+        };
+        let stream = ResolvedStream {
+            candidate: candidate.clone(),
+            source_kind: SourceKind::YouTube,
+            quality: AudioQualityTier::Standard,
+            url: "https://example.invalid/audio.m4a".into(),
+            mime_type: "audio/mp4".into(),
+            codec: "aac".into(),
+            bitrate: 128_000,
+            headers: HashMap::new(),
+        };
+        resolver.stream_cache.write().await.insert(
+            candidate_cache_key(&candidate),
+            CachedStream {
+                stream: stream.clone(),
+                cached_at: Instant::now(),
+            },
+        );
+        let hit = resolver.resolve(&candidate).await.expect("cache hit");
+        assert_eq!(hit.url, stream.url);
+
+        resolver.invalidate_cached_stream("dQw4w9WgXcQ").await;
+        assert!(resolver.resolve(&candidate).await.is_err());
     }
 }
 pub use providers::youtube::{

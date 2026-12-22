@@ -392,6 +392,7 @@ export function ObsidianGlassSearch({
   value,
   onFallbackSubmit,
   className = "",
+  clearOnAction = false,
   ...props
 }: GlassSearchProps & {
   value?: string;
@@ -399,7 +400,7 @@ export function ObsidianGlassSearch({
 }) {
   const mode = useGlassMode();
   if (mode === "liquid_glass") {
-    return <GlassSearch className={className} {...props} />;
+    return <GlassSearch className={className} value={value} clearOnAction={clearOnAction} {...props} />;
   }
   return (
     <input

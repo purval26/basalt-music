@@ -74,6 +74,10 @@ export type GlassSearchLayer = {
 
 export type GlassSearchProps = {
   layers: GlassSearchLayer[]
+  /** Optional controlled/synced query value. */
+  value?: string
+  /** Whether selecting a result empties the field (default `true`). */
+  clearOnAction?: boolean
   /** The field's accessible name. */
   label: string
   placeholder?: string
@@ -235,6 +239,8 @@ type Row = { key: string; item: GlassSearchItem; layer: GlassSearchLayer; score:
 
 export function GlassSearch({
   layers,
+  value,
+  clearOnAction = true,
   label,
   placeholder,
   onAction,
@@ -258,22 +264,31 @@ export function GlassSearch({
   // Yours over the field's own.
   const glass = useMemo<GlassOptics>(() => ({ ...OPTICS, ...optics, dark: { ...OPTICS.dark, ...optics?.dark } }), [optics])
   const [controller] = useState(createCommandController)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(value ?? '')
+  const [dismissed, setDismissed] = useState(false)
   const revision = useRef(0)
   const [layer, setLayer] = useState<string | null>(defaultLayer)
   const chosen = layers.find((l) => l.value === layer) ?? null
   // Looking: something is typed, or one layer is chosen (it lists what it has).
   const active = query !== '' || chosen !== null
 
+  useEffect(() => {
+    if (value !== undefined && value !== query) {
+      setQuery(value)
+    }
+  }, [value])
+
   const pick = (next: string | null) => {
     revision.current++
     setLayer(next)
+    setDismissed(false)
     onLayerChange?.(next)
     controller.focus()
   }
   const type = (next: string) => {
     revision.current++
     setQuery(next)
+    setDismissed(false)
     onQueryChange?.(next)
   }
 
@@ -336,7 +351,8 @@ export function GlassSearch({
   const completion = top && query && query.length < 32 && top.item.label.length > query.length && fold(top.item.label.slice(0, query.length)) === fold(query) ? top.item.label.slice(query.length) : ''
 
   const loading = waiting > 0
-  const open = active && (rows.length > 0 || !loading)
+  const [focused, setFocused] = useState(false)
+  const open = active && focused && !dismissed && (rows.length > 0 || !loading)
   // Closing, the results stay in the glass until it has shut over them: the edge cuts them, they do not fade.
   const [was, setWas] = useState(open)
   const [leaving, setLeaving] = useState(false)
@@ -366,7 +382,6 @@ export function GlassSearch({
   }, [])
 
   // The layers bud off once the empty field has been waited on, under focus or the pointer.
-  const [focused, setFocused] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [rested, setRested] = useState(false)
   // As many droplets as leave the field room to type in; fewer than two are none (the chips still name every layer).
@@ -397,6 +412,20 @@ export function GlassSearch({
     const id = setTimeout(() => setMelting(false), MELT_MS)
     return () => clearTimeout(id)
   }, [melting, MELT_MS])
+
+  // Dismiss the suggestion list when clicking anywhere outside the search host.
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null
+      if (host.current && target && !host.current.contains(target)) {
+        setDismissed(true)
+        setFocused(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    return () => document.removeEventListener('pointerdown', handlePointerDown, true)
+  }, [open])
 
   // The field's height rides a spring (SEARCH.opening / SEARCH.closing): it grows into its
   // results once the droplets are back in, and shuts over them. Written straight to the host,
@@ -525,18 +554,32 @@ export function GlassSearch({
         const row = rows.find((r) => r.key === value)
         if (!row) return
         const selected = ++revision.current
+        if (!clearOnAction) {
+          setQuery(row.item.label)
+          setDismissed(true)
+        }
         const result = onAction?.(row.item, row.layer)
-        // The result is found: the field empties once its action has settled (a failed one keeps the text).
-        Promise.resolve(result).then(
-          () => {
-            if (selected === revision.current) type('')
-          },
-          () => {},
-        )
+        if (clearOnAction) {
+          // The result is found: the field empties once its action has settled (a failed one keeps the text).
+          Promise.resolve(result).then(
+            () => {
+              if (selected === revision.current) type('')
+            },
+            () => {},
+          )
+        }
         return result
       }}
-      onFocus={() => setFocused(true)}
-      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}
+      onFocus={() => {
+        setFocused(true)
+        setDismissed(false)
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setFocused(false)
+          setDismissed(true)
+        }
+      }}
       onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       data-glass-arrive={arrive ? '' : undefined}

@@ -153,6 +153,7 @@ pub struct PlaybackSnapshot {
     pub output_channels: usize,
     pub volume: f32,
     pub error: Option<String>,
+    pub standby_promotions: u64,
 }
 
 impl PlaybackSnapshot {
@@ -163,6 +164,7 @@ impl PlaybackSnapshot {
         output_channels: usize,
         volume: f32,
         error: Option<String>,
+        standby_promotions: u64,
     ) -> Self {
         let duration_ms = track.as_ref().map_or(0, |track| track.duration_ms);
         Self {
@@ -174,6 +176,7 @@ impl PlaybackSnapshot {
             output_channels,
             volume,
             error,
+            standby_promotions,
         }
     }
 }
