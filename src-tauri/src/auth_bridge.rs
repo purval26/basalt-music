@@ -883,31 +883,46 @@ let challenge_host = "https://monochrome.st";
   <script>
     (function () {{
       var sent = false;
-      var sendDone = function (tok) {{
-        if (sent || !tok || String(tok).length < 10) return;
-        sent = true;
-        location.href = "https://{CALLBACK_HOST}/turnstile?token=" + encodeURIComponent(String(tok));
+      var hint = document.getElementById("hint");
+      var setHint = function (msg) {{
+        if (hint) hint.textContent = msg;
       }};
-      var sendError = function (msg) {{
+      var deliver = function (query) {{
         if (sent) return;
         sent = true;
-        location.href = "https://{CALLBACK_HOST}/turnstile?error=" + encodeURIComponent(String(msg || "Verification failed, please try again."));
+        fetch("/turnstile?" + query, {{ method: "GET", cache: "no-store" }}).catch(function () {{
+          location.href = "https://{CALLBACK_HOST}/turnstile?" + query;
+        }});
+      }};
+      var sendDone = function (tok) {{
+        if (!tok || String(tok).length < 10) return;
+        setHint("Verification passed — activating Lossless session…");
+        deliver("token=" + encodeURIComponent(String(tok)));
+      }};
+      var sendError = function (msg) {{
+        var text = String(msg || "Verification failed, please try again.");
+        setHint(text);
+        deliver("error=" + encodeURIComponent(text));
       }};
       window.addEventListener("message", function (e) {{
         try {{
-          var frame = document.getElementById("mono-frame");
-          if (e.origin !== "{challenge_host}") return;
-          if (frame && e.source !== frame.contentWindow) return;
+          var origin = String(e.origin || "");
+          var trustedOrigin =
+            origin === "{challenge_host}" ||
+            origin.endsWith(".monochrome.st");
+          if (!trustedOrigin) return;
           if (!e.data || e.data.type !== "monochrome-challenge") return;
+          console.log("[MonochromeBridge]", origin, e.data.state, e.data.token ? "(token)" : "");
           if (e.data.state === "interactive") {{
-            var hint = document.getElementById("hint");
-            if (hint) hint.textContent = "Complete the verification check above to enable Lossless audio.";
+            setHint("Complete the verification check above to enable Lossless audio.");
           }} else if (e.data.state === "done" && e.data.token) {{
             sendDone(e.data.token);
           }} else if (e.data.state === "error") {{
             sendError(e.data.message || "Verification failed, please try again.");
           }}
-        }} catch (err) {{}}
+        }} catch (err) {{
+          console.error("[MonochromeBridge] error", err);
+        }}
       }});
     }})();
   </script>
@@ -919,13 +934,46 @@ let challenge_host = "https://monochrome.st";
             .map_err(|e| format!("Failed to bind Monochrome challenge loopback server: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let html_bytes = wrapper_html.into_bytes();
+        let state_http = self.clone();
         let server_handle = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for stream in listener.incoming().take(3) {
+            for stream in listener.incoming().take(16) {
                 let Ok(mut sock) = stream else { break };
                 let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf);
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                let req = std::str::from_utf8(&buf[..n]).unwrap_or("");
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+
+                if path.starts_with("/turnstile?") {
+                    let full = format!("http://127.0.0.1:{port}{path}");
+                    let parsed = url::Url::parse(&full).ok();
+                    let token_opt = parsed
+                        .as_ref()
+                        .and_then(|u| u.query_pairs().find(|(k, _)| k == "token").map(|(_, v)| v.into_owned()));
+                    let error_opt = parsed
+                        .as_ref()
+                        .and_then(|u| u.query_pairs().find(|(k, _)| k == "error").map(|(_, v)| v.into_owned()));
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    let _ = sock.write_all(resp.as_bytes());
+                    let _ = sock.flush();
+
+                    let st = state_http.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(tx) = st.monochrome_pending.lock().await.take() {
+                            if let Some(tok) = token_opt {
+                                let _ = tx.send(Ok(tok));
+                            } else {
+                                let _ = tx.send(Err(error_opt.unwrap_or_else(|| {
+                                    "Verification failed, please try again.".to_owned()
+                                })));
+                            }
+                        }
+                    });
+                    break;
+                }
+
                 let header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     html_bytes.len()
@@ -933,9 +981,6 @@ let challenge_host = "https://monochrome.st";
                 let _ = sock.write_all(header.as_bytes());
                 let _ = sock.write_all(&html_bytes);
                 let _ = sock.flush();
-                if std::str::from_utf8(&buf).is_ok_and(|req| req.contains("GET /challenge")) {
-                    break;
-                }
             }
         });
 
