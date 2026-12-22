@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
 import { IconPlay, IconSearch, IconUser } from "./Icons";
-import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassTabs,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 type HistoryTrack = {
   video_id: string;
@@ -123,37 +127,34 @@ export function HomeView({
               placeholder="Search tracks, artists…"
             />
           </div>
-          <button
-            className="home-avatar-btn"
+          <ObsidianGlassButton
+            className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0"
             onClick={onGoProfile}
             title="Profile & Settings"
             aria-label="Open Profile and Settings"
           >
             <IconUser size={16} />
-          </button>
+          </ObsidianGlassButton>
         </div>
       </header>
 
       {/* HomeCategoryChips with Progressive Horizontal Edge Fog */}
       <div className="home-chips-fog">
-        <div className="home-ref-chips" role="tablist" aria-label="Home categories">
-          {HOME_CATEGORIES.map((cat) => {
-            const active = selectedCategory === cat.name;
-            return (
-              <button
-                key={cat.name}
-                role="tab"
-                aria-selected={active}
-                className={`home-ref-chip${active ? " active" : ""}`}
-                onClick={() => {
-                  setSelectedCategory(cat.name);
-                  if (cat.query) onGoSearch(cat.query);
-                }}
-              >
-                {cat.name}
-              </button>
-            );
-          })}
+        <div className="home-ref-chips" aria-label="Home categories">
+          <ObsidianGlassTabs<string>
+            aria-label="Home categories"
+            size="sm"
+            value={selectedCategory}
+            options={HOME_CATEGORIES.map((cat) => ({
+              value: cat.name,
+              label: cat.name,
+            }))}
+            onValueChange={(name) => {
+              setSelectedCategory(name);
+              const found = HOME_CATEGORIES.find((c) => c.name === name);
+              if (found?.query) onGoSearch(found.query);
+            }}
+          />
         </div>
       </div>
 
