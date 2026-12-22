@@ -3438,15 +3438,32 @@ async fn test_addon_server_cmd(url: String) -> Result<String, String> {
 
 #[tauri::command]
 fn set_provider_config(
-    config: ProviderConfig,
+    mut config: ProviderConfig,
     providers: State<'_, ProviderState>,
 ) -> Result<(), String> {
+    let incoming_session = config
+        .monochrome_session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if incoming_session.is_none() {
+        config.monochrome_session = providers
+            .config
+            .read()
+            .ok()
+            .and_then(|c| c.monochrome_session.clone())
+            .filter(|s| !s.trim().is_empty());
+    } else {
+        config.monochrome_session = incoming_session;
+    }
     dev_log!(
-        "IPC provider config: monochrome={} jiosaavn={} youtube={} addon_configured={}",
+        "IPC provider config: monochrome={} jiosaavn={} youtube={} addon_configured={} monochrome_session={}",
         config.enable_monochrome,
         config.enable_jiosaavn,
         config.enable_youtube,
-        config.addon_url.is_some()
+        config.addon_url.is_some(),
+        config.monochrome_session.is_some()
     );
     *providers
         .config

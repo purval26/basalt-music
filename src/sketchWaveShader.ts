@@ -27,8 +27,9 @@ float lumOf(vec3 c) {
 
 vec4 evalArt(vec2 coord) {
   vec2 uv = clamp(coord / max(uSize, vec2(1.0)), 0.0, 1.0);
-  // Flip Y because HTML image uploads have origin at top-left vs GL bottom-left
-  return texture2D(uArt, vec2(uv.x, 1.0 - uv.y));
+  // fragCoord is already top-left origin (uSize.y - gl_FragCoord.y) and texImage2D uploads
+  // HTML canvases top-to-bottom without UNPACK_FLIP_Y_WEBGL, so uv.y=0 maps to the top row.
+  return texture2D(uArt, uv);
 }
 
 void main() {
