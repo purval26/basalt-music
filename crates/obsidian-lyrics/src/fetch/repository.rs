@@ -19,7 +19,7 @@ use crate::fetch::paxsenix::PaxSenix;
 use crate::fetch::query::{artist_for_lyrics_search, for_lyrics_search};
 use crate::fetch::unison::Unison;
 use crate::fetch::youtube_lyrics::{YouTubeMusicLyrics, YouTubeTranscriptLyrics};
-use crate::models::{LyricLine, LyricsSource};
+use crate::models::{with_background_vocals, LyricLine, LyricsSource};
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_millis(2_500);
 const REMEMBERED_ISRCS: usize = 100;
@@ -164,10 +164,15 @@ impl LyricsRepository {
         });
         let docs = SharedDocuments::new();
 
+        let mut has_genius = false;
         let mut racing: Vec<(LyricsSource, JoinHandle<Option<LyricsResult>>)> =
             Vec::with_capacity(sequence.len());
 
         for source in sequence {
+            if source == LyricsSource::Genius {
+                has_genius = true;
+                continue;
+            }
             let video_id = req.video_id.clone();
             let title = search_title.clone();
             let artist = search_artist.clone();
@@ -190,7 +195,10 @@ impl LyricsRepository {
                     &docs_clone,
                 )
                 .await?;
-                Some(LyricsResult { source, lines })
+                Some(LyricsResult {
+                    source,
+                    lines: with_background_vocals(lines),
+                })
             });
             racing.push((source, handle));
         }
@@ -219,7 +227,18 @@ impl LyricsRepository {
             handle.abort();
         }
 
-        chosen.or(line_synced)
+        if let Some(res) = chosen.or(line_synced) {
+            return Some(res);
+        }
+        if has_genius {
+            if let Some(lines) = Genius::lyrics(&search_title, &search_artist).await {
+                return Some(LyricsResult {
+                    source: LyricsSource::Genius,
+                    lines: with_background_vocals(lines),
+                });
+            }
+        }
+        None
     }
 
     /// Dedicated single-source fetcher used when a provider is selected on demand.
@@ -275,7 +294,10 @@ impl LyricsRepository {
             &docs,
         )
         .await?;
-        Some(LyricsResult { source, lines })
+        Some(LyricsResult {
+            source,
+            lines: with_background_vocals(lines),
+        })
     }
 }
 

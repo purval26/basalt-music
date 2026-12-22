@@ -219,6 +219,107 @@ pub struct LyricsDocument {
     pub declared_timing: Option<String>,
 }
 
+/// Pulls trailing `(answering vocal)` out of a line into `LyricLine.background`.
+/// Mirrors `BackgroundVocals.kt::withBackgroundVocals`.
+pub fn with_background_vocals(lines: Vec<LyricLine>) -> Vec<LyricLine> {
+    lines.into_iter().map(split_trailing_bracket).collect()
+}
+
+fn split_trailing_bracket(line: LyricLine) -> LyricLine {
+    if line.background.is_some() || line.is_gap() {
+        return line;
+    }
+    let Some(open) = trailing_bracket_start(&line.text) else {
+        return line;
+    };
+    let lead = line.text[..open].trim_end().to_owned();
+    let backing = line.text[open..].trim().to_owned();
+    if lead.is_empty() || !backing.chars().any(|c| c.is_alphanumeric()) {
+        return line;
+    }
+    if line.words.is_empty() {
+        let time_ms = line.time_ms;
+        let sung_until_ms = line.sung_until_ms;
+        return LyricLine {
+            text: lead,
+            background: Some(Box::new(LyricLine {
+                time_ms,
+                text: backing,
+                words: Vec::new(),
+                sung_until_ms,
+                background: None,
+                alignment: LyricAlignment::Start,
+                translation: None,
+                romanization: None,
+            })),
+            ..line
+        };
+    }
+    let open_chars = line.text[..open].chars().count();
+    let mut at = 0usize;
+    let mut split = None;
+    for (idx, word) in line.words.iter().enumerate() {
+        if at == open_chars {
+            split = Some(idx);
+            break;
+        }
+        if at > open_chars {
+            break;
+        }
+        at += word.text.chars().count() + 1;
+    }
+    let Some(split_idx) = split.filter(|&i| i > 0) else {
+        return line;
+    };
+    let mut words = line.words;
+    let backing_words = words.split_off(split_idx);
+    let bg_time = backing_words[0].time_ms_or(line.time_ms);
+    LyricLine {
+        text: lead,
+        words,
+        background: Some(Box::new(LyricLine {
+            time_ms: bg_time,
+            text: backing,
+            words: backing_words,
+            sung_until_ms: None,
+            background: None,
+            alignment: LyricAlignment::Start,
+            translation: None,
+            romanization: None,
+        })),
+        ..line
+    }
+}
+
+trait WordStartMs {
+    fn time_ms_or(&self, fallback: i64) -> i64;
+}
+impl WordStartMs for LyricWord {
+    fn time_ms_or(&self, _fallback: i64) -> i64 {
+        self.start_ms
+    }
+}
+
+fn trailing_bracket_start(text: &str) -> Option<usize> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (byte_idx, ch) in text.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (byte_idx > 0).then_some(byte_idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Inserts blank gap lines for instrumental stretches `>= 4_000 ms`.
 /// Mirrors `LyricGaps.kt::withInstrumentalGaps`.
 pub fn with_instrumental_gaps(lines: Vec<LyricLine>) -> Vec<LyricLine> {

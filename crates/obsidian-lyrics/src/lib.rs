@@ -16,8 +16,8 @@ pub use fetch::{
 pub use lookup::LyricLineLookup;
 pub use lrc::{decode_entities, karaoke, parse_enhanced_lrc, parse_lrc};
 pub use models::{
-    line_alignments, with_instrumental_gaps, LyricAlignment, LyricLine, LyricSyllable, LyricWord,
-    LyricsDocument, LyricsSource, MIN_GAP_MS,
+    line_alignments, with_background_vocals, with_instrumental_gaps, LyricAlignment, LyricLine,
+    LyricSyllable, LyricWord, LyricsDocument, LyricsSource, MIN_GAP_MS,
 };
 pub use provider::{parse as parse_provider_lyrics, parse_document as parse_provider_document};
 pub use runs::{words_from_runs, TimedRun};
@@ -191,6 +191,16 @@ mod tests {
                 LyricAlignment::Start,
                 LyricAlignment::Start
             ]
+        );
+    }
+
+    #[test]
+    fn with_background_vocals_splits_trailing_parenthetical() {
+        let lines = with_background_vocals(vec![LyricLine::plain(1_000, "Hello world (oh yeah)")]);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(
+            lines[0].background.as_deref().map(|b| b.text.as_str()),
+            Some("(oh yeah)")
         );
     }
 }

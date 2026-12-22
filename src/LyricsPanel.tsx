@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { loadObsidianSettings } from "./ProfileSettingsView";
 import {
   AnchorClock,
   DYNAMIC_LYRICS,
@@ -269,7 +270,14 @@ export function LyricsPanel({
     void fetchLyrics(track, "AUTO", effectiveDurationMs);
   }, [track?.videoId, track?.title, track?.artist]);
 
-  const lines = lyrics?.lines ?? [];
+  const settings = loadObsidianSettings();
+  const blurUnfocused = settings.blurUnfocusedLyrics;
+  const syncedLyricsEnabled = settings.syncedLyrics;
+  const lines = useMemo(() => {
+    const raw = lyrics?.lines ?? [];
+    if (syncedLyricsEnabled) return raw;
+    return raw.map((l) => ({ ...l, words: [] }));
+  }, [lyrics?.lines, syncedLyricsEnabled]);
   const isDuet = useMemo(() => lines.some((l) => l.alignment === "end"), [lines]);
 
   // DynamicLyricFocus: keep every unfinished vocal visible (overlapping rows)
@@ -351,7 +359,7 @@ export function LyricsPanel({
             const isSung = offset < 0;
 
             const blurPx =
-              browsing || isActive ? 0 : LYRIC_FALLOFF_BLUR_PX[step];
+              !blurUnfocused || browsing || isActive ? 0 : LYRIC_FALLOFF_BLUR_PX[step];
             const lineAlpha = isActive
               ? 1
               : browsing
