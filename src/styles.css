@@ -5325,6 +5325,61 @@ input:focus-visible {
 .dock-player-capsule {
   cursor: pointer;
   outline: none;
+  overflow: visible;
+  --dock-beat: 0;
+  --dock-glow-angle: 0deg;
+  --dock-c1: #ff4fd8;
+  --dock-c2: #5e7cff;
+  --dock-c3: #2de2e6;
+}
+
+/* Colorful beat-reactive edge glow across LEFT, BOTTOM, RIGHT — TOP side stays empty */
+.dock-beat-glow {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: conic-gradient(
+    from var(--dock-glow-angle),
+    var(--dock-c1),
+    var(--dock-c2),
+    var(--dock-c3),
+    var(--dock-c1)
+  );
+  filter: blur(calc(6px + var(--dock-beat) * 8px)) saturate(1.45);
+  transform: scale(calc(0.99 + var(--dock-beat) * 0.035));
+  transition: opacity 280ms ease;
+  /* Leave the TOP side completely empty; glow wraps left, bottom, and right */
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 34%,
+    rgba(0, 0, 0, 0.85) 56%,
+    #000 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 34%,
+    rgba(0, 0, 0, 0.85) 56%,
+    #000 100%
+  );
+}
+
+.dock-player-capsule.is-beat-active .dock-beat-glow {
+  opacity: calc(0.45 + var(--dock-beat) * 0.52);
+}
+
+.dock-player-capsule > :not(.dock-beat-glow) {
+  position: relative;
+  z-index: 2;
+}
+
+.dock-player-capsule > .dock-circle-art,
+.dock-player-capsule > .dock-progress-ring {
+  position: absolute;
 }
 
 .dock-progress-ring {
