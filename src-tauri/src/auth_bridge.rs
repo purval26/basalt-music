@@ -863,12 +863,14 @@ impl AuthBridgeState {
             .map_err(|e| format!("Invalid Monochrome challenge URL: {e}"))?;
         let bridge_js = format!(
             r#"(function () {{
+  if (window.top !== window.self) return;
+  if (location.hostname !== "monochrome.st") return;
   if (window.__obsidianMonoBridge) return;
   window.__obsidianMonoBridge = true;
   var sent = false;
   var callbackBase = "https://{CALLBACK_HOST}/turnstile?";
   try {{
-    console.log("[MonochromeBridge] init", location.href, "top=" + (window.top === window.self));
+    console.log("[MonochromeBridge] init", location.href);
   }} catch (_) {{}}
   function deliver(query) {{
     if (sent) return;
@@ -883,33 +885,17 @@ impl AuthBridgeState {
     deliver("token=" + encodeURIComponent(s));
     return true;
   }}
-  function handle(data) {{
-    if (!data || data.type !== "monochrome-challenge") return false;
-    try {{ console.log("[MonochromeBridge]", data.state, data.token ? "(token)" : ""); }} catch (_) {{}}
-    if (data.state === "done" && data.token) {{
-      return deliverToken(data.token, "postMessage");
-    }}
-    if (data.state === "error") {{
-      deliver("error=" + encodeURIComponent(String(data.message || "Verification failed, please try again.")));
-      return true;
-    }}
-    return false;
-  }}
-  var origPost = Window.prototype.postMessage;
-  Window.prototype.postMessage = function (message, targetOrigin, transfer) {{
-    try {{
-      if (handle(message)) return;
-    }} catch (err) {{
-      console.error("[MonochromeBridge] hook error", err);
-    }}
-    return origPost.apply(this, arguments);
-  }};
   window.addEventListener("message", function (e) {{
     try {{
-      handle(e.data);
-    }} catch (err) {{
-      console.error("[MonochromeBridge] listener error", err);
-    }}
+      var data = e.data;
+      if (!data || data.type !== "monochrome-challenge") return;
+      console.log("[MonochromeBridge] msg", data.state, data.token ? "(token)" : "");
+      if (data.state === "done" && data.token) {{
+        deliverToken(data.token, "postMessage");
+      }} else if (data.state === "error") {{
+        deliver("error=" + encodeURIComponent(String(data.message || "Verification failed, please try again.")));
+      }}
+    }} catch (_) {{}}
   }}, true);
   var poll = setInterval(function () {{
     if (sent) {{ clearInterval(poll); return; }}
