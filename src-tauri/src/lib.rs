@@ -1546,7 +1546,7 @@ fn set_sleep_timer(
     timer.ends_at_ms.store(end_ms, Ordering::Release);
     dev_log!("sleep timer set: minutes={clamped} gen={gen}");
 
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         tokio::time::sleep(duration).await;
         let state = app.state::<SleepTimerState>();
         if state.generation.load(Ordering::Acquire) != gen {
@@ -2178,7 +2178,7 @@ async fn start_download(
     })?;
     emit_download_progress(&app, &video_id, 0.0, DownloadStatus::Pending, None, None);
 
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let _ = db.update_download_progress(&video_id, 0.01, DownloadStatus::Downloading, None);
         emit_download_progress(
             &app,
