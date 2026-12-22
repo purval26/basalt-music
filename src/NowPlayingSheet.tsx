@@ -1159,7 +1159,7 @@ export function NowPlayingSheet({
               transform: `translate3d(${((1 - lyricsProgress) * 56).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.92, 1, lyricsProgress).toFixed(3)})`,
             }}
           >
-          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14}>
+          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14} live={state === "playing"}>
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"
