@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   FLUID_MORPH_CURVE,
   clamp01,
-  computeCoupledLyricsProgress,
   computeMorphArtworkOffset,
   computeMorphBackdropDimAlpha,
   computeMorphControlsDeckFadeOut,
@@ -14,7 +13,6 @@ import {
   lerpFloat,
   phaseProgress,
   resolveMorphStartRect,
-  stepSpring,
   type MiniPlayerEntryMode,
   type MorphRect,
 } from "./playerMorph";
@@ -158,17 +156,14 @@ export function NowPlayingSheet({
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
 
-  // 1:1 PlayerMorphController + lyricsAnimProgressState driven by requestAnimationFrame
+  // 1:1 PlayerMorphController driven by requestAnimationFrame; side panel uses GPU-only CSS/FLIP transitions
   const [mounted, setMounted] = useState(open);
   const [expansionProgress, setExpansionProgress] = useState(open ? 1 : 0);
-  const [lyricsProgressRaw, setLyricsProgressRaw] = useState(open ? 1 : 0);
   const [isCollapsingToDock, setIsCollapsingToDock] = useState(false);
+  const [closingSideRect, setClosingSideRect] = useState<DOMRect | null>(null);
 
   const expansionRef = useRef(open ? 1 : 0);
   const expansionRafRef = useRef<number | null>(null);
-  const lyricsValRef = useRef(open ? 1 : 0);
-  const lyricsVelRef = useRef(0);
-  const lyricsRafRef = useRef<number | null>(null);
   const entryModeRef = useRef<MiniPlayerEntryMode>("PILL_WITH_TABS");
   const startRectRef = useRef<MorphRect>({
     left: 0,
@@ -203,8 +198,9 @@ export function NowPlayingSheet({
   const heroArtRef = useRef<HTMLDivElement | null>(null);
   const artFlipRef = useRef<HTMLDivElement | null>(null);
   const controlsFlipRef = useRef<HTMLDivElement | null>(null);
+  const sidePanelRef = useRef<HTMLDivElement | null>(null);
   const prevLyricsVisibleRef = useRef<boolean | null>(null);
-  const prevFlipRectsRef = useRef<{ art: DOMRect; controls: DOMRect } | null>(null);
+  const prevFlipRectsRef = useRef<{ art: DOMRect; controls: DOMRect; side: DOMRect | null } | null>(null);
   const heroTitleRef = useRef<HTMLHeadingElement | null>(null);
   const heroPrevRef = useRef<HTMLButtonElement | null>(null);
   const heroPlayRef = useRef<HTMLButtonElement | null>(null);
@@ -328,59 +324,7 @@ export function NowPlayingSheet({
     };
   }, [open]);
 
-  // Exact PlayerScreen.kt lyricsAnimProgressState:
-  // - Collapsing to dock: tween(100ms, FastOutSlowInEasing)
-  // - Standard open/close: spring(dampingRatio = 0.98, stiffness = 600)
   const effectiveLyricsOpen = sideOpen && !isCollapsingToDock && open;
-  useEffect(() => {
-    if (lyricsRafRef.current) {
-      window.cancelAnimationFrame(lyricsRafRef.current);
-      lyricsRafRef.current = null;
-    }
-    const target = effectiveLyricsOpen ? 1 : 0;
-    if (isCollapsingToDock) {
-      const startVal = lyricsValRef.current;
-      const startTime = performance.now();
-      const tick = (now: number) => {
-        const t = Math.min(1, (now - startTime) / 100);
-        const eased = evaluateCubicBezier({ x1: 0.4, y1: 0.0, x2: 0.2, y2: 1.0 }, t);
-        const next = lerpFloat(startVal, target, eased);
-        lyricsValRef.current = next;
-        lyricsVelRef.current = 0;
-        setLyricsProgressRaw(next);
-        if (t < 1) {
-          lyricsRafRef.current = window.requestAnimationFrame(tick);
-        } else {
-          lyricsRafRef.current = null;
-        }
-      };
-      lyricsRafRef.current = window.requestAnimationFrame(tick);
-      return;
-    }
-
-    let lastNow = performance.now();
-    const tick = (now: number) => {
-      const dt = (now - lastNow) / 1000;
-      lastNow = now;
-      const res = stepSpring(lyricsValRef.current, lyricsVelRef.current, target, 0.98, 600, dt);
-      lyricsValRef.current = res.value;
-      lyricsVelRef.current = res.velocity;
-      setLyricsProgressRaw(res.value);
-      if (!res.settled) {
-        lyricsRafRef.current = window.requestAnimationFrame(tick);
-      } else {
-        lyricsRafRef.current = null;
-      }
-    };
-    lyricsRafRef.current = window.requestAnimationFrame(tick);
-
-    return () => {
-      if (lyricsRafRef.current) {
-        window.cancelAnimationFrame(lyricsRafRef.current);
-        lyricsRafRef.current = null;
-      }
-    };
-  }, [effectiveLyricsOpen, isCollapsingToDock]);
 
   const openSidePanel = (target: "lyrics" | "queue") => {
     setSideTab(target);
@@ -444,8 +388,7 @@ export function NowPlayingSheet({
     prevTrackIdRef.current = trackKey;
   }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
 
-  const isLyricsVisible =
-    effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
+  const isLyricsVisible = effectiveLyricsOpen && expansionProgress > 0.78;
 
   // Smooth FLIP transition for Artwork (scale down/up) and Controls (right <-> below artwork)
   useLayoutEffect(() => {
@@ -454,13 +397,22 @@ export function NowPlayingSheet({
     if (!mounted || !artEl || !ctrlEl) {
       prevLyricsVisibleRef.current = null;
       prevFlipRectsRef.current = null;
+      setClosingSideRect(null);
       return;
     }
     const nextArt = artEl.getBoundingClientRect();
     const nextCtrl = ctrlEl.getBoundingClientRect();
+    const nextSide =
+      isLyricsVisible && sidePanelRef.current ? sidePanelRef.current.getBoundingClientRect() : null;
     const prevVis = prevLyricsVisibleRef.current;
     const prevRects = prevFlipRectsRef.current;
     prevLyricsVisibleRef.current = isLyricsVisible;
+
+    if (isLyricsVisible || isCollapsingToDock) {
+      setClosingSideRect(null);
+    } else if (prevVis === true && !isLyricsVisible && prevRects?.side && expansionProgress > 0.85) {
+      setClosingSideRect(prevRects.side);
+    }
 
     if (
       prevVis !== null &&
@@ -487,7 +439,7 @@ export function NowPlayingSheet({
       animateFlip(ctrlEl, prevRects.controls, nextCtrl);
     }
 
-    prevFlipRectsRef.current = { art: nextArt, controls: nextCtrl };
+    prevFlipRectsRef.current = { art: nextArt, controls: nextCtrl, side: nextSide };
   }, [mounted, isLyricsVisible, expansionProgress, isCollapsingToDock]);
 
   if (!mounted) return null;
@@ -560,7 +512,6 @@ export function NowPlayingSheet({
     FLUID_MORPH_CURVE,
     phaseProgress(expansionProgress, 0.0, 0.55),
   );
-  const lyricsProgress = computeCoupledLyricsProgress(lyricsProgressRaw, expansionProgress);
 
   // Shared-element artwork flight layer (PlayerScreen.kt:11869-11904)
   const isArtFlying = expansionProgress < 0.995;
@@ -769,15 +720,7 @@ export function NowPlayingSheet({
       </div>
 
       {/* Main Desktop Stage: artwork left + controls right when closed; stacked left + glass panel right when open */}
-      <div
-        className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
-        style={{
-          gridTemplateColumns: isLyricsVisible
-            ? `minmax(340px, 440px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
-            : "minmax(0, 940px)",
-          gap: `${Math.round(52 * lyricsProgress)}px`,
-        }}
-      >
+      <div className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}>
         <div className="np-sheet-left">
           <div ref={artFlipRef} className="np-hero-art-flip">
             <div
@@ -1139,17 +1082,29 @@ export function NowPlayingSheet({
           </div>
         </div>
 
-        {isLyricsVisible && (
-          <ObsidianGlassCard
-            className="np-sheet-right"
-            tint={0.04}
-            blur={14}
-            style={{
-              opacity: lyricsProgress,
-              transform: `translate3d(${((1 - lyricsProgress) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, lyricsProgress).toFixed(3)})`,
-              filter: lyricsProgress < 0.99 ? `blur(${((1 - lyricsProgress) * 10).toFixed(1)}px)` : undefined,
+        {(isLyricsVisible || closingSideRect !== null) && (
+          <div
+            ref={!closingSideRect ? sidePanelRef : undefined}
+            className={`np-sheet-right-slot${closingSideRect ? " is-closing" : ""}`}
+            style={
+              closingSideRect
+                ? {
+                    position: "fixed",
+                    left: closingSideRect.left,
+                    top: closingSideRect.top,
+                    width: closingSideRect.width,
+                    height: closingSideRect.height,
+                    zIndex: 2,
+                  }
+                : undefined
+            }
+            onAnimationEnd={(e) => {
+              if (e.target === e.currentTarget && closingSideRect) {
+                setClosingSideRect(null);
+              }
             }}
           >
+            <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14}>
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"
@@ -1221,7 +1176,8 @@ export function NowPlayingSheet({
               )}
               </div>
             </div>
-          </ObsidianGlassCard>
+            </ObsidianGlassCard>
+          </div>
         )}
       </div>
       </div>
