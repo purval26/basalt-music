@@ -891,7 +891,7 @@ mod tests {
         );
         assert!(addon
             .search_url("subsonic", "karan aujla")
-            .contains("query=karan+aujla&u=alice&t=tok123&s=s%2B1"));
+            .contains("query=karan+aujla&songCount=20&u=alice&t=tok123&s=s%2B1"));
         assert!(addon
             .search_url("jellyfin", "karan aujla")
             .contains("searchTerm=karan+aujla"));
