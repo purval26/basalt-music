@@ -5145,7 +5145,7 @@ input:focus-visible {
 }
 
 .edge-beat-aura.is-active {
-  opacity: 0.78;
+  opacity: 0.86;
 }
 
 .edge-beat-aura.is-active.is-vivid {
@@ -5153,19 +5153,19 @@ input:focus-visible {
 }
 
 .edge-beat-aura.is-active.is-extreme {
-  opacity: 0.92;
+  opacity: 0.98;
 }
 
 .edge-beat-aura-canvas {
   width: 100%;
   height: 100%;
   display: block;
-  filter: blur(15px) saturate(1.38);
+  filter: blur(15px) saturate(1.4);
   transform: scale(1.03);
 }
 
 .edge-beat-aura.is-extreme .edge-beat-aura-canvas {
-  filter: blur(22px) saturate(1.35);
+  filter: blur(20px) saturate(1.45);
 }
 
 .obsidian-nav-dock {
