@@ -163,6 +163,7 @@ export default function App() {
   const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
   const [canvasEnabled, setCanvasEnabled] = useState(true);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
@@ -771,11 +772,55 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [snapshot, path, pendingSeek, volume]);
 
-  const releaseWindow = () => { logUi("window-release-to-tray"); void invoke("release_main_window"); };
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let unlisten: (() => void) | null = null;
+    appWindow.isMaximized().then(setIsMaximized).catch(() => {});
+    appWindow
+      .onResized(() => {
+        appWindow.isMaximized().then(setIsMaximized).catch(() => {});
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const releaseWindow = () => {
+    logUi("window-release-to-tray");
+    void invoke("release_main_window");
+  };
+  const minimizeWindow = async () => {
+    logUi("window-minimize-taskbar");
+    try {
+      await getCurrentWindow().minimize();
+    } catch (e) {
+      setCommandError(`Minimize failed: ${String(e)}`);
+    }
+  };
+  const toggleMaximizeWindow = async () => {
+    try {
+      const appWindow = getCurrentWindow();
+      const wasMaximized = await appWindow.isMaximized();
+      logUi(wasMaximized ? "window-restore" : "window-maximize");
+      await appWindow.toggleMaximize();
+      setIsMaximized(!wasMaximized);
+    } catch (e) {
+      setCommandError(`Maximize failed: ${String(e)}`);
+    }
+  };
   const startWindowDrag = (event: MouseEvent<HTMLElement>) => {
-    if ((event.target as HTMLElement).closest("button")) return;
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest("button, input, select, a, .window-actions")) return;
+    if (event.detail === 2) {
+      void toggleMaximizeWindow();
+      return;
+    }
     logUi("titlebar-drag-start");
-    void getCurrentWindow().startDragging();
+    void getCurrentWindow().startDragging().catch(() => {});
   };
   const logContentScroll = () => {
     if (scrollLogTimer.current !== null) return;
@@ -924,20 +969,15 @@ export default function App() {
         </div>
 
         <div className="window-actions">
-          <button aria-label="Minimize to tray" title="Minimize to tray" onClick={releaseWindow}>−</button>
+          <button aria-label="Minimize" title="Minimize to taskbar" onClick={() => void minimizeWindow()}>−</button>
           <button
-            aria-label="Maximize or restore"
-            title="Maximize / Restore"
-            onClick={async () => {
-              const window = getCurrentWindow();
-              const wasMaximized = await window.isMaximized();
-              void invoke("log_dev_event", { event: wasMaximized ? "window-restore" : "window-maximize" });
-              await window.toggleMaximize();
-            }}
+            aria-label={isMaximized ? "Restore" : "Maximize"}
+            title={isMaximized ? "Restore" : "Maximize"}
+            onClick={() => void toggleMaximizeWindow()}
           >
-            □
+            {isMaximized ? "❐" : "□"}
           </button>
-          <button className="close" aria-label="Close to tray" title="Close to tray" onClick={releaseWindow}>×</button>
+          <button className="close" aria-label="Close to tray" title="Close to system tray" onClick={releaseWindow}>×</button>
         </div>
       </header>
 

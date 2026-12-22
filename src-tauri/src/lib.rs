@@ -2437,7 +2437,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title("Obsidian Music")
         .inner_size(1120.0, 720.0)
         .min_inner_size(760.0, 520.0)
-        .background_color(tauri::webview::Color(0, 0, 0, 255))
+        .background_color(tauri::webview::Color(5, 5, 7, 255))
+        .center()
         .decorations(false)
         .resizable(true)
         .build()?;
@@ -2457,11 +2458,21 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        dev_log!("tray requested main window hide/destroy");
-        let _ = window.destroy();
+        if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+            dev_log!("tray requested restore of minimized/hidden main window");
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        } else {
+            dev_log!("tray requested main window hide/destroy");
+            let _ = window.destroy();
+        }
     } else {
         dev_log!("tray requested main window show/create");
-        let _ = create_main_window(app);
+        if let Ok(window) = create_main_window(app) {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
     }
 }
 

@@ -1308,3 +1308,44 @@ body {
     box-shadow: -12px 0 36px rgba(0, 0, 0, 0.6);
   }
 }
+
+
+/* === M15 WINDOW CONTROLS POLISH === */
+
+.obsidian-app .titlebar {
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.obsidian-app .window-actions {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex: 0 0 auto;
+}
+
+.obsidian-app .window-actions button {
+  width: 46px;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.obsidian-app .window-actions button:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.obsidian-app .window-actions button.close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
