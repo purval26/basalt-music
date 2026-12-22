@@ -26,6 +26,31 @@ type HomeShelf = {
   tracks: HistoryTrack[];
 };
 
+type HomeChip = {
+  title: string;
+  params?: string | null;
+};
+
+type RemoteHomePage = {
+  chips: HomeChip[];
+  sections: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    items: Array<{
+      id: string;
+      title: string;
+      artist: string;
+      source_kind: string;
+      provider_id: string;
+      video_id?: string | null;
+      thumbnail_url?: string | null;
+      item_type?: string | null;
+    }>;
+  }>;
+  continuationToken?: string | null;
+};
+
 type Props = {
   currentTrackId?: string | null;
   isPlaying?: boolean;
@@ -79,6 +104,8 @@ export function HomeView({
   onGoProfile,
 }: Props) {
   const [shelves, setShelves] = useState<HomeShelf[]>([]);
+  const [remoteChips, setRemoteChips] = useState<HomeChip[]>([]);
+  const [filteredShelves, setFilteredShelves] = useState<HomeShelf[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [quickQuery, setQuickQuery] = useState("");
@@ -93,6 +120,11 @@ export function HomeView({
       .finally(() => {
         if (active) setLoading(false);
       });
+    invoke<RemoteHomePage>("get_remote_home_page", { params: null, continuation: null })
+      .then((page) => {
+        if (active && page.chips.length > 0) setRemoteChips(page.chips);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -103,10 +135,11 @@ export function HomeView({
     else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source, track.thumbnail_url);
   };
 
-  const recentTracks = shelves[0]?.tracks ?? [];
+  const displayedShelves = filteredShelves ?? shelves;
+  const recentTracks = displayedShelves[0]?.tracks ?? [];
   const heroTracks = recentTracks.slice(0, 8);
   const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
-  const repeatTracks = shelves[1]?.tracks ?? [];
+  const standardShelves = displayedShelves.slice(1);
 
   return (
     <div className="home-ref">
@@ -164,12 +197,52 @@ export function HomeView({
             aria-label="Home categories"
             size="sm"
             value={selectedCategory}
-            options={HOME_CATEGORIES.map((cat) => ({
-              value: cat.name,
-              label: cat.name,
+            options={(remoteChips.length > 0
+              ? [{ title: "All", params: null }, ...remoteChips]
+              : HOME_CATEGORIES.map((c) => ({ title: c.name, params: null }))
+            ).map((cat) => ({
+              value: cat.title,
+              label: cat.title,
             }))}
             onValueChange={(name) => {
               setSelectedCategory(name);
+              if (name === "All") {
+                setFilteredShelves(null);
+                return;
+              }
+              const chip = remoteChips.find((c) => c.title === name);
+              if (chip?.params) {
+                setLoading(true);
+                void invoke<RemoteHomePage>("get_remote_home_page", {
+                  params: chip.params,
+                  continuation: null,
+                })
+                  .then((page) => {
+                    const mapped: HomeShelf[] = page.sections
+                      .map((sec) => ({
+                        id: sec.id,
+                        title: sec.title,
+                        subtitle: sec.subtitle || "YouTube Music",
+                        tracks: sec.items
+                          .filter((i) => i.video_id || (i.item_type ?? "song") === "song" || i.item_type === "video")
+                          .slice(0, 12)
+                          .map((i) => ({
+                            video_id: i.video_id || i.provider_id,
+                            title: i.title,
+                            uploader: i.artist,
+                            thumbnail_url: i.thumbnail_url ?? "",
+                            play_count: 1,
+                            last_source: i.source_kind,
+                            timestamp_ms: 0,
+                          })),
+                      }))
+                      .filter((s) => s.tracks.length > 0);
+                    setFilteredShelves(mapped);
+                  })
+                  .catch(() => {})
+                  .finally(() => setLoading(false));
+                return;
+              }
               const found = HOME_CATEGORIES.find((c) => c.name === name);
               if (found?.query) onGoSearch(found.query);
             }}
@@ -178,7 +251,7 @@ export function HomeView({
       </div>
 
       {/* Empty State */}
-      {!loading && shelves.length === 0 && (
+      {!loading && displayedShelves.length === 0 && (
         <ObsidianGlassCard className="p-6">
           <div className="home-empty-state" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
             <h2>Start listening</h2>
@@ -284,19 +357,19 @@ export function HomeView({
         </section>
       )}
 
-      {/* 3. StandardShelfSection — 148x148 square artwork horizontal row */}
-      {repeatTracks.length > 0 && (
-        <section className="home-ref-section">
+      {/* 3. StandardShelfSection — all remaining shelves (On repeat + remote FEmusic_home) */}
+      {standardShelves.map((shelf) => (
+        <section className="home-ref-section" key={shelf.id}>
           <div className="home-ref-heading">
-            <h2>{shelves[1]?.title || "On repeat"}</h2>
-            <span>{shelves[1]?.subtitle || "Most played in your library"}</span>
+            <h2>{shelf.title}</h2>
+            <span>{shelf.subtitle}</span>
           </div>
           <div className="home-std-row">
-            {repeatTracks.map((track) => {
+            {shelf.tracks.map((track) => {
               const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
               return (
                 <button
-                  key={`std-${track.video_id}`}
+                  key={`${shelf.id}-${track.video_id}`}
                   className="home-std-card"
                   onClick={() => handlePlay(track)}
                 >
@@ -325,7 +398,7 @@ export function HomeView({
             })}
           </div>
         </section>
-      )}
+      ))}
     </div>
   );
 }

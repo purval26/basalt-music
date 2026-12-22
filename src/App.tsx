@@ -63,7 +63,7 @@ type Candidate = { id: string; title: string; artist: string; album: string; dur
 type SearchFilter = "ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS";
 type SearchPage = { results: Candidate[]; topMatch?: Candidate | null; continuationToken: string | null; spellCorrection: string | null };
 type SearchSuggestionsData = { queries: string[]; entities: Candidate[] };
-type MoodGenre = { title: string; browseId: string; params?: string | null; stripeColor?: number | null; thumbnailUrl?: string | null };
+type MoodGenre = { title: string; curatedTitle?: string; browseId: string; params?: string | null; stripeColor?: number | null; gradientColors?: [number, number]; thumbnailUrl?: string | null };
 type MoodGenreSection = { title: string; items: MoodGenre[] };
 type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
 type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
@@ -1010,6 +1010,26 @@ export default function App() {
     }
   }
 
+  async function handleTranscodeToFlac(videoId: string, filePath: string) {
+    setFlacChecks((prev) => ({ ...prev, [videoId]: { busy: true, label: "Transcoding to FLAC…", ok: true } }));
+    try {
+      const cfg = loadObsidianSettings();
+      const bits = cfg.nativeLosslessQuality === "flac_24" ? 24 : 16;
+      const outPath = await invoke<string>("transcode_download_to_flac", {
+        videoId,
+        sourcePath: filePath,
+        bitsPerSample: bits,
+      });
+      await refreshLibrary();
+      await handleVerifyFlac(videoId, outPath);
+    } catch (error) {
+      setFlacChecks((prev) => ({
+        ...prev,
+        [videoId]: { label: `Transcode failed: ${String(error)}`, ok: false },
+      }));
+    }
+  }
+
   async function handleVerifyFlac(videoId: string, filePath: string) {
     setFlacChecks((prev) => ({ ...prev, [videoId]: { busy: true, label: "Verifying…", ok: true } }));
     try {
@@ -1361,16 +1381,23 @@ export default function App() {
                             <div key={section.title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                               <small style={{ opacity: 0.7, letterSpacing: "0.08em", textTransform: "uppercase" }}>{section.title}</small>
                               <div className="playlist-pills" style={{ flexWrap: "wrap" }}>
-                                {section.items.map((cat) => (
-                                  <button
-                                    key={`${cat.browseId}:${cat.params ?? ""}`}
-                                    className="secondary-button"
-                                    style={cat.stripeColor ? { borderLeft: `3px solid #${(cat.stripeColor & 0xffffff).toString(16).padStart(6, "0")}` } : undefined}
-                                    onClick={() => void openCategoryDetail(cat)}
-                                  >
-                                    {cat.title}
-                                  </button>
-                                ))}
+                                {section.items.map((cat) => {
+                                  const accent = cat.gradientColors?.[0]
+                                    ? `#${(cat.gradientColors[0] & 0xffffff).toString(16).padStart(6, "0")}`
+                                    : cat.stripeColor
+                                      ? `#${(cat.stripeColor & 0xffffff).toString(16).padStart(6, "0")}`
+                                      : undefined;
+                                  return (
+                                    <button
+                                      key={`${cat.browseId}:${cat.params ?? ""}`}
+                                      className="secondary-button"
+                                      style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}
+                                      onClick={() => void openCategoryDetail(cat)}
+                                    >
+                                      {cat.curatedTitle || cat.title}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </div>
                           ))}
@@ -1682,6 +1709,15 @@ export default function App() {
                                   onClick={() => d.local_file_path && void handleVerifyFlac(d.video_id, d.local_file_path)}
                                 >
                                   {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
+                                </button>
+                              )}
+                              {d.status === "COMPLETED" && d.local_file_path && !d.local_file_path.toLowerCase().endsWith(".flac") && (
+                                <button
+                                  className="secondary-button"
+                                  disabled={flacChecks[d.video_id]?.busy}
+                                  onClick={() => d.local_file_path && void handleTranscodeToFlac(d.video_id, d.local_file_path)}
+                                >
+                                  {flacChecks[d.video_id]?.busy ? "Transcoding…" : "→ FLAC"}
                                 </button>
                               )}
                               <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>

@@ -3125,6 +3125,26 @@ async fn verify_flac_file(path: String) -> Result<FlacVerifyReport, String> {
 }
 
 #[tauri::command]
+async fn transcode_download_to_flac(
+    video_id: String,
+    source_path: String,
+    bits_per_sample: u8,
+    db: State<'_, Database>,
+) -> Result<String, String> {
+    let src = PathBuf::from(&source_path);
+    let target = src.with_extension("flac");
+    let target_clone = target.clone();
+    let _info = tauri::async_runtime::spawn_blocking(move || {
+        obsidian_audio::transcode_to_flac(&src, &target_clone, bits_per_sample)
+    })
+    .await
+    .map_err(|e| format!("FLAC transcode worker failed: {e}"))??;
+    let out_str = target.to_string_lossy().into_owned();
+    let _ = db.update_download_progress(&video_id, 1.0, DownloadStatus::Completed, Some(&out_str));
+    Ok(out_str)
+}
+
+#[tauri::command]
 fn get_flac_cache_stats(cache: State<'_, FlacCacheManager>) -> FlacCacheStats {
     cache.stats()
 }
@@ -3561,6 +3581,7 @@ pub fn run() {
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,
+            transcode_download_to_flac,
             get_flac_cache_stats,
             clear_flac_cache,
             trim_flac_cache,

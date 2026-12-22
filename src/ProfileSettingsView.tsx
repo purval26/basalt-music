@@ -301,6 +301,44 @@ export function ProfileSettingsView({
   const [activeSubPage, setActiveSubPage] = useState<
     null | "playback" | "audio_quality" | "native_lossless" | "downloads" | "appearance"
   >(null);
+  const [livePolicyText, setLivePolicyText] = useState<string | null>(null);
+  const [liveNerdText, setLiveNerdText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeSubPage !== "audio_quality" && activeSubPage !== "playback") return;
+    const refresh = () => {
+      void invoke<{
+        activeEndpointName: string;
+        outputMode: string;
+        hardwareBitPerfect: boolean;
+        dspFormat: string;
+      }>("get_audio_output_policy_status")
+        .then((p) => {
+          const modeLabel = p.outputMode === "wasapi_exclusive" ? "WASAPI Exclusive" : "Shared";
+          setLivePolicyText(`${modeLabel} · ${p.activeEndpointName} · ${p.dspFormat}`);
+        })
+        .catch(() => {});
+      void invoke<{
+        qualityBadge: string;
+        codec?: string | null;
+        sampleRateHz?: number | null;
+        bitDepth?: number | null;
+        sourceName?: string | null;
+      }>("get_nerd_stats")
+        .then((n) => {
+          const parts = [n.qualityBadge];
+          if (n.codec) parts.push(n.codec.toUpperCase());
+          if (n.sampleRateHz) parts.push(`${(n.sampleRateHz / 1000).toFixed(1)} kHz`);
+          if (n.bitDepth) parts.push(`${n.bitDepth}-bit`);
+          if (n.sourceName) parts.push(n.sourceName);
+          setLiveNerdText(parts.join(" · "));
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeSubPage]);
   const [openModal, setOpenModal] = useState<null | "lyrics_sources" | "update" | "about">(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -588,7 +626,7 @@ export function ProfileSettingsView({
             <ActionRow
               glassMode={glassMode}
               title="Audio Pipeline"
-              subtitle={audioSummary}
+              subtitle={liveNerdText || audioSummary}
               actionLabel="Inspect"
               onClick={onOpenEqualizer}
               icon={<IconWaveform size={17} />}
@@ -640,7 +678,11 @@ export function ProfileSettingsView({
             <ToggleRow
               glassMode={glassMode}
               title="Bit-Perfect"
-              subtitle="Bypass OS mixer resampling via WASAPI Exclusive mode"
+              subtitle={
+                livePolicyText
+                  ? `${livePolicyText}${settings.bitPerfect ? " · DSP Bypassed" : ""}`
+                  : "Bypass OS mixer resampling via WASAPI Exclusive mode"
+              }
               checked={settings.bitPerfect}
               onChange={(v) => update("bitPerfect", v)}
             />
