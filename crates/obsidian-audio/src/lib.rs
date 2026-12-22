@@ -40,7 +40,8 @@ pub use dsp::{
 };
 pub use engine::AudioEngine;
 pub use flac::{
-    flac_encode_pcm, flac_probe_format, flac_verify_file, FlacStreamInfo, FlacVerifyReport,
+    flac_encode_pcm, flac_probe_format, flac_verify_file, transcode_to_flac, FlacStreamInfo,
+    FlacVerifyReport,
 };
 pub use flac_cache::{
     FlacCacheManager, FlacCacheStats, FLAC_CACHE_FORMAT_VERSION, FLAC_CACHE_MAX_AGE_MS,

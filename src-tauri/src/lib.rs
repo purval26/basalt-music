@@ -452,6 +452,42 @@ fn emit_queue_updated(app: &AppHandle, snapshot: &SavedQueue) {
     let _ = app.emit("queue-updated", snapshot);
 }
 
+fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
+    let stats = app.state::<obsidian_providers::NerdStatsState>();
+    let container = stream
+        .mime_type
+        .split('/')
+        .nth(1)
+        .and_then(|s| s.split(';').next())
+        .map(|s| s.trim().to_owned());
+    stats.record(obsidian_providers::NerdStatsSnapshot {
+        source_name: Some(source_kind_label(stream.source_kind).to_owned()),
+        mime_type: (!stream.mime_type.is_empty()).then(|| stream.mime_type.clone()),
+        container,
+        codec: (!stream.codec.is_empty()).then(|| stream.codec.clone()),
+        bitrate_kbps: (stream.bitrate > 0).then_some(stream.bitrate / 1000),
+        playback_label: format!("{:?}", stream.quality),
+        ..Default::default()
+    });
+}
+
+fn record_nerd_stats_local(app: &AppHandle, path: &Path, source_name: &str, label: &str) {
+    let (_, mime, codec) = infer_local_stream_meta(path);
+    let container = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let stats = app.state::<obsidian_providers::NerdStatsState>();
+    stats.record(obsidian_providers::NerdStatsSnapshot {
+        source_name: Some(source_name.to_owned()),
+        mime_type: Some(mime.to_owned()),
+        container,
+        codec: Some(codec.to_owned()),
+        playback_label: label.to_owned(),
+        ..Default::default()
+    });
+}
+
 async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
     let audio = app.state::<AudioEngine>();
     let media = app.state::<MediaControls>();
@@ -460,6 +496,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
 
     if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
         audio.play_file(entry.provider_id.clone())?;
+        record_nerd_stats_local(app, Path::new(&entry.provider_id), "local", "Local File");
         media.loaded_meta(
             &entry.title,
             if entry.artist.is_empty() { "Local" } else { &entry.artist },
@@ -480,6 +517,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
                     .local_artwork_path
                     .filter(|p| Path::new(p).is_file())
                     .or_else(|| candidate.thumbnail_url.clone());
+                record_nerd_stats_local(app, Path::new(&local_path), "offline", "Offline Cache");
                 audio.play_file(local_path)?;
                 media.loaded_meta(
                     &candidate.title,
@@ -516,6 +554,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         .resolve(&candidate)
         .await
         .map_err(|e| e.to_string())?;
+    record_nerd_stats_remote(app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
     media.loaded_meta(
         &candidate.title,
@@ -1366,6 +1405,7 @@ async fn resolve_and_play(
                 dev_log!(
                     "offline-first hit: video_id={video_id} codec={codec} quality={quality:?}"
                 );
+                record_nerd_stats_local(&app, file_path, "offline", "Offline Cache");
                 audio.play_file(local_path.clone())?;
                 media.loaded_meta(
                     &candidate.title,
@@ -1428,6 +1468,7 @@ async fn resolve_and_play(
         .resolve(&candidate)
         .await
         .map_err(|e| e.to_string())?;
+    record_nerd_stats_remote(&app, &stream);
     audio.play_url(stream.url.clone(), stream.headers.clone())?;
     media.loaded_meta(
         &candidate.title,
@@ -2904,6 +2945,17 @@ fn set_playback_settings(
     audio: State<'_, AudioEngine>,
 ) -> Result<(), String> {
     audio.set_skip_silence(settings.skip_silence && !settings.bit_perfect);
+    audio.set_dsp_bypass(settings.bit_perfect);
+    let target_mode = if settings.bit_perfect {
+        AudioOutputMode::WasapiExclusive
+    } else {
+        AudioOutputMode::Shared
+    };
+    if audio.output_mode() != target_mode {
+        if let Err(error) = audio.set_output_mode(target_mode) {
+            dev_log!("bit-perfect output mode switch unavailable: {error}");
+        }
+    }
     let mut guard = state
         .0
         .write()

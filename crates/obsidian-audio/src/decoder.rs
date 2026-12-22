@@ -39,7 +39,7 @@ pub struct TrackInfo {
 
 static FFMPEG_BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-fn find_ffmpeg_binary() -> Option<&'static Path> {
+pub(crate) fn find_ffmpeg_binary() -> Option<&'static Path> {
     FFMPEG_BINARY
         .get_or_init(|| {
             let mut candidates: Vec<PathBuf> = Vec::new();

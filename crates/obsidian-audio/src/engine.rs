@@ -699,6 +699,11 @@ impl AudioEngine {
         dev_log!("skip silence requested: enabled={enabled}");
     }
 
+    pub fn set_dsp_bypass(&self, bypass: bool) {
+        self.shared.dsp_parameters.set_bypass(bypass);
+        dev_log!("DSP bypass requested: bypass={bypass}");
+    }
+
     pub fn set_spatial_audio(&self, enabled: bool) {
         self.shared.dsp_parameters.set_spatial(enabled);
         dev_log!("spatial audio requested: enabled={enabled}");

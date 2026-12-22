@@ -86,6 +86,7 @@ impl AtomicBand {
 pub struct DspParameters {
     spatial: AtomicBool,
     eq_enabled: AtomicBool,
+    bypass: AtomicBool,
     normalization_gain_bits: AtomicU32,
     bands: [AtomicBand; 16],
     jadoo_version: AtomicU64,
@@ -96,6 +97,7 @@ impl Default for DspParameters {
         Self {
             spatial: AtomicBool::new(false),
             eq_enabled: AtomicBool::new(false),
+            bypass: AtomicBool::new(false),
             normalization_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             bands: std::array::from_fn(|_| AtomicBand::new()),
             jadoo_version: AtomicU64::new(0),
@@ -104,6 +106,12 @@ impl Default for DspParameters {
     }
 }
 impl DspParameters {
+    pub fn set_bypass(&self, value: bool) {
+        self.bypass.store(value, Ordering::Release);
+    }
+    pub fn is_bypassed(&self) -> bool {
+        self.bypass.load(Ordering::Acquire)
+    }
     pub fn set_spatial(&self, value: bool) {
         self.spatial.store(value, Ordering::Release);
         if let Ok(mut guard) = self.jadoo.write() {
@@ -166,6 +174,7 @@ pub struct DspChain {
     eq: ParametricEq16,
     loudness: LoudnessProcessor,
     last_jadoo_version: u64,
+    bypass: bool,
 }
 impl Default for DspChain {
     fn default() -> Self {
@@ -176,6 +185,7 @@ impl Default for DspChain {
             eq: ParametricEq16::default(),
             loudness: LoudnessProcessor::default(),
             last_jadoo_version: 0,
+            bypass: false,
         }
     }
 }
@@ -184,6 +194,13 @@ impl DspChain {
         self.transition.configure(mode, progress, incoming);
     }
     pub fn sync_parameters(&mut self, params: &DspParameters) {
+        self.bypass = params.is_bypassed();
+        if self.bypass {
+            self.spatial.set_mode(SurroundMode::Off);
+            self.eq.set_enabled(false);
+            self.loudness.set_normalization_gain(1.0);
+            return;
+        }
         let jadoo_ver = params.jadoo_version.load(Ordering::Acquire);
         if jadoo_ver != self.last_jadoo_version {
             if let Ok(guard) = params.jadoo.try_read() {
@@ -213,6 +230,10 @@ impl FloatAudioProcessor for DspChain {
         self.loudness.prepare(sample_rate, channels);
     }
     fn process(&mut self, samples: &mut [f32]) {
+        if self.bypass {
+            self.transition.process(samples);
+            return;
+        }
         self.spatial.process(samples);
         self.transition.process(samples);
         self.jadoo.process(samples);

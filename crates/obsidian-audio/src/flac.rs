@@ -319,6 +319,62 @@ pub fn flac_encode_pcm(
     })
 }
 
+/// Transcodes an audio file (Opus/AAC/WAV/ALAC/MP3) to a verified native FLAC
+/// at compression level 5 (`16`- or `24`-bit), mirroring `FlacTranscoder.kt`.
+pub fn transcode_to_flac(
+    source: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    bits_per_sample: u8,
+) -> Result<FlacStreamInfo, String> {
+    let source = source.as_ref();
+    let target = target.as_ref();
+    if !source.is_file() {
+        return Err(format!("Source file does not exist: {}", source.display()));
+    }
+    let ffmpeg = crate::decoder::find_ffmpeg_binary()
+        .ok_or_else(|| "FFmpeg binary unavailable for FLAC transcoding".to_owned())?;
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating FLAC target dir: {e}"))?;
+    }
+    let tmp = target.with_extension("flac.part");
+    let sample_fmt = if bits_per_sample == 24 { "s32" } else { "s16" };
+    let status = std::process::Command::new(ffmpeg)
+        .arg("-v")
+        .arg("error")
+        .arg("-y")
+        .arg("-nostdin")
+        .arg("-i")
+        .arg(source)
+        .arg("-vn")
+        .arg("-c:a")
+        .arg("flac")
+        .arg("-compression_level")
+        .arg("5")
+        .arg("-sample_fmt")
+        .arg(sample_fmt)
+        .arg(&tmp)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .status()
+        .map_err(|e| format!("Failed launching ffmpeg for FLAC transcode: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("FFmpeg FLAC transcode exited with {status}"));
+    }
+    let report = flac_verify_file(&tmp)?;
+    if !report.valid {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(report
+            .error
+            .unwrap_or_else(|| "Transcoded FLAC failed integrity check".to_owned()));
+    }
+    std::fs::rename(&tmp, target)
+        .map_err(|e| format!("Failed finalizing FLAC output: {e}"))?;
+    Ok(report.info)
+}
+
 fn encode_flac_utf8(val: u64, out: &mut Vec<u8>) {
     if val < 0x80 {
         out.push(val as u8);
