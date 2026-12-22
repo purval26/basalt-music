@@ -28,7 +28,7 @@ type HomeShelf = {
 type Props = {
   currentTrackId?: string | null;
   isPlaying?: boolean;
-  onPlayTrack: (videoId: string, title: string, artist: string, source: string) => void;
+  onPlayTrack: (videoId: string, title: string, artist: string, source: string, thumbnailUrl?: string) => void;
   onPlayLocalFile: (filePath: string) => void;
   onGoSearch: (initialQuery?: string) => void;
   onGoLibrary: () => void;
@@ -99,7 +99,7 @@ export function HomeView({
 
   const handlePlay = (track: HistoryTrack) => {
     if (track.last_source === "local") onPlayLocalFile(track.video_id);
-    else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source);
+    else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source, track.thumbnail_url);
   };
 
   const recentTracks = shelves[0]?.tracks ?? [];

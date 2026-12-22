@@ -270,14 +270,16 @@ export default function App() {
       const active = queue.entries.find((entry) => entry.entry === queue.currentEntry);
       if (active) {
         const vid = active.videoId || active.providerId || active.id;
-        setCurrentTrack({
+        setCurrentTrack((prev) => ({
           videoId: vid,
           title: active.title,
           artist: active.artist,
           album: active.album ?? "",
           durationMs: (active.durationSeconds ?? 0) * 1_000,
-          thumbnailUrl: resolveArtworkUrl(active.art, vid, active.sourceKind),
-        });
+          thumbnailUrl:
+            resolveArtworkUrl(active.art, vid, active.sourceKind) ??
+            (prev?.videoId === vid ? prev.thumbnailUrl ?? null : null),
+        }));
       }
     });
     return () => {
@@ -648,7 +650,7 @@ export default function App() {
     }
   };
 
-  const candidateFromStored = (videoId: string, title: string, artist: string, source: string): Candidate => {
+  const candidateFromStored = (videoId: string, title: string, artist: string, source: string, thumbnailUrl?: string): Candidate => {
     const sourceKind: Candidate["source_kind"] =
       source === "monochrome" || source === "jio_saavn" || source === "addon"
         ? source
@@ -664,16 +666,17 @@ export default function App() {
       source_kind: sourceKind,
       provider_id: videoId,
       video_id: videoId,
+      thumbnail_url: thumbnailUrl || null,
     };
   };
 
-  const playStoredTrack = async (videoId: string, title: string, artist: string, source: string) => {
-    await playCandidate(candidateFromStored(videoId, title, artist, source));
+  const playStoredTrack = async (videoId: string, title: string, artist: string, source: string, thumbnailUrl?: string) => {
+    await playCandidate(candidateFromStored(videoId, title, artist, source, thumbnailUrl));
   };
 
   const playPlaylistFrom = async (index: number) => {
     const selected = playlists.find((playlist) => playlist.id === selectedPlaylistId);
-    const candidates = playlistTracks.map((track) => candidateFromStored(track.video_id, track.title, track.artist, track.source));
+    const candidates = playlistTracks.map((track) => candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url));
     if (candidates.length === 0) return;
     setCommandError(null);
     try {
@@ -973,18 +976,29 @@ export default function App() {
     ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
     : -1;
   const activeQueueEntry = activeQueueIndex >= 0 && queueSnapshot ? queueSnapshot.entries[activeQueueIndex] : null;
-  const effectiveCurrentTrack: LyricsTrack | null =
-    currentTrack ??
-    (activeQueueEntry
-      ? {
-          videoId: activeQueueEntry.videoId || activeQueueEntry.id,
-          title: activeQueueEntry.title,
-          artist: activeQueueEntry.artist,
-          album: activeQueueEntry.album || "",
-          durationMs: (activeQueueEntry.durationSeconds ?? 0) * 1000 || maxDuration,
-          thumbnailUrl: activeQueueEntry.art || null,
-        }
-      : null);
+  const effectiveCurrentTrack: LyricsTrack | null = (() => {
+    const base =
+      currentTrack ??
+      (activeQueueEntry
+        ? {
+            videoId: activeQueueEntry.videoId || activeQueueEntry.id,
+            title: activeQueueEntry.title,
+            artist: activeQueueEntry.artist,
+            album: activeQueueEntry.album || "",
+            durationMs: (activeQueueEntry.durationSeconds ?? 0) * 1000 || maxDuration,
+            thumbnailUrl: activeQueueEntry.art || null,
+          }
+        : null);
+    if (!base) return null;
+    if (base.thumbnailUrl) return base;
+    const vid = base.videoId;
+    const fallbackArt =
+      activeQueueEntry?.art ||
+      playlistTracks.find((t) => t.video_id === vid && t.thumbnail_url)?.thumbnail_url ||
+      searchHistory.find((s) => s.video_id === vid && s.thumbnail_url)?.thumbnail_url ||
+      resolveArtworkUrl(null, vid, activeQueueEntry?.sourceKind);
+    return fallbackArt ? { ...base, thumbnailUrl: fallbackArt } : base;
+  })();
 
   return (
     <GlassModeProvider mode={glassMode}>
@@ -1088,7 +1102,7 @@ export default function App() {
               currentTrackId={currentTrack?.videoId ?? null}
               isPlaying={snapshot.state === "playing"}
               onGoProfile={() => setActiveNav("profile")}
-              onPlayTrack={(videoId, title, artist, source) => void playStoredTrack(videoId, title, artist, source)}
+              onPlayTrack={(videoId, title, artist, source, thumbnailUrl) => void playStoredTrack(videoId, title, artist, source, thumbnailUrl)}
               onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })}
               onGoSearch={(initial) => {
                 setActiveNav("search");
