@@ -34,6 +34,8 @@ export type RangeSliderProps = {
   showValue?: boolean
   /** At rest: 1 (default) = a flat white pill, 0 = clear glass. Held, it is always clear glass. */
   restFrost?: number
+  /** Hide the resting thumb pill completely until the user presses/drags to seek. */
+  hideRestThumb?: boolean
   /** Size of the lens while held: 1 (default) is the full lens, down to 0.57, where it is no taller than the thumb at rest. Its optics shrink with it. */
   lensScale?: number
   refraction?: number
@@ -71,6 +73,7 @@ export function RangeSlider({
   endIcon = 'none',
   showValue = true,
   restFrost = 1,
+  hideRestThumb = false,
   lensScale = 1,
   refraction = 37,
   dispersion = 0.12,
@@ -141,8 +144,26 @@ export function RangeSlider({
         accent: color ?? tokens.accent,
       })
       const { lens, x } = glassCenter()
+      const vis = hideRestThumb ? saturate(s.press.x) : 1
+      if (hideRestThumb && vis <= 0.01) {
+        return {
+          ...lens,
+          hx: 0,
+          hy: 0,
+          opacity: 0,
+          x: MARGIN.x + x,
+          y: MARGIN.top,
+          stretchX: 1,
+          stretchY: 1,
+          shiftX: 0,
+          frostCenter: '#ffffff',
+          frostEdge: '#e9ebef',
+        }
+      }
       return {
         ...lens,
+        hx: hideRestThumb ? lens.hx * vis : lens.hx,
+        hy: hideRestThumb ? lens.hy * vis : lens.hy,
         x: MARGIN.x + x,
         y: MARGIN.top,
         stretchX: 1 + Math.abs(s.stretch),

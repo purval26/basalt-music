@@ -2243,71 +2243,6 @@ body {
   will-change: left, top, width, height, border-radius;
 }
 
-.np-flying-meta {
-  position: fixed;
-  z-index: 82;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow: hidden;
-  will-change: left, top, width, opacity;
-}
-
-.np-flying-title {
-  font-family: "ObsidianDisplay", "ObsidianRounded", "ObsidianSans", sans-serif;
-  font-weight: 700;
-  line-height: 1.15;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.np-flying-artist {
-  font-size: 15px;
-  color: rgba(255, 255, 255, 0.72);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.np-flying-controls {
-  position: fixed;
-  z-index: 82;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 28px;
-  will-change: left, top, transform, opacity;
-}
-
-.np-flying-ctrl-icon {
-  color: rgba(255, 255, 255, 0.92);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.np-flying-play-btn {
-  width: 74px;
-  height: 74px;
-  border-radius: 999px;
-  background: #ffffff;
-  color: #0b0c0e;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
-}
-
-.home-glass-search-wrap {
-  position: relative;
-  z-index: 30;
-  min-width: 240px;
-}
-
 .np-sheet-backdrop {
   position: absolute;
   inset: -80px;
@@ -3756,7 +3691,8 @@ body {
 }
 
 .obsidian-app[data-glass-mode="liquid_glass"] .glass-card,
-.obsidian-app[data-glass-mode="liquid_glass"] .ps-card {
+.obsidian-app[data-glass-mode="liquid_glass"] .ps-card,
+.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-right {
   background: linear-gradient(
     145deg,
     rgba(34, 34, 42, 0.48) 0%,
@@ -3769,17 +3705,6 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 1px 0 0 rgba(255, 255, 255, 0.07),
     0 18px 42px rgba(0, 0, 0, 0.48);
-}
-
-/* Let GlassCard's own WebGL2 GlassLayer render the lyrics panel without CSS double-blur/flicker */
-.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-right {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 18px 42px rgba(0, 0, 0, 0.24);
 }
 
 .obsidian-app[data-glass-mode="liquid_glass"] .home-ref-chip,
