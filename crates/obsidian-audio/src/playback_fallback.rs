@@ -328,7 +328,8 @@ impl StreamRetryState {
 
         let force_fresh = self.force_fresh_next || force_fresh_on_error || attempt >= 2;
         self.force_fresh_next = false;
-        let base_backoff = 350u64.saturating_shl(attempt.saturating_sub(1).min(5));
+        let shift = attempt.saturating_sub(1).min(5);
+        let base_backoff = 350u64.saturating_mul(1u64 << shift);
         let jitter = (Instant::now().elapsed().subsec_nanos() as u64) % 151;
         let backoff_ms = retry_after_ms.max(base_backoff.saturating_add(jitter));
 
