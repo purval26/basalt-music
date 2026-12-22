@@ -2,8 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconHome, IconLibrary, IconNext, IconPause, IconPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
 import { GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
-import { GlassLens } from "./liquid-glass/glass-lens";
-import { useGlassMode } from "./liquid-glass/ObsidianGlass";
+import { ObsidianGlassTabs, useGlassMode } from "./liquid-glass/ObsidianGlass";
 
 export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
 
@@ -183,6 +182,17 @@ export function BottomNavigationDock({
   const playerIsExpanded = navState === "PLAYER_EXPANDED" || navState === "SECONDARY_SCREEN";
   const showTabLabels = navState === "NO_TRACK";
 
+  const dockTabOptions = useMemo(
+    () =>
+      NAV_ITEMS.map(({ id, title: label, Icon }) => ({
+        value: id,
+        icon: <Icon size={22} strokeWidth={id === effectiveRoute ? 2.15 : 1.75} />,
+        label: showTabLabels ? label : "",
+        "aria-label": label,
+      })),
+    [effectiveRoute, showTabLabels]
+  );
+
   return (
     <div className="obsidian-nav-dock-wrap" role="region" aria-label="Navigation and mini player dock">
       <div
@@ -202,7 +212,7 @@ export function BottomNavigationDock({
           aria-label="Primary navigation"
           aria-hidden={tabsWidth === 0}
         >
-          {isLiquidGlass && tabsWidth > 0 && (
+          {/* {isLiquidGlass && tabsWidth > 0 && (
             <GlassLayer
               material="clear"
               tint={0.50}
@@ -211,63 +221,21 @@ export function BottomNavigationDock({
               swell={false}
               optics={DOCK_GLASS_OPTICS}
             />
-          )}
+          )} */}
 
-          {/* Expanded tabs bar: GlassLens sits as FIRST child of relative isolate tablist */}
+          {/* Expanded tabs bar using ObsidianGlassTabs directly */}
           <div
             className={`dock-tabs-expanded${tabsIsCircle ? " is-hidden" : ""}`}
             aria-hidden={tabsIsCircle}
           >
-            <div
-              role="tablist"
+            <ObsidianGlassTabs<"home" | "search" | "library" | "profile">
               aria-label="Primary navigation"
-              aria-orientation="horizontal"
-              className="relative isolate flex h-full w-full items-center gap-1 rounded-full"
-            >
-              <GlassLens
-                value={effectiveRoute}
-                orientation="horizontal"
-                disabled={!isLiquidGlass || tabsIsCircle}
-              />
-
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.Icon;
-                const isActive = item.id === effectiveRoute;
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    aria-label={item.title}
-                    title={item.title}
-                    onClick={() => onSelectNav(item.id)}
-                    className={`relative inline-flex h-full flex-1 min-w-0 cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] [&_svg]:shrink-0 ${
-                      isActive
-                        ? "text-[#F0EBE1] [[data-glass-traveling]_&]:text-neutral-400"
-                        : "text-neutral-400 hover:text-white"
-                    }`}
-                  >
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        data-glass-highlight=""
-                        className="absolute inset-0 rounded-full bg-white/15 dark:bg-neutral-700/85 [[data-glass-moving]_&]:opacity-0"
-                      />
-                    )}
-                    <span className="relative z-20 inline-flex items-center justify-center gap-1.5">
-                      <Icon size={22} strokeWidth={isActive ? 2.15 : 1.75} />
-                      {showTabLabels && (
-                        <span className="text-[13px] font-bold tracking-tight">
-                          {item.title}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+              size="lg"
+              value={effectiveRoute}
+              options={dockTabOptions}
+              onValueChange={onSelectNav}
+              className="dock-obsidian-tabs"
+            />
           </div>
 
           {/* Collapsed Tabs Circle (click to expand tabs back!) */}
@@ -335,7 +303,7 @@ export function BottomNavigationDock({
             }
           }}
         >
-          {isLiquidGlass && playerWidth > 0 && (
+          {/* {isLiquidGlass && playerWidth > 0 && (
             <GlassLayer
               material="clear"
               tint={0.50}
@@ -344,7 +312,7 @@ export function BottomNavigationDock({
               swell={false}
               optics={DOCK_GLASS_OPTICS}
             />
-          )}
+          )} */}
 
           {/* Circular Progress Ring (shown only when collapsed into 58px circle) */}
           {!playerIsExpanded && (

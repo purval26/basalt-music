@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
 import { IconMusicNote, IconPlay, IconSearch, IconUser } from "./Icons";
@@ -84,6 +84,28 @@ function chunkIntoFours<T>(items: T[]): T[][] {
   return out;
 }
 
+function mapRemoteSections(page: RemoteHomePage): HomeShelf[] {
+  return page.sections
+    .map((sec) => ({
+      id: sec.id,
+      title: sec.title,
+      subtitle: sec.subtitle || "YouTube Music",
+      tracks: sec.items
+        .filter((i) => i.video_id || (i.item_type ?? "song") === "song" || i.item_type === "video")
+        .slice(0, 12)
+        .map((i) => ({
+          video_id: i.video_id || i.provider_id,
+          title: i.title,
+          uploader: i.artist,
+          thumbnail_url: i.thumbnail_url ?? "",
+          play_count: 1,
+          last_source: i.source_kind,
+          timestamp_ms: 0,
+        })),
+    }))
+    .filter((s) => s.tracks.length > 0);
+}
+
 function SearchPlayingBars({ active }: { active: boolean }) {
   return (
     <span className={`home-eq-bars${active ? " playing" : ""}`} aria-hidden="true">
@@ -91,6 +113,88 @@ function SearchPlayingBars({ active }: { active: boolean }) {
       <i />
       <i />
     </span>
+  );
+}
+
+function ShelfRowScroller({
+  className,
+  children,
+}: {
+  className: string;
+  children: ReactNode;
+}) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [canPrev, setCanPrev] = useState(false);
+  const [canNext, setCanNext] = useState(false);
+
+  const syncArrows = () => {
+    const el = rowRef.current;
+    if (!el) return;
+    setCanPrev(el.scrollLeft > 4);
+    setCanNext(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  useEffect(() => {
+    syncArrows();
+    const el = rowRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(syncArrows);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [children]);
+
+  const scrollByStep = (dir: -1 | 1) => {
+    const el = rowRef.current;
+    if (!el) return;
+    const step = Math.max(260, Math.round(el.clientWidth * 0.72));
+    el.scrollBy({ left: dir * step, behavior: "smooth" });
+  };
+
+  return (
+    <div className="home-row-wrap">
+      {canPrev && (
+        <ObsidianGlassButton
+          className="home-row-nav prev !h-9 !w-9 !min-w-0 !rounded-full !p-0"
+          aria-label="Scroll left"
+          onClick={() => scrollByStep(-1)}
+        >
+          ‹
+        </ObsidianGlassButton>
+      )}
+      <div
+        ref={rowRef}
+        className={className}
+        onScroll={syncArrows}
+      >
+        {children}
+      </div>
+      {canNext && (
+        <ObsidianGlassButton
+          className="home-row-nav next !h-9 !w-9 !min-w-0 !rounded-full !p-0"
+          aria-label="Scroll right"
+          onClick={() => scrollByStep(1)}
+        >
+          ›
+        </ObsidianGlassButton>
+      )}
+    </div>
+  );
+}
+
+function LoadingShelfSkeleton() {
+  return (
+    <div className="home-skeleton-wrap" aria-hidden="true">
+      <div className="home-skel-heading" />
+      <div className="home-skel-row">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div className="home-skel-card" key={`skel-${i}`}>
+            <div className="home-skel-art" />
+            <div className="home-skel-line" />
+            <div className="home-skel-line short" />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -105,9 +209,12 @@ export function HomeView({
 }: Props) {
   const [shelves, setShelves] = useState<HomeShelf[]>([]);
   const [remoteShelves, setRemoteShelves] = useState<HomeShelf[]>([]);
+  const [extraShelves, setExtraShelves] = useState<HomeShelf[]>([]);
   const [remoteChips, setRemoteChips] = useState<HomeChip[]>([]);
   const [filteredShelves, setFilteredShelves] = useState<HomeShelf[] | null>(null);
+  const [continuationToken, setContinuationToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [quickQuery, setQuickQuery] = useState("");
 
@@ -117,43 +224,36 @@ export function HomeView({
     youtubeAccountAvatarUrl: string | null;
   } | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadInitialHome = () => {
+    setLoading(true);
+    setFilteredShelves(null);
+    setExtraShelves([]);
+    setSelectedCategory("All");
+    let settled = 0;
+    const done = () => {
+      settled += 1;
+      if (settled >= 2) setLoading(false);
+    };
+
     invoke<HomeShelf[]>("get_home_shelves")
-      .then((data) => {
-        if (active) setShelves(data);
-      })
+      .then((data) => setShelves(data))
       .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      .finally(done);
+
     // Only returns YouTube Music home data when signed in with an active YT cookie.
     invoke<RemoteHomePage>("get_remote_home_page", { params: null, continuation: null })
       .then((page) => {
-        if (!active) return;
         if (page.chips.length > 0) setRemoteChips(page.chips);
-        const mapped: HomeShelf[] = page.sections
-          .map((sec) => ({
-            id: sec.id,
-            title: sec.title,
-            subtitle: sec.subtitle || "YouTube Music",
-            tracks: sec.items
-              .filter((i) => i.video_id || (i.item_type ?? "song") === "song" || i.item_type === "video")
-              .slice(0, 12)
-              .map((i) => ({
-                video_id: i.video_id || i.provider_id,
-                title: i.title,
-                uploader: i.artist,
-                thumbnail_url: i.thumbnail_url ?? "",
-                play_count: 1,
-                last_source: i.source_kind,
-                timestamp_ms: 0,
-              })),
-          }))
-          .filter((s) => s.tracks.length > 0);
-        setRemoteShelves(mapped);
+        setRemoteShelves(mapRemoteSections(page));
+        setContinuationToken(page.continuationToken ?? null);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(done);
+  };
+
+  useEffect(() => {
+    let active = true;
+    loadInitialHome();
     invoke<{
       youtubeLoggedIn: boolean;
       youtubeAccountName: string | null;
@@ -168,20 +268,45 @@ export function HomeView({
     };
   }, []);
 
+  const loadMoreRemote = () => {
+    if (!continuationToken || loadingMore) return;
+    setLoadingMore(true);
+    void invoke<RemoteHomePage>("get_remote_home_page", {
+      params: null,
+      continuation: continuationToken,
+    })
+      .then((page) => {
+        const next = mapRemoteSections(page);
+        if (next.length > 0) {
+          setExtraShelves((prev) => {
+            const seen = new Set(
+              [...remoteShelves, ...shelves, ...prev].map((s) => s.title.trim().toLowerCase()),
+            );
+            return [...prev, ...next.filter((s) => !seen.has(s.title.trim().toLowerCase()))];
+          });
+        }
+        setContinuationToken(page.continuationToken ?? null);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingMore(false));
+  };
+
   const handlePlay = (track: HistoryTrack) => {
     if (track.last_source === "local") onPlayLocalFile(track.video_id);
     else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source, track.thumbnail_url);
   };
 
+  // Exact previous order & content — extra paginated shelves always append after
   const displayedShelves = filteredShelves ?? [...remoteShelves, ...shelves];
   const recentTracks = displayedShelves[0]?.tracks ?? [];
   const heroTracks = recentTracks.slice(0, 8);
   const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
   const standardShelves = displayedShelves.slice(1);
+  const appendedShelves = filteredShelves ? [] : extraShelves;
 
   return (
     <div className="home-ref">
-      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + Search + Profile avatar */}
+      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + Search + Refresh + Profile avatar */}
       <header className="home-ref-topbar">
         <div className="home-wordmark" aria-label="Obsidian">
           <span className="home-wordmark-dot" />
@@ -217,6 +342,14 @@ export function HomeView({
             ]}
             onAction={(item) => onGoSearch(item.label)}
           />
+          <ObsidianGlassButton
+            className="home-refresh-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0"
+            onClick={loadInitialHome}
+            title="Refresh Home"
+            aria-label="Refresh Home shelves"
+          >
+            ↻
+          </ObsidianGlassButton>
           <ObsidianGlassButton
             className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0 overflow-hidden"
             onClick={onGoProfile}
@@ -260,6 +393,11 @@ export function HomeView({
               label: cat.title,
             }))}
             onValueChange={(name) => {
+              if (name === selectedCategory && name !== "All") {
+                setSelectedCategory("All");
+                setFilteredShelves(null);
+                return;
+              }
               setSelectedCategory(name);
               if (name === "All") {
                 setFilteredShelves(null);
@@ -273,26 +411,7 @@ export function HomeView({
                   continuation: null,
                 })
                   .then((page) => {
-                    const mapped: HomeShelf[] = page.sections
-                      .map((sec) => ({
-                        id: sec.id,
-                        title: sec.title,
-                        subtitle: sec.subtitle || "YouTube Music",
-                        tracks: sec.items
-                          .filter((i) => i.video_id || (i.item_type ?? "song") === "song" || i.item_type === "video")
-                          .slice(0, 12)
-                          .map((i) => ({
-                            video_id: i.video_id || i.provider_id,
-                            title: i.title,
-                            uploader: i.artist,
-                            thumbnail_url: i.thumbnail_url ?? "",
-                            play_count: 1,
-                            last_source: i.source_kind,
-                            timestamp_ms: 0,
-                          })),
-                      }))
-                      .filter((s) => s.tracks.length > 0);
-                    setFilteredShelves(mapped);
+                    setFilteredShelves(mapRemoteSections(page));
                   })
                   .catch(() => {})
                   .finally(() => setLoading(false));
@@ -304,6 +423,11 @@ export function HomeView({
           />
         </div>
       </div>
+
+      {/* Loading Shimmer */}
+      {loading && displayedShelves.length === 0 && (
+        <LoadingShelfSkeleton />
+      )}
 
       {/* Empty State */}
       {!loading && displayedShelves.length === 0 && (
@@ -323,14 +447,14 @@ export function HomeView({
         </ObsidianGlassCard>
       )}
 
-      {/* 1. HeroShelfSection — 0.92 aspect ratio, 18px corners, bottom gradient scrim */}
+      {/* 1. HeroShelfSection — exact previous order & sizing */}
       {heroTracks.length > 0 && (
         <section className="home-ref-section">
           <div className="home-ref-heading">
             <h2>Jump back in</h2>
             <span>Recently played</span>
           </div>
-          <div className="home-hero-row">
+          <ShelfRowScroller className="home-hero-row">
             {heroTracks.map((track) => {
               const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
               return (
@@ -359,18 +483,18 @@ export function HomeView({
                 </button>
               );
             })}
-          </div>
+          </ShelfRowScroller>
         </section>
       )}
 
-      {/* 2. RecentShelfSection — 4-to-a-column horizontal pager of CompactTrackRow */}
+      {/* 2. RecentShelfSection — exact previous 4-to-a-column horizontal pager */}
       {quickPickColumns.length > 0 && (
         <section className="home-ref-section">
           <div className="home-ref-heading">
             <h2>Quick picks</h2>
             <span>Listen now</span>
           </div>
-          <div className="home-qp-columns">
+          <ShelfRowScroller className="home-qp-columns">
             {quickPickColumns.map((col, colIdx) => (
               <div className="home-qp-col" key={`qp-col-${colIdx}`}>
                 {col.map((track) => {
@@ -408,18 +532,18 @@ export function HomeView({
                 })}
               </div>
             ))}
-          </div>
+          </ShelfRowScroller>
         </section>
       )}
 
-      {/* 3. StandardShelfSection — all remaining shelves (On repeat + remote FEmusic_home) */}
-      {standardShelves.map((shelf) => (
+      {/* 3. StandardShelfSection — exact previous remaining shelves (On repeat + remote FEmusic_home) */}
+      {[...standardShelves, ...appendedShelves].map((shelf) => (
         <section className="home-ref-section" key={shelf.id}>
           <div className="home-ref-heading">
             <h2>{shelf.title}</h2>
             <span>{shelf.subtitle}</span>
           </div>
-          <div className="home-std-row">
+          <ShelfRowScroller className="home-std-row">
             {shelf.tracks.map((track) => {
               const isCurrent = Boolean(currentTrackId && track.video_id === currentTrackId);
               return (
@@ -451,9 +575,22 @@ export function HomeView({
                 </button>
               );
             })}
-          </div>
+          </ShelfRowScroller>
         </section>
       ))}
+
+      {/* 4. Continuation pagination appended after existing content */}
+      {selectedCategory === "All" && continuationToken && (
+        <div className="home-load-more-wrap">
+          {loadingMore ? (
+            <LoadingShelfSkeleton />
+          ) : (
+            <ObsidianGlassButton onClick={loadMoreRemote}>
+              Load more shelves
+            </ObsidianGlassButton>
+          )}
+        </div>
+      )}
     </div>
   );
 }

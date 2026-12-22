@@ -3821,6 +3821,11 @@ body {
   gap: 10px;
 }
 
+.home-refresh-btn {
+  font-size: 16px !important;
+  line-height: 1 !important;
+}
+
 .home-avatar-btn {
   width: 36px;
   height: 36px;
@@ -3911,6 +3916,33 @@ body {
   margin-top: 2px;
   font-size: 13.5px;
   color: #94a3b8;
+}
+
+/* Desktop hover scroll chevrons for hidden-scrollbar rows */
+.home-row-wrap {
+  position: relative;
+}
+
+.home-row-nav {
+  position: absolute !important;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  font-size: 22px !important;
+  line-height: 1 !important;
+  opacity: 0;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.home-row-nav.prev { left: 8px; }
+.home-row-nav.next { right: 8px; }
+
+.home-row-wrap:hover .home-row-nav {
+  opacity: 1;
+}
+
+.home-row-nav:hover {
+  transform: translateY(-50%) scale(1.06);
 }
 
 /* HeroShelfSection: 0.92 aspect ratio, 18px radius, bottom gradient scrim */
@@ -4012,8 +4044,12 @@ body {
   gap: 16px;
   overflow-x: auto;
   padding-bottom: 6px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.home-qp-columns::-webkit-scrollbar {
+  display: none;
 }
 
 .home-qp-col {
@@ -4221,6 +4257,65 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.home-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+
+/* Shimmer loading skeleton matching reference LoadingMoreShelfShimmer */
+.home-skeleton-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.home-skel-heading {
+  width: 180px;
+  height: 22px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.11) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: homeSkelPulse 1.3s ease-in-out infinite;
+}
+
+.home-skel-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 14px;
+}
+
+.home-skel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.home-skel-art {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.1) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: homeSkelPulse 1.3s ease-in-out infinite;
+}
+
+.home-skel-line {
+  height: 12px;
+  width: 78%;
+  border-radius: 4px;
+  background: rgba(255,255,255,0.07);
+}
+
+.home-skel-line.short {
+  width: 52%;
+}
+
+@keyframes homeSkelPulse {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
 }
 
 /* SearchPlayingBars live 3-bar equalizer */
@@ -5200,6 +5295,10 @@ input:focus-visible {
     background 220ms ease;
 }
 
+.dock-tabs-capsule.is-expanded {
+  overflow: visible;
+}
+
 .obsidian-app[data-glass-mode="liquid_glass"] .dock-capsule {
   background: rgba(20, 20, 26, 0.32);
   border: 1px solid rgba(255, 255, 255, 0.24);
@@ -5244,6 +5343,28 @@ input:focus-visible {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+}
+
+.dock-obsidian-tabs {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.dock-obsidian-tabs [role="radio"],
+.dock-obsidian-tabs > button {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+}
+
+.dock-obsidian-tabs svg {
+  width: 22px;
+  height: 22px;
 }
 
 .dock-tabs-track {
