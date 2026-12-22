@@ -725,7 +725,7 @@ export function LyricsPanel({
               </svg>
             )}
           </GlassDropdownMenuTrigger>
-          <GlassDropdownMenuContent side="top" align="center" sideOffset={10} className="np-glass-menu-content max-h-[360px] min-w-[260px] overflow-y-auto">
+          <GlassDropdownMenuContent side="top" align="center" sideOffset={12} className="np-glass-menu-content min-w-[260px]">
             <GlassDropdownMenuItem
               onSelect={() => {
                 setSourceFilter("AUTO");
@@ -738,46 +738,49 @@ export function LyricsPanel({
               </span>
             </GlassDropdownMenuItem>
             <GlassDropdownMenuSeparator />
-            {SUPPORTED_LYRICS_SOURCES.filter((s) => s !== "MEGALOBIZ").map((src) => {
-              const state: ProviderState = providerStates[src] ?? "NOT_FETCHED";
-              const isCurrent = sourceFilter === src;
-              const isDisplaying = lyrics?.source === src;
-              const detail = isCurrent
-                ? "Active provider"
-                : isDisplaying
-                  ? "Showing"
-                  : state === "FOUND"
-                    ? "Saved in memory"
-                    : state === "FETCHING"
-                      ? "Searching…"
-                      : state === "NOT_FOUND"
-                        ? "Not found"
-                        : state === "UNAVAILABLE"
-                          ? "Unavailable"
-                          : sourceDetail(src);
-              return (
-                <GlassDropdownMenuItem
-                  key={src}
-                  onSelect={() => {
-                    setSourceFilter(src);
-                    void fetchLyrics(track, src, effectiveDurationMs);
-                  }}
-                >
-                  <div className="flex w-full items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-col">
-                      <span className="flex items-center gap-1.5 text-[13px] font-medium">
-                        <span className="truncate">{formatLyricsSource(src)}</span>
-                        {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
-                        {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
-                        {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
-                      </span>
-                      <span className="truncate text-[11px] opacity-55">{detail}</span>
+            <div className="flex max-h-[280px] flex-col gap-0.5 overflow-y-auto pr-0.5">
+              {SUPPORTED_LYRICS_SOURCES.filter((s) => s !== "MEGALOBIZ").map((src) => {
+                const state: ProviderState = providerStates[src] ?? "NOT_FETCHED";
+                const isCurrent = sourceFilter === src;
+                const isDisplaying = lyrics?.source === src;
+                const detail = isCurrent
+                  ? "Active provider"
+                  : isDisplaying
+                    ? "Showing"
+                    : state === "FOUND"
+                      ? "Saved in memory"
+                      : state === "FETCHING"
+                        ? "Searching…"
+                        : state === "NOT_FOUND"
+                          ? "Not found"
+                          : state === "UNAVAILABLE"
+                            ? "Unavailable"
+                            : sourceDetail(src);
+                return (
+                  <GlassDropdownMenuItem
+                    key={src}
+                    className="h-auto min-h-[42px] py-1.5"
+                    onSelect={() => {
+                      setSourceFilter(src);
+                      void fetchLyrics(track, src, effectiveDurationMs);
+                    }}
+                  >
+                    <div className="flex w-full items-center justify-between gap-3">
+                      <div className="flex min-w-0 flex-col">
+                        <span className="flex items-center gap-1.5 text-[13px] font-medium leading-tight">
+                          <span className="truncate">{formatLyricsSource(src)}</span>
+                          {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
+                          {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
+                          {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
+                        </span>
+                        <span className="truncate text-[11px] leading-tight opacity-55">{detail}</span>
+                      </div>
+                      <ProviderStatusIcon state={state} isCurrent={isCurrent} isDisplaying={isDisplaying} />
                     </div>
-                    <ProviderStatusIcon state={state} isCurrent={isCurrent} isDisplaying={isDisplaying} />
-                  </div>
-                </GlassDropdownMenuItem>
-              );
-            })}
+                  </GlassDropdownMenuItem>
+                );
+              })}
+            </div>
           </GlassDropdownMenuContent>
         </GlassDropdownMenu>
 
