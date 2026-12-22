@@ -21,7 +21,6 @@ import {
   type LyricsResult,
   type LyricsSource,
 } from "./lyricsClock";
-import { GlassBadge } from "@/components/liquid-glass/glass-badge";
 import {
   ObsidianGlassButton,
   ObsidianGlassMenu as GlassMenu,
@@ -717,9 +716,6 @@ export function LyricsPanel({
           <GlassMenuTrigger className="dl-provider-pill" aria-label="Change Lyrics Provider">
             <span className={`dl-pill-dot${loading ? " is-loading" : ""}`} />
             <span className="dl-pill-label">{loading ? "Searching…" : activeSourceLabel}</span>
-            {Boolean(lyrics?.lines.some((l) => l.words && l.words.length > 0)) && (
-              <GlassBadge tint={0.32} speed={0.28} className="dl-pill-sync">SYNC</GlassBadge>
-            )}
             {loading ? (
               <span className="lp-spinner" aria-hidden="true" />
             ) : (
@@ -774,15 +770,9 @@ export function LyricsPanel({
                         <div className="flex min-w-0 flex-col">
                           <span className="flex items-center gap-1.5 text-[13px] font-medium leading-tight">
                             <span className="truncate">{formatLyricsSource(src)}</span>
-                            {isCurrent && (
-                              <GlassBadge tint={0.45} speed={0.3} className="lp-badge lp-badge--active">ACTIVE</GlassBadge>
-                            )}
-                            {!isCurrent && isDisplaying && (
-                              <GlassBadge tint={0.36} speed={0.3} className="lp-badge lp-badge--showing">SHOWING</GlassBadge>
-                            )}
-                            {WORD_SYNCED_SOURCES.has(src) && (
-                              <GlassBadge tint={0.26} speed={0.25} className="lp-badge lp-badge--sync">SYNC</GlassBadge>
-                            )}
+                            {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
+                            {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
+                            {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
                           </span>
                           <span className="truncate text-[11px] leading-tight opacity-55">{detail}</span>
                         </div>
