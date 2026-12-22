@@ -340,3 +340,22 @@ export function IconFastForward({ size = 22, ...p }: IconProps) {
     </svg>
   );
 }
+
+export function IconRewind({ size = 22, ...p }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...p}>
+      <path d="M20.5 6.8c0-.95-1.07-1.5-1.85-.96l-6.75 4.7a1.15 1.15 0 0 0 0 1.9l6.75 4.7c.78.54 1.85-.01 1.85-.95V6.8Z" />
+      <path d="M11.5 6.8c0-.95-1.07-1.5-1.85-.96l-6.75 4.7a1.15 1.15 0 0 0 0 1.9l6.75 4.7c.78.54 1.85-.01 1.85-.95V6.8Z" />
+    </svg>
+  );
+}
+
+export function IconMoreVert({ size = 20, ...p }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...p}>
+      <circle cx="12" cy="5.5" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="12" cy="18.5" r="1.8" />
+    </svg>
+  );
+}
