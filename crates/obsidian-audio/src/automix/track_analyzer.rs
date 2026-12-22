@@ -249,10 +249,11 @@ mod tests {
     fn track_analyzer_lru_evicts_oldest_and_checks_duration() {
         let analyzer = TrackAnalyzer::new();
         for i in 0..=MAX_MEMORY_ANALYSES {
+            let id = format!("t{i}");
             let mut a = TrackAnalysis::default();
-            a.track_id = format!("t{i}");
+            a.track_id = id.clone();
             a.duration = 120.0;
-            analyzer.register(&a.track_id, a);
+            analyzer.register(&id, a);
         }
         // Oldest entry t0 should have been evicted.
         assert!(analyzer.get_cached("t0", 120_000).is_none());
