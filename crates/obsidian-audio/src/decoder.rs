@@ -17,6 +17,7 @@ use symphonia::core::{
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     probe::Hint,
+    units::TimeBase,
 };
 
 #[cfg(debug_assertions)]
@@ -380,10 +381,7 @@ impl AudioDecoder {
             .channels
             .ok_or_else(|| "Audio track does not report its channel count".to_owned())?
             .count();
-        let duration_ms = params
-            .n_frames
-            .map(|frames| frames.saturating_mul(1_000) / u64::from(sample_rate))
-            .unwrap_or_default();
+        let duration_ms = compute_duration_ms(params.n_frames, params.time_base, sample_rate);
         let info = TrackInfo {
             sample_rate,
             channels,
@@ -849,9 +847,43 @@ impl MediaSource for HttpRangeMediaSource {
     }
 }
 
+fn compute_duration_ms(n_frames: Option<u64>, time_base: Option<TimeBase>, sample_rate: u32) -> u64 {
+    let Some(frames) = n_frames else {
+        return 0;
+    };
+    if let Some(tb) = time_base.filter(|tb| tb.denom > 0) {
+        let time = tb.calc_time(frames);
+        return time
+            .seconds
+            .saturating_mul(1_000)
+            .saturating_add((time.frac * 1_000.0).round() as u64);
+    }
+    if sample_rate == 0 {
+        return 0;
+    }
+    frames.saturating_mul(1_000) / u64::from(sample_rate)
+}
+
 #[cfg(test)]
 mod remote_source_tests {
     use super::*;
+
+    #[test]
+    fn compute_duration_ms_respects_mkv_millisecond_time_base() {
+        // Symphonia's MKV/WebM demuxer reports n_frames in time_base ticks (1/1000s),
+        // not sample_rate ticks (1/48000s).
+        let duration = compute_duration_ms(Some(251_808), Some(TimeBase::new(1, 1_000)), 48_000);
+        assert_eq!(duration, 251_808);
+    }
+
+    #[test]
+    fn compute_duration_ms_respects_sample_rate_time_base_and_fallback() {
+        let mp4_duration = compute_duration_ms(Some(11_106_012), Some(TimeBase::new(1, 44_100)), 44_100);
+        assert_eq!(mp4_duration, 251_837);
+
+        let fallback_duration = compute_duration_ms(Some(4_800_000), None, 48_000);
+        assert_eq!(fallback_duration, 100_000);
+    }
 
     #[test]
     fn range_cache_does_not_match_positions_before_cached_range() {
