@@ -296,8 +296,19 @@ export function ProfileSettingsView({
   onImportBackup,
 }: Props) {
   const [settings, setSettings] = useState<ObsidianSettings>(loadObsidianSettings);
+  const [activeSubPage, setActiveSubPage] = useState<
+    null | "playback" | "audio_quality" | "native_lossless" | "downloads" | "appearance"
+  >(null);
   const [openModal, setOpenModal] = useState<null | "lyrics_sources" | "update" | "about">(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const subPageTitles: Record<Exclude<typeof activeSubPage, null>, string> = {
+    playback: "Playback",
+    audio_quality: "Audio Quality",
+    native_lossless: "Native Lossless",
+    downloads: "Downloads",
+    appearance: "Appearance",
+  };
 
   useEffect(() => {
     try {
@@ -334,63 +345,116 @@ export function ProfileSettingsView({
       <div className="ps-content-layer">
         <div className="stage-header">
           <div>
-            <div className="eyebrow">OBSIDIAN DESKTOP · V0.1.0</div>
-            <h1>Profile & Settings</h1>
+            {activeSubPage ? (
+              <button
+                type="button"
+                className="subpage-back-btn"
+                onClick={() => setActiveSubPage(null)}
+              >
+                ← Back
+              </button>
+            ) : (
+              <div className="eyebrow">OBSIDIAN DESKTOP · V0.1.0</div>
+            )}
+            <h1>{activeSubPage ? subPageTitles[activeSubPage] : "Profile & Settings"}</h1>
           </div>
           {statusNote && <span className="ps-status-toast">{statusNote}</span>}
         </div>
 
-        {/* APPEARANCE / MATERIAL SELECTOR UP TOP SO USER CAN COMPARE IMMEDIATELY */}
-        <section className="ps-section">
-          <div className="ps-section-title">SURFACE MATERIAL</div>
-          <SectionSurface glassMode={glassMode} hero>
-            <div className="ps-row ps-material-row">
-              <div className="ps-row-text">
-                <div className="ps-row-title-line">
-                  <strong>Surface Material (Fluid UI)</strong>
-                  <span className="ps-badge active">WebGL2 Live</span>
-                </div>
-                <small>Real bilalgursen/liquid-glass WebGL2 refraction shaders vs lightweight CSS or Pure OLED</small>
-              </div>
-              {glassMode === "liquid_glass" ? (
-                <GlassTabs<GlassMode>
-                  aria-label="Surface Material"
-                  size="sm"
-                  value={glassMode}
-                  options={[
-                    { value: "liquid_glass", label: "Liquid Glass" },
-                    { value: "frosted", label: "Frosted" },
-                    { value: "pure_oled", label: "Pure OLED" },
-                  ]}
-                  onValueChange={(mode) => {
-                    update("glassMode", mode);
-                    onGlassModeChange(mode);
+        {activeSubPage === null && (
+          <>
+            {/* SETTINGS CATEGORY PAGES (1:1 ProfileScreen.kt order) */}
+            <section className="ps-section">
+              <SectionSurface glassMode={glassMode}>
+                {(
+                  [
+                    { key: "playback", label: "Playback" },
+                    { key: "audio_quality", label: "Audio Quality" },
+                    { key: "native_lossless", label: "Native Lossless" },
+                    { key: "downloads", label: "Downloads" },
+                    { key: "appearance", label: "Appearance" },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    className="ps-row ps-row-btn"
+                    onClick={() => setActiveSubPage(cat.key)}
+                  >
+                    <div className="ps-row-text">
+                      <strong>{cat.label}</strong>
+                    </div>
+                    <span className="ps-row-action">›</span>
+                  </button>
+                ))}
+              </SectionSurface>
+            </section>
+
+            {/* YOUR DATA */}
+            <section className="ps-section">
+              <div className="ps-section-title">YOUR DATA</div>
+              <SectionSurface glassMode={glassMode}>
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Export Data (JSON)"
+                  subtitle="Backup listening history and feed to a JSON file"
+                  actionLabel="Export"
+                  onClick={() => {
+                    onExportBackup();
+                    setStatusNote("Backup JSON exported");
+                    setTimeout(() => setStatusNote(null), 2500);
                   }}
                 />
-              ) : (
-                <div className="ps-fallback-tabs" role="radiogroup" aria-label="Surface Material">
-                  {(["liquid_glass", "frosted", "pure_oled"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={glassMode === m ? "active" : ""}
-                      onClick={() => {
-                        update("glassMode", m);
-                        onGlassModeChange(m);
-                      }}
-                    >
-                      {m === "liquid_glass" ? "Liquid Glass" : m === "frosted" ? "Frosted" : "Pure OLED"}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </SectionSurface>
-        </section>
+                <label className="ps-row ps-row-btn">
+                  <div className="ps-row-text">
+                    <strong>Import Data (JSON)</strong>
+                    <small>Restore history and feed from a JSON backup file</small>
+                  </div>
+                  <span className="ps-row-action">Import →</span>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        onImportBackup(file);
+                        setStatusNote("Backup imported");
+                        setTimeout(() => setStatusNote(null), 2500);
+                      }
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              </SectionSurface>
+            </section>
 
-        {/* PLAYBACK */}
+            {/* MORE */}
+            <section className="ps-section">
+              <div className="ps-section-title">MORE</div>
+              <SectionSurface glassMode={glassMode}>
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Check Update"
+                  subtitle="Check for the latest features & updates"
+                  actionLabel="Check"
+                  onClick={() => setOpenModal("update")}
+                />
+                <ActionRow
+                  glassMode={glassMode}
+                  title="About Us"
+                  subtitle="V0.1.0 • App details, licenses, and contributors"
+                  actionLabel="View"
+                  onClick={() => setOpenModal("about")}
+                />
+              </SectionSurface>
+            </section>
+          </>
+        )}
+
+        {/* 1. PLAYBACK SUB-PAGE */}
+        {activeSubPage === "playback" && (
         <section className="ps-section">
-          <div className="ps-section-title">PLAYBACK</div>
           <SectionSurface glassMode={glassMode}>
             <ToggleRow
               glassMode={glassMode}
@@ -409,50 +473,54 @@ export function ProfileSettingsView({
                   checked={settings.dynamicAnalysis}
                   onChange={(v) => update("dynamicAnalysis", v)}
                 />
-                <div className="ps-row indent ps-slider-row">
-                  <div className="ps-row-text">
-                    <strong>Fallback Transition Time</strong>
-                    <small>{(crossfadeMs / 1000).toFixed(1)}s crossfade duration</small>
-                  </div>
-                  <div className="ps-real-slider">
-                    {glassMode === "liquid_glass" ? (
-                      <RangeSlider
-                        value={crossfadeMs / 1000}
-                        min={4}
-                        max={12}
-                        step={0.5}
-                        label="Crossfade (s)"
-                        theme="dark"
-                        size="sm"
-                        onChange={(sec) => onCrossfadeMsChange(Math.round(sec * 1000))}
-                      />
-                    ) : (
-                      <input
-                        type="range"
-                        aria-label="Fallback Transition Time"
-                        min={4000}
-                        max={12000}
-                        step={500}
-                        value={crossfadeMs}
-                        onChange={(e) => onCrossfadeMsChange(Number(e.target.value))}
-                      />
-                    )}
-                  </div>
-                </div>
-                <SelectRow
-                  glassMode={glassMode}
-                  title="Transition Style"
-                  subtitle="Active dual-deck DSP crossfade curve"
-                  value={crossfadeStyle}
-                  options={[
-                    { value: "gapless", label: "Gapless" },
-                    { value: "equal_power", label: "Equal power" },
-                    { value: "dj_sweep", label: "DJ sweep" },
-                    { value: "dj_bass_handoff", label: "Bass handoff" },
-                    { value: "dj_echo_ride", label: "Echo ride" },
-                  ]}
-                  onChange={onCrossfadeStyleChange}
-                />
+                {!settings.dynamicAnalysis && (
+                  <>
+                    <div className="ps-row indent ps-slider-row">
+                      <div className="ps-row-text">
+                        <strong>Fallback Transition Time</strong>
+                        <small>{(crossfadeMs / 1000).toFixed(1)}s crossfade duration</small>
+                      </div>
+                      <div className="ps-real-slider">
+                        {glassMode === "liquid_glass" ? (
+                          <RangeSlider
+                            value={crossfadeMs / 1000}
+                            min={4}
+                            max={12}
+                            step={0.5}
+                            label="Crossfade (s)"
+                            theme="dark"
+                            size="sm"
+                            onChange={(sec) => onCrossfadeMsChange(Math.round(sec * 1000))}
+                          />
+                        ) : (
+                          <input
+                            type="range"
+                            aria-label="Fallback Transition Time"
+                            min={4000}
+                            max={12000}
+                            step={500}
+                            value={crossfadeMs}
+                            onChange={(e) => onCrossfadeMsChange(Number(e.target.value))}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <SelectRow
+                      glassMode={glassMode}
+                      title="Transition Style"
+                      subtitle="Active dual-deck DSP crossfade curve"
+                      value={crossfadeStyle}
+                      options={[
+                        { value: "gapless", label: "Gapless" },
+                        { value: "equal_power", label: "Equal power" },
+                        { value: "dj_sweep", label: "DJ sweep" },
+                        { value: "dj_bass_handoff", label: "Bass handoff" },
+                        { value: "dj_echo_ride", label: "Echo ride" },
+                      ]}
+                      onChange={onCrossfadeStyleChange}
+                    />
+                  </>
+                )}
               </>
             )}
             <SelectRow
@@ -509,6 +577,14 @@ export function ProfileSettingsView({
               actionLabel="Open"
               onClick={onOpenEqualizer}
             />
+          </SectionSurface>
+        </section>
+        )}
+
+        {/* 2. AUDIO QUALITY SUB-PAGE */}
+        {activeSubPage === "audio_quality" && (
+        <section className="ps-section">
+          <SectionSurface glassMode={glassMode}>
             <ActionRow
               glassMode={glassMode}
               title="Sources"
@@ -517,13 +593,6 @@ export function ProfileSettingsView({
               onClick={onOpenSources}
               icon={<IconLayers size={17} />}
             />
-          </SectionSurface>
-        </section>
-
-        {/* AUDIO QUALITY */}
-        <section className="ps-section">
-          <div className="ps-section-title">AUDIO QUALITY</div>
-          <SectionSurface glassMode={glassMode}>
             <SelectRow
               glassMode={glassMode}
               title="On Wi-Fi"
@@ -567,30 +636,17 @@ export function ProfileSettingsView({
               checked={settings.bitPerfect}
               onChange={(v) => update("bitPerfect", v)}
             />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Focus Quality"
-              subtitle="Hold highest available source tier when siblings match"
-              checked={settings.focusQuality}
-              onChange={(v) => update("focusQuality", v)}
-            />
           </SectionSurface>
         </section>
+        )}
 
-        {/* NATIVE LOSSLESS */}
+        {/* 2b. NATIVE LOSSLESS SUB-PAGE */}
+        {activeSubPage === "native_lossless" && (
         <section className="ps-section">
-          <div className="ps-section-title">NATIVE LOSSLESS</div>
           <SectionSurface glassMode={glassMode}>
-            <ActionRow
-              glassMode={glassMode}
-              title="Native Lossless Session"
-              subtitle="Configure and persist Monochrome lossless session tokens"
-              actionLabel="Auth Bridge"
-              onClick={onOpenSources}
-            />
             <SelectRow
               glassMode={glassMode}
-              title="Native Lossless Quality"
+              title="Focus Quality"
               subtitle="Target FLAC depth for native lossless streams"
               value={settings.nativeLosslessQuality}
               options={[
@@ -602,17 +658,18 @@ export function ProfileSettingsView({
             />
             <ActionRow
               glassMode={glassMode}
-              title="Verify Native Lossless"
-              subtitle="Open challenge verification in Sources & Auth Bridge"
-              actionLabel="Verify"
+              title="Native Lossless Session"
+              subtitle="Configure and verify Monochrome lossless session tokens"
+              actionLabel="Auth Bridge"
               onClick={onOpenSources}
             />
           </SectionSurface>
         </section>
+        )}
 
-        {/* DOWNLOADS */}
+        {/* 3. DOWNLOADS SUB-PAGE */}
+        {activeSubPage === "downloads" && (
         <section className="ps-section">
-          <div className="ps-section-title">DOWNLOADS</div>
           <SectionSurface glassMode={glassMode}>
             <SelectRow
               glassMode={glassMode}
@@ -648,10 +705,55 @@ export function ProfileSettingsView({
             </div>
           </SectionSurface>
         </section>
+        )}
 
-        {/* APPEARANCE */}
+        {/* 4. APPEARANCE SUB-PAGE */}
+        {activeSubPage === "appearance" && (
         <section className="ps-section">
-          <div className="ps-section-title">APPEARANCE</div>
+          <SectionSurface glassMode={glassMode} hero>
+            <div className="ps-row ps-material-row">
+              <div className="ps-row-text">
+                <div className="ps-row-title-line">
+                  <strong>Surface Material (Fluid UI)</strong>
+                  <span className="ps-badge active">WebGL2 Live</span>
+                </div>
+                <small>Real bilalgursen/liquid-glass WebGL2 refraction shaders vs lightweight CSS or Pure OLED</small>
+              </div>
+              {glassMode === "liquid_glass" ? (
+                <GlassTabs<GlassMode>
+                  aria-label="Surface Material"
+                  size="sm"
+                  value={glassMode}
+                  options={[
+                    { value: "liquid_glass", label: "Liquid Glass" },
+                    { value: "frosted", label: "Frosted" },
+                    { value: "pure_oled", label: "Pure OLED" },
+                  ]}
+                  onValueChange={(mode) => {
+                    update("glassMode", mode);
+                    onGlassModeChange(mode);
+                  }}
+                />
+              ) : (
+                <div className="ps-fallback-tabs" role="radiogroup" aria-label="Surface Material">
+                  {(["liquid_glass", "frosted", "pure_oled"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={glassMode === m ? "active" : ""}
+                      onClick={() => {
+                        update("glassMode", m);
+                        onGlassModeChange(m);
+                      }}
+                    >
+                      {m === "liquid_glass" ? "Liquid Glass" : m === "frosted" ? "Frosted" : "Pure OLED"}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </SectionSurface>
+
           <SectionSurface glassMode={glassMode}>
             <ToggleRow
               glassMode={glassMode}
@@ -793,66 +895,7 @@ export function ProfileSettingsView({
             />
           </SectionSurface>
         </section>
-
-        {/* YOUR DATA */}
-        <section className="ps-section">
-          <div className="ps-section-title">YOUR DATA</div>
-          <SectionSurface glassMode={glassMode}>
-            <ActionRow
-              glassMode={glassMode}
-              title="Export Data (JSON)"
-              subtitle="Backup listening history, playlists, and settings to a JSON file"
-              actionLabel="Export"
-              onClick={() => {
-                onExportBackup();
-                setStatusNote("Backup JSON exported");
-                setTimeout(() => setStatusNote(null), 2500);
-              }}
-            />
-            <label className="ps-row ps-row-btn">
-              <div className="ps-row-text">
-                <strong>Import Data (JSON)</strong>
-                <small>Restore preferences and backup data from a JSON file</small>
-              </div>
-              <span className="ps-row-action">Import →</span>
-              <input
-                type="file"
-                accept="application/json,.json"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    onImportBackup(file);
-                    setStatusNote("Backup imported");
-                    setTimeout(() => setStatusNote(null), 2500);
-                  }
-                  e.currentTarget.value = "";
-                }}
-              />
-            </label>
-          </SectionSurface>
-        </section>
-
-        {/* MORE */}
-        <section className="ps-section">
-          <div className="ps-section-title">MORE</div>
-          <SectionSurface glassMode={glassMode}>
-            <ActionRow
-              glassMode={glassMode}
-              title="Check Update"
-              subtitle="Current build: v0.1.0 (Desktop Nightly)"
-              actionLabel="Check"
-              onClick={() => setOpenModal("update")}
-            />
-            <ActionRow
-              glassMode={glassMode}
-              title="About Us"
-              subtitle="V0.1.0 • App details, licenses, and contributors"
-              actionLabel="View"
-              onClick={() => setOpenModal("about")}
-            />
-          </SectionSurface>
-        </section>
+        )}
       </div>
 
       {/* Real WebGL2 GlassDialog */}
