@@ -2510,11 +2510,10 @@ body {
 
 .np-circle-glass-btn.is-active,
 .np-action-glass-btn.is-active,
-.np-canvas-pill-btn.is-active,
 .np-extra-pill-btn.is-active {
-  background: rgba(56, 189, 248, 0.36) !important;
-  border: 1px solid rgba(125, 211, 252, 0.48) !important;
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.22) !important;
+  background: rgba(174, 166, 155, 0.38) !important;
+  border: 1px solid rgba(194, 186, 174, 0.54) !important;
+  box-shadow: 0 0 14px rgba(174, 166, 155, 0.24) !important;
   color: #ffffff !important;
 }
 
