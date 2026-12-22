@@ -21,14 +21,16 @@ import {
   type LyricsResult,
   type LyricsSource,
 } from "./lyricsClock";
-import { ObsidianGlassButton } from "@/components/liquid-glass/ObsidianGlass";
 import {
-  GlassDropdownMenu,
-  GlassDropdownMenuContent,
-  GlassDropdownMenuItem,
-  GlassDropdownMenuSeparator,
-  GlassDropdownMenuTrigger,
-} from "@/components/liquid-glass/glass-dropdown-menu";
+  ObsidianGlassButton,
+  ObsidianGlassMenu as GlassMenu,
+  ObsidianGlassMenuContent as GlassMenuContent,
+  ObsidianGlassMenuGroup as GlassMenuGroup,
+  ObsidianGlassMenuItem as GlassMenuItem,
+  ObsidianGlassMenuLabel as GlassMenuLabel,
+  ObsidianGlassMenuSeparator as GlassMenuSeparator,
+  ObsidianGlassMenuTrigger as GlassMenuTrigger,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 export type LyricsTrack = {
   videoId: string;
@@ -708,10 +710,10 @@ export function LyricsPanel({
         </div>
       )}
 
-      {/* Real WebGL2 GlassDropdownMenu provider selector */}
+      {/* Same ObsidianGlassMenu component as NowPlayingSheet's 3-dot menu */}
       <div className="dl-pill-dock">
-        <GlassDropdownMenu>
-          <GlassDropdownMenuTrigger className="dl-provider-pill" aria-label="Change Lyrics Provider">
+        <GlassMenu>
+          <GlassMenuTrigger className="dl-provider-pill" aria-label="Change Lyrics Provider">
             <span className={`dl-pill-dot${loading ? " is-loading" : ""}`} />
             <span className="dl-pill-label">{loading ? "Searching…" : activeSourceLabel}</span>
             {Boolean(lyrics?.lines.some((l) => l.words && l.words.length > 0)) && (
@@ -724,65 +726,68 @@ export function LyricsPanel({
                 <path d="m18 15-6-6-6 6" />
               </svg>
             )}
-          </GlassDropdownMenuTrigger>
-          <GlassDropdownMenuContent side="top" align="center" sideOffset={12} className="np-glass-menu-content min-w-[260px]">
-            <GlassDropdownMenuItem
-              onSelect={() => {
-                setSourceFilter("AUTO");
-                void fetchLyrics(track, "AUTO", effectiveDurationMs);
-              }}
-            >
-              <span className="dl-menu-item">
-                <span>Auto (best sync)</span>
-                {sourceFilter === "AUTO" && <span className="dl-menu-check">✓</span>}
-              </span>
-            </GlassDropdownMenuItem>
-            <GlassDropdownMenuSeparator />
-            <div className="flex max-h-[280px] flex-col gap-0.5 overflow-y-auto pr-0.5">
-              {SUPPORTED_LYRICS_SOURCES.filter((s) => s !== "MEGALOBIZ").map((src) => {
-                const state: ProviderState = providerStates[src] ?? "NOT_FETCHED";
-                const isCurrent = sourceFilter === src;
-                const isDisplaying = lyrics?.source === src;
-                const detail = isCurrent
-                  ? "Active provider"
-                  : isDisplaying
-                    ? "Showing"
-                    : state === "FOUND"
-                      ? "Saved in memory"
-                      : state === "FETCHING"
-                        ? "Searching…"
-                        : state === "NOT_FOUND"
-                          ? "Not found"
-                          : state === "UNAVAILABLE"
-                            ? "Unavailable"
-                            : sourceDetail(src);
-                return (
-                  <GlassDropdownMenuItem
-                    key={src}
-                    className="h-auto min-h-[42px] py-1.5"
-                    onSelect={() => {
-                      setSourceFilter(src);
-                      void fetchLyrics(track, src, effectiveDurationMs);
-                    }}
-                  >
-                    <div className="flex w-full items-center justify-between gap-3">
-                      <div className="flex min-w-0 flex-col">
-                        <span className="flex items-center gap-1.5 text-[13px] font-medium leading-tight">
-                          <span className="truncate">{formatLyricsSource(src)}</span>
-                          {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
-                          {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
-                          {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
-                        </span>
-                        <span className="truncate text-[11px] leading-tight opacity-55">{detail}</span>
+          </GlassMenuTrigger>
+          <GlassMenuContent side="top" align="center" sideOffset={12} className="np-glass-menu-content min-w-[260px]">
+            <GlassMenuGroup>
+              <GlassMenuLabel>Lyrics Providers</GlassMenuLabel>
+              <GlassMenuItem
+                onSelect={() => {
+                  setSourceFilter("AUTO");
+                  void fetchLyrics(track, "AUTO", effectiveDurationMs);
+                }}
+              >
+                <span className="dl-menu-item">
+                  <span>Auto (best sync)</span>
+                  {sourceFilter === "AUTO" && <span className="dl-menu-check">✓</span>}
+                </span>
+              </GlassMenuItem>
+              <GlassMenuSeparator />
+              <div className="flex max-h-[280px] flex-col gap-0.5 overflow-y-auto pr-0.5">
+                {SUPPORTED_LYRICS_SOURCES.filter((s) => s !== "MEGALOBIZ").map((src) => {
+                  const state: ProviderState = providerStates[src] ?? "NOT_FETCHED";
+                  const isCurrent = sourceFilter === src;
+                  const isDisplaying = lyrics?.source === src;
+                  const detail = isCurrent
+                    ? "Active provider"
+                    : isDisplaying
+                      ? "Showing"
+                      : state === "FOUND"
+                        ? "Saved in memory"
+                        : state === "FETCHING"
+                          ? "Searching…"
+                          : state === "NOT_FOUND"
+                            ? "Not found"
+                            : state === "UNAVAILABLE"
+                              ? "Unavailable"
+                              : sourceDetail(src);
+                  return (
+                    <GlassMenuItem
+                      key={src}
+                      className="h-auto min-h-[42px] py-1.5"
+                      onSelect={() => {
+                        setSourceFilter(src);
+                        void fetchLyrics(track, src, effectiveDurationMs);
+                      }}
+                    >
+                      <div className="flex w-full items-center justify-between gap-3">
+                        <div className="flex min-w-0 flex-col">
+                          <span className="flex items-center gap-1.5 text-[13px] font-medium leading-tight">
+                            <span className="truncate">{formatLyricsSource(src)}</span>
+                            {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
+                            {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
+                            {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
+                          </span>
+                          <span className="truncate text-[11px] leading-tight opacity-55">{detail}</span>
+                        </div>
+                        <ProviderStatusIcon state={state} isCurrent={isCurrent} isDisplaying={isDisplaying} />
                       </div>
-                      <ProviderStatusIcon state={state} isCurrent={isCurrent} isDisplaying={isDisplaying} />
-                    </div>
-                  </GlassDropdownMenuItem>
-                );
-              })}
-            </div>
-          </GlassDropdownMenuContent>
-        </GlassDropdownMenu>
+                    </GlassMenuItem>
+                  );
+                })}
+              </div>
+            </GlassMenuGroup>
+          </GlassMenuContent>
+        </GlassMenu>
 
         <ObsidianGlassButton
           size="sm"
