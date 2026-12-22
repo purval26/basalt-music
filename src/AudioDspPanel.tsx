@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassSlider,
+  ObsidianGlassSwitch,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 export type SurroundMode = "off" | "traditional" | "front" | "wide";
 export type DbfbMode = "off" | "normal" | "high";
@@ -419,110 +424,83 @@ export function AudioDspPanel({
       {modeError && <p className="error-message">{modeError}</p>}
 
       <div className="jadoo-toggles">
-        <label className="toggle-control">
-          <input
-            type="checkbox"
+        <div className="toggle-control" style={{ gap: 10 }}>
+          <ObsidianGlassSwitch
             checked={settings.loudnessContourEnabled}
-            onChange={(e) =>
-              updateSettings({ loudnessContourEnabled: e.target.checked })
-            }
+            label="ISO 226 Loudness"
+            onChange={(checked) => updateSettings({ loudnessContourEnabled: checked })}
           />
-          ISO 226 Loudness
-        </label>
-        <label className="toggle-control">
-          <input
-            type="checkbox"
+          <span>ISO 226 Loudness</span>
+        </div>
+        <div className="toggle-control" style={{ gap: 10 }}>
+          <ObsidianGlassSwitch
             checked={settings.sbcEnabled}
-            onChange={(e) => updateSettings({ sbcEnabled: e.target.checked })}
+            label="SBC Conditioning"
+            onChange={(checked) => updateSettings({ sbcEnabled: checked })}
           />
-          SBC Conditioning
-        </label>
-        <label className="toggle-control">
-          <input
-            type="checkbox"
+          <span>SBC Conditioning</span>
+        </div>
+        <div className="toggle-control" style={{ gap: 10 }}>
+          <ObsidianGlassSwitch
             checked={settings.mbcEnabled}
-            onChange={(e) => updateSettings({ mbcEnabled: e.target.checked })}
+            label="4-Band MBC"
+            onChange={(checked) => updateSettings({ mbcEnabled: checked })}
           />
-          4-Band MBC
-        </label>
-        <label className="toggle-control">
-          <input
-            type="checkbox"
+          <span>4-Band MBC</span>
+        </div>
+        <div className="toggle-control" style={{ gap: 10 }}>
+          <ObsidianGlassSwitch
             checked={settings.analogBassEnabled}
-            onChange={(e) =>
-              updateSettings({ analogBassEnabled: e.target.checked })
-            }
+            label="AnalogBass / Tube"
+            onChange={(checked) => updateSettings({ analogBassEnabled: checked })}
           />
-          AnalogBass / Tube
-        </label>
+          <span>AnalogBass / Tube</span>
+        </div>
       </div>
 
       <div className="jadoo-sliders">
-        <label>
-          Norm Gain {normGain.toFixed(2)}×
-          <input
-            type="range"
-            min={0.25}
-            max={3.0}
-            step={0.05}
-            value={normGain}
-            onChange={(e) => updateNormGain(Number(e.target.value))}
-          />
-        </label>
+        <ObsidianGlassSlider
+          label={`Norm Gain ${normGain.toFixed(2)}×`}
+          min={0.25}
+          max={3.0}
+          step={0.05}
+          value={normGain}
+          onChange={updateNormGain}
+        />
         {settings.loudnessContourEnabled && (
           <>
-            <label>
-              Current {Math.round(settings.currentPhon)} phon
-              <input
-                type="range"
-                min={20}
-                max={90}
-                step={1}
-                value={settings.currentPhon}
-                onChange={(e) =>
-                  updateSettings({ currentPhon: Number(e.target.value) })
-                }
-              />
-            </label>
-            <label>
-              Ref {Math.round(settings.referencePhon)} phon
-              <input
-                type="range"
-                min={20}
-                max={90}
-                step={1}
-                value={settings.referencePhon}
-                onChange={(e) =>
-                  updateSettings({ referencePhon: Number(e.target.value) })
-                }
-              />
-            </label>
-            <label>
-              Contour {Math.round(settings.loudnessAmount * 100)}%
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={settings.loudnessAmount}
-                onChange={(e) =>
-                  updateSettings({ loudnessAmount: Number(e.target.value) })
-                }
-              />
-            </label>
-            <label>
-              Driver ext {Math.round(settings.driverExtension * 100)}%
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={settings.driverExtension}
-                onChange={(e) =>
-                  updateSettings({ driverExtension: Number(e.target.value) })
-                }
-              />
-            </label>
+            <ObsidianGlassSlider
+              label={`Current ${Math.round(settings.currentPhon)} phon`}
+              min={20}
+              max={90}
+              step={1}
+              value={settings.currentPhon}
+              onChange={(v) => updateSettings({ currentPhon: v })}
+            />
+            <ObsidianGlassSlider
+              label={`Ref ${Math.round(settings.referencePhon)} phon`}
+              min={20}
+              max={90}
+              step={1}
+              value={settings.referencePhon}
+              onChange={(v) => updateSettings({ referencePhon: v })}
+            />
+            <ObsidianGlassSlider
+              label={`Contour ${Math.round(settings.loudnessAmount * 100)}%`}
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.loudnessAmount}
+              onChange={(v) => updateSettings({ loudnessAmount: v })}
+            />
+            <ObsidianGlassSlider
+              label={`Driver ext ${Math.round(settings.driverExtension * 100)}%`}
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.driverExtension}
+              onChange={(v) => updateSettings({ driverExtension: v })}
+            />
           </>
         )}
       </div>
