@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { IconChevronDown, IconLayers, IconWaveform } from "./Icons";
+import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
 
 export type ObsidianSettings = {
   // Playback
@@ -21,6 +22,7 @@ export type ObsidianSettings = {
   downloadWifiOnly: boolean;
   downloadLocation: string;
   // Appearance
+  glassMode: GlassMode;
   canvasOverCellular: boolean;
   canvasInLyrics: boolean;
   prioritizeVideoCanvas: boolean;
@@ -51,6 +53,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   downloadQuality: "lossless",
   downloadWifiOnly: true,
   downloadLocation: "%LOCALAPPDATA%\\ObsidianMusic\\downloads",
+  glassMode: "liquid_glass",
   canvasOverCellular: false,
   canvasInLyrics: true,
   prioritizeVideoCanvas: true,
@@ -84,6 +87,8 @@ type Props = {
   onToggleSpatial: (enabled: boolean) => void;
   canvasEnabled: boolean;
   onToggleCanvas: (enabled: boolean) => void;
+  glassMode: GlassMode;
+  onGlassModeChange: (mode: GlassMode) => void;
   crossfadeMs: number;
   onCrossfadeMsChange: (ms: number) => void;
   crossfadeStyle: string;
@@ -203,6 +208,8 @@ export function ProfileSettingsView({
   onToggleSpatial,
   canvasEnabled,
   onToggleCanvas,
+  glassMode,
+  onGlassModeChange,
   crossfadeMs,
   onCrossfadeMsChange,
   crossfadeStyle,
@@ -479,6 +486,38 @@ export function ProfileSettingsView({
       <section className="ps-section">
         <div className="ps-section-title">APPEARANCE</div>
         <div className="ps-card">
+          <div className="ps-row ps-material-row">
+            <div className="ps-row-text">
+              <div className="ps-row-title-line">
+                <strong>Surface Material (Fluid UI)</strong>
+                <span className="ps-badge active">Live</span>
+              </div>
+              <small>Switch between refracting Liquid Glass, lightweight Frosted CSS, or flat Pure OLED</small>
+            </div>
+            <div className="ps-segmented" role="radiogroup" aria-label="Surface Material">
+              {(
+                [
+                  { id: "liquid_glass", label: "Liquid Glass" },
+                  { id: "frosted", label: "Frosted" },
+                  { id: "pure_oled", label: "Pure OLED" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={glassMode === opt.id}
+                  className={`ps-seg-btn${glassMode === opt.id ? " active" : ""}`}
+                  onClick={() => {
+                    update("glassMode", opt.id);
+                    onGlassModeChange(opt.id);
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <ToggleRow
             title="Animated cover art"
             subtitle="Looping Spotify Canvas video artwork in player & dock"

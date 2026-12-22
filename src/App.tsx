@@ -12,7 +12,12 @@ import { HomeView } from "./HomeView";
 import { LocalLibraryPanel } from "./LocalLibraryPanel";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
-import { ProfileSettingsView } from "./ProfileSettingsView";
+import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView";
+import {
+  LiquidGlassDefs,
+  useLiquidGlassPointer,
+  type GlassMode,
+} from "@/components/liquid-glass/LiquidGlassSurface";
 import {
   IconClose,
   IconDownload,
@@ -196,6 +201,7 @@ export default function App() {
   const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
   const [isMaximized, setIsMaximized] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [glassMode, setGlassMode] = useState<GlassMode>(() => loadObsidianSettings().glassMode || "liquid_glass");
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
@@ -988,12 +994,15 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [nowPlayingOpen]);
 
+  useLiquidGlassPointer(glassMode === "liquid_glass");
+
   const activeQueueIndex = queueSnapshot
     ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
     : -1;
 
   return (
-    <div className="obsidian-app">
+    <div className="obsidian-app" data-glass-mode={glassMode}>
+      {glassMode === "liquid_glass" && <LiquidGlassDefs />}
       <div className={`ambient-aura${snapshot.state === "playing" ? " playing" : ""}`} aria-hidden="true" />
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
@@ -1487,6 +1496,8 @@ export default function App() {
                 }}
                 canvasEnabled={canvasEnabled}
                 onToggleCanvas={(enabled) => setCanvasEnabled(enabled)}
+                glassMode={glassMode}
+                onGlassModeChange={setGlassMode}
                 crossfadeMs={crossfadeMs}
                 onCrossfadeMsChange={setCrossfadeMs}
                 crossfadeStyle={crossfadeStyle}
