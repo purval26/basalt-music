@@ -867,20 +867,27 @@ impl AuthBridgeState {
   window.__obsidianMonoBridge = true;
   var sent = false;
   var callbackBase = "https://{CALLBACK_HOST}/turnstile?";
+  try {{
+    console.log("[MonochromeBridge] init", location.href, "top=" + (window.top === window.self));
+  }} catch (_) {{}}
   function deliver(query) {{
     if (sent) return;
     sent = true;
     location.href = callbackBase + query;
   }}
+  function deliverToken(tok, source) {{
+    if (!tok) return false;
+    var s = String(tok).trim();
+    if (s.length < 20) return false;
+    try {{ console.log("[MonochromeBridge] token via", source, "len=" + s.length); }} catch (_) {{}}
+    deliver("token=" + encodeURIComponent(s));
+    return true;
+  }}
   function handle(data) {{
     if (!data || data.type !== "monochrome-challenge") return false;
-    console.log("[MonochromeBridge]", data.state, data.token ? "(token)" : "");
+    try {{ console.log("[MonochromeBridge]", data.state, data.token ? "(token)" : ""); }} catch (_) {{}}
     if (data.state === "done" && data.token) {{
-      var tok = String(data.token);
-      if (tok.length >= 10) {{
-        deliver("token=" + encodeURIComponent(tok));
-      }}
-      return true;
+      return deliverToken(data.token, "postMessage");
     }}
     if (data.state === "error") {{
       deliver("error=" + encodeURIComponent(String(data.message || "Verification failed, please try again.")));
@@ -904,6 +911,25 @@ impl AuthBridgeState {
       console.error("[MonochromeBridge] listener error", err);
     }}
   }}, true);
+  var poll = setInterval(function () {{
+    if (sent) {{ clearInterval(poll); return; }}
+    try {{
+      if (window.turnstile && typeof window.turnstile.getResponse === "function") {{
+        var tr = window.turnstile.getResponse();
+        if (deliverToken(tr, "turnstile.getResponse")) {{
+          clearInterval(poll);
+          return;
+        }}
+      }}
+    }} catch (_) {{}}
+    try {{
+      var el = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
+      if (el && el.value && deliverToken(el.value, "cf-turnstile-response")) {{
+        clearInterval(poll);
+        return;
+      }}
+    }} catch (_) {{}}
+  }}, 250);
 }})();"#
         );
 
