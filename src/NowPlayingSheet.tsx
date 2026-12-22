@@ -14,6 +14,11 @@ import {
   IconSparkle,
   IconVolume,
 } from "./Icons";
+import {
+  ObsidianGlassBadge,
+  ObsidianGlassButton,
+  ObsidianGlassTabs,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 type QueueEntryView = {
   entry: string;
@@ -108,21 +113,21 @@ export function NowPlayingSheet({
       </div>
 
       <div className="np-sheet-topbar">
-        <button className="np-sheet-dismiss" onClick={onClose} title="Close Now Playing (Esc)">
-          <IconChevronDown size={20} />
+        <ObsidianGlassButton onClick={onClose} title="Close Now Playing (Esc)">
+          <IconChevronDown size={18} />
           <span>Now Playing</span>
-        </button>
+        </ObsidianGlassButton>
 
         <div className="np-sheet-top-right">
-          {providerBadge && <span className="np-quality-pill">{providerBadge}</span>}
-          <button
-            className={`np-pill-btn${canvasEnabled && canvasUrl ? " active" : ""}`}
+          {providerBadge && <ObsidianGlassBadge>{providerBadge}</ObsidianGlassBadge>}
+          <ObsidianGlassButton
+            variant={canvasEnabled && canvasUrl ? "tinted" : "clear"}
             onClick={onToggleCanvas}
             title={canvasStatus.reason || "Toggle Spotify Canvas"}
           >
             <IconSparkle size={14} />
             <span>{canvasEnabled && canvasUrl ? "Canvas On" : "Canvas"}</span>
-          </button>
+          </ObsidianGlassButton>
         </div>
       </div>
 
@@ -217,15 +222,17 @@ export function NowPlayingSheet({
         </div>
 
         <div className="np-sheet-right">
-          <div className="np-side-tabs">
-            <button className={`np-side-tab${sideTab === "lyrics" ? " active" : ""}`} onClick={() => setSideTab("lyrics")}>
-              <IconLyrics size={15} />
-              <span>Lyrics</span>
-            </button>
-            <button className={`np-side-tab${sideTab === "queue" ? " active" : ""}`} onClick={() => setSideTab("queue")}>
-              <IconQueue size={15} />
-              <span>Up Next ({queueEntries.length})</span>
-            </button>
+          <div className="np-side-tabs" style={{ borderBottom: "none", padding: "12px 14px 4px" }}>
+            <ObsidianGlassTabs<"lyrics" | "queue">
+              aria-label="Now Playing side panel"
+              value={sideTab}
+              size="sm"
+              options={[
+                { value: "lyrics", label: "Lyrics", icon: <IconLyrics size={14} /> },
+                { value: "queue", label: `Up Next (${queueEntries.length})`, icon: <IconQueue size={14} /> },
+              ]}
+              onValueChange={setSideTab}
+            />
           </div>
 
           <div className="np-side-content">

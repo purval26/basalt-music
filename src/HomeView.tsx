@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
 import { IconPlay, IconSearch, IconUser } from "./Icons";
+import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
 
 type HistoryTrack = {
   video_id: string;
@@ -158,18 +159,20 @@ export function HomeView({
 
       {/* Empty State */}
       {!loading && shelves.length === 0 && (
-        <div className="home-empty-state">
-          <h2>Start listening</h2>
-          <p>Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to populate your Obsidian Home shelves.</p>
-          <div className="home-empty-actions">
-            <button className="obsidian-btn-primary" onClick={() => onGoSearch()}>
-              Explore Search
-            </button>
-            <button className="obsidian-btn-secondary" onClick={onGoLibrary}>
-              Open Local Library
-            </button>
+        <ObsidianGlassCard className="p-6">
+          <div className="home-empty-state" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+            <h2>Start listening</h2>
+            <p>Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to populate your Obsidian Home shelves.</p>
+            <div className="home-empty-actions">
+              <ObsidianGlassButton onClick={() => onGoSearch()}>
+                Explore Search
+              </ObsidianGlassButton>
+              <ObsidianGlassButton onClick={onGoLibrary}>
+                Open Local Library
+              </ObsidianGlassButton>
+            </div>
           </div>
-        </div>
+        </ObsidianGlassCard>
       )}
 
       {/* 1. HeroShelfSection — 0.92 aspect ratio, 18px corners, bottom gradient scrim */}

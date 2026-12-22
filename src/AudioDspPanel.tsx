@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
 
 export type SurroundMode = "off" | "traditional" | "front" | "wide";
 export type DbfbMode = "off" | "normal" | "high";
@@ -305,19 +306,19 @@ export function AudioDspPanel({
     : "";
 
   return (
-    <div className="jadoo-panel" aria-label="JadOO DSP and Output Engine">
-      <div className="jadoo-header">
-        <span className="eyebrow">JADOO DSP · OUTPUT ENGINE</span>
-        <button
-          className="secondary-button"
-          onClick={() => {
-            updateSettings(DEFAULT_JADOO);
-            updateNormGain(1.0);
-          }}
-        >
-          Reset DSP
-        </button>
-      </div>
+    <ObsidianGlassCard className="p-4">
+      <div className="jadoo-panel" aria-label="JadOO DSP and Output Engine" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+        <div className="jadoo-header">
+          <span className="eyebrow">JADOO DSP · OUTPUT ENGINE</span>
+          <ObsidianGlassButton
+            onClick={() => {
+              updateSettings(DEFAULT_JADOO);
+              updateNormGain(1.0);
+            }}
+          >
+            Reset DSP
+          </ObsidianGlassButton>
+        </div>
 
       <div className="jadoo-status-row">
         <span className="status-chip">
@@ -722,6 +723,7 @@ export function AudioDspPanel({
           )}
         </div>
       )}
-    </div>
+      </div>
+    </ObsidianGlassCard>
   );
 }

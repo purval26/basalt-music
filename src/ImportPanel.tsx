@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
 
 type ImportReconciliation = {
   source: number;
@@ -76,46 +77,46 @@ export function ImportPanel({ onImported }: Props) {
     : 0;
 
   return (
-    <section className="import-panel" aria-label="Import playlists">
-      <div className="import-panel-title">Playlist import</div>
-      <div className="path-row">
-        <input
-          value={spotifyUrl}
-          onChange={(e) => setSpotifyUrl(e.target.value)}
-          placeholder="Spotify playlist or album URL / URI"
-          disabled={busy !== null}
-        />
-        <button
-          className="secondary-button"
-          onClick={() => void runSpotifyImport()}
-          disabled={!spotifyUrl.trim() || busy !== null}
-        >
-          {busy === "spotify" ? "Importing…" : "Import Spotify"}
-        </button>
-      </div>
-      <div className="path-row">
-        <input
-          value={youtubeUrl}
-          onChange={(e) => setYoutubeUrl(e.target.value)}
-          placeholder="YouTube Music playlist URL or ID (PL… / VL…)"
-          disabled={busy !== null}
-        />
-        <button
-          className="secondary-button"
-          onClick={() => void runYoutubeImport()}
-          disabled={!youtubeUrl.trim() || busy !== null}
-        >
-          {busy === "youtube" ? "Importing…" : "Import YouTube"}
-        </button>
-      </div>
-      {error && <div className="import-status error">{error}</div>}
-      {lastResult && r && (
-        <div className="import-status">
-          <strong>{lastResult.playlistName}</strong> · imported {r.imported}/{r.source} · existing{" "}
-          {r.alreadyExisting} · unresolved {r.unresolved} · failed {r.failed} · unaccounted{" "}
-          {unaccounted}
+    <ObsidianGlassCard className="p-4">
+      <section className="import-panel" aria-label="Import playlists" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+        <div className="import-panel-title">Playlist import</div>
+        <div className="path-row">
+          <input
+            value={spotifyUrl}
+            onChange={(e) => setSpotifyUrl(e.target.value)}
+            placeholder="Spotify playlist or album URL / URI"
+            disabled={busy !== null}
+          />
+          <ObsidianGlassButton
+            onClick={() => void runSpotifyImport()}
+            disabled={!spotifyUrl.trim() || busy !== null}
+          >
+            {busy === "spotify" ? "Importing…" : "Import Spotify"}
+          </ObsidianGlassButton>
         </div>
-      )}
-    </section>
+        <div className="path-row">
+          <input
+            value={youtubeUrl}
+            onChange={(e) => setYoutubeUrl(e.target.value)}
+            placeholder="YouTube Music playlist URL or ID (PL… / VL…)"
+            disabled={busy !== null}
+          />
+          <ObsidianGlassButton
+            onClick={() => void runYoutubeImport()}
+            disabled={!youtubeUrl.trim() || busy !== null}
+          >
+            {busy === "youtube" ? "Importing…" : "Import YouTube"}
+          </ObsidianGlassButton>
+        </div>
+        {error && <div className="import-status error">{error}</div>}
+        {lastResult && r && (
+          <div className="import-status">
+            <strong>{lastResult.playlistName}</strong> · imported {r.imported}/{r.source} · existing{" "}
+            {r.alreadyExisting} · unresolved {r.unresolved} · failed {r.failed} · unaccounted{" "}
+            {unaccounted}
+          </div>
+        )}
+      </section>
+    </ObsidianGlassCard>
   );
 }

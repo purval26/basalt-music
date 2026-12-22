@@ -1,0 +1,235 @@
+import {
+  createContext,
+  useContext,
+  type ReactNode,
+} from "react";
+import { GlassBadge } from "./glass-badge";
+import { GlassButton, type GlassButtonSize } from "./glass-button";
+import { GlassCard } from "./glass-card";
+import { GlassTabs, type GlassTabOption } from "./glass-tabs";
+import { RangeSlider } from "./controls/RangeSlider";
+import { Switch } from "./controls/Switch";
+import type { GlassMode } from "./LiquidGlassSurface";
+
+const GlassModeContext = createContext<GlassMode>("liquid_glass");
+
+export function GlassModeProvider({
+  mode,
+  children,
+}: {
+  mode: GlassMode;
+  children: ReactNode;
+}) {
+  return (
+    <GlassModeContext.Provider value={mode}>
+      {children}
+    </GlassModeContext.Provider>
+  );
+}
+
+export function useGlassMode(): GlassMode {
+  return useContext(GlassModeContext);
+}
+
+export function ObsidianGlassCard({
+  children,
+  className = "",
+  tint,
+  blur,
+}: {
+  children: ReactNode;
+  className?: string;
+  tint?: number;
+  blur?: number;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassCard tint={tint} blur={blur} className={`w-full rounded-[22px] ${className}`}>
+        {children}
+      </GlassCard>
+    );
+  }
+  return <div className={`ps-card ps-card-${mode} ${className}`}>{children}</div>;
+}
+
+export function ObsidianGlassButton({
+  children,
+  className = "",
+  size = "sm",
+  variant = "clear",
+  onClick,
+  disabled,
+  title,
+  type = "button",
+  "aria-label": ariaLabel,
+}: {
+  children: ReactNode;
+  className?: string;
+  size?: GlassButtonSize;
+  variant?: "clear" | "tinted";
+  onClick?: () => void;
+  disabled?: boolean;
+  title?: string;
+  type?: "button" | "submit" | "reset";
+  "aria-label"?: string;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassButton
+        type={type}
+        size={size}
+        material={variant}
+        disabled={disabled}
+        title={title}
+        aria-label={ariaLabel}
+        onClick={onClick}
+        className={className}
+      >
+        {children}
+      </GlassButton>
+    );
+  }
+  return (
+    <button
+      type={type}
+      disabled={disabled}
+      title={title}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      className={`ps-fallback-btn ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function ObsidianGlassTabs<T extends string>({
+  value,
+  options,
+  onValueChange,
+  "aria-label": ariaLabel,
+  size = "sm",
+  className = "",
+}: {
+  value: T;
+  options: readonly GlassTabOption<T>[];
+  onValueChange: (value: T) => void;
+  "aria-label": string;
+  size?: "sm" | "md" | "lg";
+  className?: string;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassTabs<T>
+        aria-label={ariaLabel}
+        size={size}
+        value={value}
+        options={options}
+        onValueChange={onValueChange}
+        className={className}
+      />
+    );
+  }
+  return (
+    <div className={`ps-fallback-tabs ${className}`} role="radiogroup" aria-label={ariaLabel}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          className={value === o.value ? "active" : ""}
+          onClick={() => onValueChange(o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ObsidianGlassBadge({
+  children,
+  className = "",
+}: {
+  children: string;
+  className?: string;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return <GlassBadge className={className}>{children}</GlassBadge>;
+  }
+  return <span className={`ps-badge active ${className}`}>{children}</span>;
+}
+
+export function ObsidianGlassSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return <Switch checked={checked} onChange={onChange} label="" theme="dark" size="sm" />;
+  }
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`ps-fallback-switch${checked ? " on" : ""}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span />
+    </button>
+  );
+}
+
+export function ObsidianGlassSlider({
+  value,
+  min,
+  max,
+  step = 1,
+  label,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  label: string;
+  onChange: (next: number) => void;
+}) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <RangeSlider
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        label={label}
+        theme="dark"
+        size="sm"
+        onChange={onChange}
+      />
+    );
+  }
+  return (
+    <input
+      type="range"
+      className="obsidian-range"
+      aria-label={label}
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+    />
+  );
+}

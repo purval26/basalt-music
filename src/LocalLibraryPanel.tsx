@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
 
 type LocalAudioEntry = {
   path: string;
@@ -94,34 +95,35 @@ export function LocalLibraryPanel({ onPlayLocalFile }: Props) {
           placeholder="C:\Users\You\Music"
           spellCheck={false}
         />
-        <button
-          className="primary-button"
+        <ObsidianGlassButton
           onClick={() => void scanFolder()}
           disabled={!folderPath.trim() || scanning}
         >
           {scanning ? "Scanning…" : "Scan Folder"}
-        </button>
+        </ObsidianGlassButton>
       </div>
       {error && <p className="error-message">{error}</p>}
       {tagStatus && <p className="import-status">{tagStatus}</p>}
 
       {editing && (
-        <div className="glass-card tag-editor-box">
-          <strong>Edit Tags · {editing.extension.toUpperCase()}</strong>
-          <div className="tag-editor-grid">
-            <input value={tagTitle} onChange={(e) => setTagTitle(e.target.value)} placeholder="Title" />
-            <input value={tagArtist} onChange={(e) => setTagArtist(e.target.value)} placeholder="Artist" />
-            <input value={tagAlbum} onChange={(e) => setTagAlbum(e.target.value)} placeholder="Album" />
+        <ObsidianGlassCard className="p-4">
+          <div className="tag-editor-box" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+            <strong>Edit Tags · {editing.extension.toUpperCase()}</strong>
+            <div className="tag-editor-grid">
+              <input value={tagTitle} onChange={(e) => setTagTitle(e.target.value)} placeholder="Title" />
+              <input value={tagArtist} onChange={(e) => setTagArtist(e.target.value)} placeholder="Artist" />
+              <input value={tagAlbum} onChange={(e) => setTagAlbum(e.target.value)} placeholder="Album" />
+            </div>
+            <div className="entity-detail-actions">
+              <ObsidianGlassButton onClick={() => void saveTags()}>
+                Save Tags
+              </ObsidianGlassButton>
+              <ObsidianGlassButton onClick={() => setEditing(null)}>
+                Cancel
+              </ObsidianGlassButton>
+            </div>
           </div>
-          <div className="entity-detail-actions">
-            <button className="primary-button" onClick={() => void saveTags()}>
-              Save Tags
-            </button>
-            <button className="secondary-button" onClick={() => setEditing(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
+        </ObsidianGlassCard>
       )}
 
       {entries.length === 0 ? (

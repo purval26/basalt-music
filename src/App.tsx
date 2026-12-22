@@ -18,6 +18,7 @@ import {
   useLiquidGlassPointer,
   type GlassMode,
 } from "@/components/liquid-glass/LiquidGlassSurface";
+import { GlassModeProvider } from "@/components/liquid-glass/ObsidianGlass";
 import {
   IconClose,
   IconDownload,
@@ -1001,8 +1002,9 @@ export default function App() {
     : -1;
 
   return (
-    <div className="obsidian-app" data-glass-mode={glassMode}>
-      {glassMode === "liquid_glass" && <LiquidGlassDefs />}
+    <GlassModeProvider mode={glassMode}>
+      <div className="obsidian-app" data-glass-mode={glassMode}>
+        {glassMode === "liquid_glass" && <LiquidGlassDefs />}
       <div className={`ambient-aura${snapshot.state === "playing" ? " playing" : ""}`} aria-hidden="true" />
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
@@ -2051,6 +2053,7 @@ export default function App() {
         formatTime={formatTime}
         onDirectSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
       />
-    </div>
+      </div>
+    </GlassModeProvider>
   );
 }
