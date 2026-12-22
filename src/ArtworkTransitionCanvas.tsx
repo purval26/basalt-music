@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { createSketchWaveController } from "./sketchWaveShader";
 
 export type TrackTransitionStyle = "shatter" | "sketch" | "classic";
 
@@ -539,7 +540,75 @@ export function ArtworkTransitionCanvas({
         return;
       }
 
-      // SKETCH WAVE (4-stage port of SketchArtworkTransition.kt)
+      // SKETCH WAVE (4-stage exact WebGL port of CINEMATIC_PENCIL_WAVE_AGSL, 2D fallback)
+      const inCanvas = document.createElement("canvas");
+      inCanvas.width = w;
+      inCanvas.height = h;
+      const inCtx = inCanvas.getContext("2d");
+      if (inCtx) drawCoverImage(inCtx, toImg, w, h);
+
+      const glWave = inCtx ? createSketchWaveController(w, h) : null;
+      const totalMs = isMini
+        ? SHATTER_WAVE_MATH.RAPID_DURATION_MS
+        : SKETCH_TRANSITION_TIMELINE.MASTER_DURATION_MS;
+      const uDir = direction === "LEFT_TO_RIGHT" ? -1.0 : 1.0;
+
+      if (glWave) {
+        const s1 = SKETCH_TRANSITION_TIMELINE.STAGE1_FRACTION;
+        const s2 = SKETCH_TRANSITION_TIMELINE.STAGE2_FRACTION;
+        const s3 = SKETCH_TRANSITION_TIMELINE.STAGE3_FRACTION;
+        const s4 = SKETCH_TRANSITION_TIMELINE.STAGE4_HOLD_FRACTION;
+        const startTime = performance.now();
+
+        const tickGl = (now: number) => {
+          if (cancelled) {
+            glWave.dispose();
+            return;
+          }
+          const rawP = Math.min(1, (now - startTime) / totalMs);
+          ctx.clearRect(0, 0, w, h);
+
+          if (rawP < s1) {
+            // Stage 1 (0..680ms): uMode = 0 (outgoing vivid -> outgoing pencil sketch via prism wave)
+            const p = rawP / s1;
+            if (glWave.render(outCanvas, p, 0, uDir, 0.14, 0.55)) {
+              ctx.drawImage(glWave.canvas, 0, 0);
+            }
+          } else if (rawP < s2) {
+            // Stage 2 (680..1220ms): uMode = 1 (outgoing sketch wipes out) & uMode = 2 (incoming sketch wipes in)
+            const p = (rawP - s1) / (s2 - s1);
+            if (glWave.render(outCanvas, p, 1, uDir, 0.14, 0.45)) {
+              ctx.drawImage(glWave.canvas, 0, 0);
+            }
+            if (glWave.render(inCanvas, p, 2, uDir, 0.14, 0.45)) {
+              ctx.drawImage(glWave.canvas, 0, 0);
+            }
+          } else if (rawP < s3) {
+            // Stage 3 (1220..1980ms): uMode = 3 (directional-radial watercolor & light bloom -> vivid incoming)
+            const p = easeInOutCubic((rawP - s2) / (s3 - s2));
+            if (glWave.render(inCanvas, p, 3, uDir, 0.14, 0.45)) {
+              ctx.drawImage(glWave.canvas, 0, 0);
+            }
+          } else if (rawP < s4) {
+            // Stage 4 hold (1980..2160ms): crisp vivid incoming cover
+            ctx.drawImage(inCanvas, 0, 0);
+          } else {
+            // Final settle tail (2160..2900ms)
+            ctx.drawImage(inCanvas, 0, 0);
+          }
+
+          if (rawP < 1) {
+            rafId = requestAnimationFrame(tickGl);
+          } else {
+            glWave.dispose();
+            onDoneRef.current();
+          }
+        };
+        rafId = requestAnimationFrame(tickGl);
+        return;
+      }
+
+      // 2D Canvas fallback when WebGL is unavailable
       const outSketch = buildGraphiteSketchCanvas(fromImg, w, h);
       const inSketch = buildGraphiteSketchCanvas(toImg, w, h);
       if (cancelled || !outSketch || !inSketch) {
@@ -547,9 +616,6 @@ export function ArtworkTransitionCanvas({
         return;
       }
 
-      const totalMs = isMini
-        ? SHATTER_WAVE_MATH.RAPID_DURATION_MS
-        : SKETCH_TRANSITION_TIMELINE.MASTER_DURATION_MS;
       const startTime = performance.now();
 
       const buildWavePath = (ctx2: CanvasRenderingContext2D, prog: number) => {

@@ -119,47 +119,48 @@ function SweptVoiceLine({
               : "none";
 
         return (
-          <span
-            key={`${word.startMs}-${wi}`}
-            className="dl-word"
-            style={{
-              transform:
-                lift > 0.05 || holdScale > 1.002
-                  ? `translateY(${-lift.toFixed(2)}px) scale(${holdScale.toFixed(3)})`
-                  : undefined,
-            }}
-          >
-            {/* 1. Dim unsung base */}
+          <span key={`${word.startMs}-${wi}`}>
             <span
-              className="dl-word-dim"
-              style={{ color: `rgba(255, 255, 255, ${dimAlpha})` }}
-            >
-              {wText}
-            </span>
-            {/* 2. Bright sung overlay with feathered horizontal karaoke wipe + sustained note glow */}
-            <span
-              className="dl-word-lit"
-              aria-hidden="true"
+              className="dl-word"
               style={{
-                textShadow,
-                maskImage:
-                  pct <= 0
-                    ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
-                    : pct >= 100
-                      ? "none"
-                      : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
-                WebkitMaskImage:
-                  pct <= 0
-                    ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
-                    : pct >= 100
-                      ? "none"
-                      : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
-                opacity: pct <= 0 ? 0 : 1,
-                // Keep subtle fallback cue for very long sweeps
-                ['--sweep' as string]: `${sweepPct}%`,
+                transform:
+                  lift > 0.05 || holdScale > 1.002
+                    ? `translateY(${-lift.toFixed(2)}px) scale(${holdScale.toFixed(3)})`
+                    : undefined,
               }}
             >
-              {wText}
+              {/* 1. Dim unsung base */}
+              <span
+                className="dl-word-dim"
+                style={{ color: `rgba(255, 255, 255, ${dimAlpha})` }}
+              >
+                {wText}
+              </span>
+              {/* 2. Bright sung overlay with feathered horizontal karaoke wipe + sustained note glow */}
+              <span
+                className="dl-word-lit"
+                aria-hidden="true"
+                style={{
+                  textShadow,
+                  maskImage:
+                    pct <= 0
+                      ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
+                      : pct >= 100
+                        ? "none"
+                        : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
+                  WebkitMaskImage:
+                    pct <= 0
+                      ? "linear-gradient(90deg, transparent 0%, transparent 100%)"
+                      : pct >= 100
+                        ? "none"
+                        : `linear-gradient(90deg, #fff ${pct}%, transparent ${gradEnd}%)`,
+                  opacity: pct <= 0 ? 0 : 1,
+                  // Keep subtle fallback cue for very long sweeps
+                  ["--sweep" as string]: `${sweepPct}%`,
+                }}
+              >
+                {wText}
+              </span>
             </span>
             {wi < words.length - 1 ? " " : ""}
           </span>
