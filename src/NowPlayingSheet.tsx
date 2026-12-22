@@ -944,8 +944,8 @@ export function NowPlayingSheet({
         {isLyricsVisible && (
           <ObsidianGlassCard
             className="np-sheet-right"
-            tint={0.58}
-            blur={16}
+            tint={0.04}
+            blur={14}
             style={{
               opacity: lyricsProgress,
               transform: `translate3d(${((1 - lyricsProgress) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, lyricsProgress).toFixed(3)})`,

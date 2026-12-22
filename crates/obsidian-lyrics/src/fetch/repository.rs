@@ -7,10 +7,15 @@ use tokio::task::JoinHandle;
 
 use crate::fetch::better_lyrics::BetterLyrics;
 use crate::fetch::bini_lyrics::{BiniLyrics, Hit as BiniHit};
+use crate::fetch::genius::Genius;
 use crate::fetch::http::SharedDocuments;
+use crate::fetch::kugou::KuGou;
 use crate::fetch::lrc_red::LrcRed;
 use crate::fetch::lrclib::LrcLib;
 use crate::fetch::lyrics_plus::LyricsPlus;
+use crate::fetch::megalobiz::Megalobiz;
+use crate::fetch::musixmatch::Musixmatch;
+use crate::fetch::paxsenix::PaxSenix;
 use crate::fetch::query::{artist_for_lyrics_search, for_lyrics_search};
 use crate::fetch::unison::Unison;
 use crate::fetch::youtube_lyrics::{YouTubeMusicLyrics, YouTubeTranscriptLyrics};
@@ -87,12 +92,17 @@ pub const SUPPORTED_SOURCES: &[LyricsSource] = &[
     LyricsSource::LrcRed,
     LyricsSource::BetterLyrics,
     LyricsSource::BetterLyricsPortato,
+    LyricsSource::Paxsenix,
     LyricsSource::LyricsPlus,
     LyricsSource::BiniLyrics,
+    LyricsSource::Unison,
+    LyricsSource::Musixmatch,
+    LyricsSource::Kugou,
     LyricsSource::YoutubeTranscript,
     LyricsSource::YoutubeMusic,
-    LyricsSource::Unison,
     LyricsSource::Lrclib,
+    LyricsSource::Megalobiz,
+    LyricsSource::Genius,
 ];
 
 /// Multi-provider lyrics resolver mirroring `LyricsRepository.kt`.
@@ -330,7 +340,12 @@ async fn fetch_one(
         }
         LyricsSource::YoutubeTranscript => YouTubeTranscriptLyrics::lyrics(video_id).await,
         LyricsSource::YoutubeMusic => YouTubeMusicLyrics::lyrics(video_id).await,
+        LyricsSource::Paxsenix => PaxSenix::lyrics(title, artist, duration_ms).await,
         LyricsSource::Unison => Unison::lyrics(title, artist, duration_ms, album).await,
+        LyricsSource::Musixmatch => Musixmatch::lyrics(title, artist, duration_ms).await,
+        LyricsSource::Kugou => KuGou::lyrics(title, artist, duration_ms, album).await,
+        LyricsSource::Megalobiz => Megalobiz::lyrics(title, artist).await,
+        LyricsSource::Genius => Genius::lyrics(title, artist).await,
         LyricsSource::Lrclib => LrcLib::lyrics(title, artist, duration_ms).await,
         _ => None,
     }

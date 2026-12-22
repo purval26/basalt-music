@@ -53,9 +53,15 @@ export const SUPPORTED_LYRICS_SOURCES: LyricsSource[] = [
   "BINI_LYRICS",
   "BETTER_LYRICS",
   "BETTER_LYRICS_PORTATO",
+  "PAXSENIX",
   "LYRICS_PLUS",
+  "UNISON",
+  "MUSIXMATCH",
+  "KUGOU",
   "LRCLIB",
   "YOUTUBE_TRANSCRIPT",
+  "MEGALOBIZ",
+  "GENIUS",
 ];
 
 export function formatLyricsSource(source: LyricsSource): string {
@@ -70,6 +76,18 @@ export function formatLyricsSource(source: LyricsSource): string {
       return "Portato";
     case "LYRICS_PLUS":
       return "LyricsPlus";
+    case "PAXSENIX":
+      return "PaxSenix";
+    case "UNISON":
+      return "Unison";
+    case "MUSIXMATCH":
+      return "Musixmatch";
+    case "KUGOU":
+      return "KuGou";
+    case "MEGALOBIZ":
+      return "Megalobiz";
+    case "GENIUS":
+      return "Genius";
     case "LRCLIB":
       return "LRCLIB";
     case "YOUTUBE_TRANSCRIPT":
