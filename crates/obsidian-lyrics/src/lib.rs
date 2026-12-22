@@ -5,6 +5,8 @@ pub mod lrc;
 pub mod models;
 pub mod provider;
 pub mod runs;
+pub mod translation;
+pub mod translation_languages;
 pub mod ttml;
 
 pub use clock::AnchorClock;
@@ -21,6 +23,10 @@ pub use models::{
 };
 pub use provider::{parse as parse_provider_lyrics, parse_document as parse_provider_document};
 pub use runs::{words_from_runs, TimedRun};
+pub use translation::{LyricsTranslator, TranslationResult};
+pub use translation_languages::{
+    translation_language_name, TranslationLanguage, TRANSLATION_LANGUAGES,
+};
 pub use ttml::{parse as parse_ttml, parse_document as parse_ttml_document, parse_time};
 
 #[cfg(test)]
