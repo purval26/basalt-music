@@ -68,6 +68,107 @@ function formatCodec(stats: NerdStatsSnapshot | null, isLossless: boolean): stri
   return isLossless ? "FLAC" : "OPUS";
 }
 
+/**
+ * Exact port of reference-android `NerdStats.kt` + `PlaybackQualityLabel.kt`
+ * tier classification and badge label priority.
+ */
+function resolvePlaybackQuality(
+  stats: NerdStatsSnapshot | null,
+  providerBadge: string | null,
+  fallbackLabel: string,
+) {
+  const mime = stats?.mimeType?.toLowerCase() ?? "";
+  const codec = stats?.codec?.toLowerCase() ?? "";
+  const badgeStr = providerBadge ?? "";
+  const badgeKbpsMatch = badgeStr.match(/(\d+)\s*kbps/i);
+  const parsedBadgeKbps = badgeKbpsMatch ? Number(badgeKbpsMatch[1]) : 0;
+
+  const isDolbyAtmos =
+    Boolean(stats?.isDolbyAtmos) ||
+    mime.includes("eac3-joc") ||
+    mime.includes("eac3") ||
+    mime.includes("ac4") ||
+    mime.includes("true-hd") ||
+    codec.includes("ec-3") ||
+    codec.includes("eac3") ||
+    /atmos/i.test(badgeStr);
+
+  const isLossless =
+    !isDolbyAtmos &&
+    (Boolean(stats?.isLossless) ||
+      mime.includes("flac") ||
+      mime.includes("alac") ||
+      mime.includes("wav") ||
+      mime.includes("pcm") ||
+      codec.includes("flac") ||
+      codec.includes("alac") ||
+      codec.includes("pcm") ||
+      /lossless|hi-res|flac/i.test(badgeStr));
+
+  const resolvedBitDepth = stats?.bitDepth ?? null;
+  const sampleRateHz = stats?.sampleRateHz ?? (isLossless ? 44_100 : 48_000);
+
+  const isHiRes =
+    Boolean(stats?.isHiRes) ||
+    (isLossless && ((resolvedBitDepth ?? 0) > 16 || sampleRateHz > 48_000));
+
+  const bitrateKbps =
+    stats?.bitrateKbps && stats.bitrateKbps > 0 ? stats.bitrateKbps : parsedBadgeKbps;
+
+  const isHiQuality = !isLossless && !isDolbyAtmos && bitrateKbps >= 256;
+  const isMediumQuality =
+    !isLossless && !isDolbyAtmos && bitrateKbps >= 96 && bitrateKbps <= 255;
+
+  // Exact priority order from PlaybackQualityLabel.kt:84-156
+  let label: string;
+  if (isDolbyAtmos) {
+    label = "Dolby Atmos";
+  } else if (isHiRes) {
+    label = "Hi-Res Lossless";
+  } else if (isLossless) {
+    label = "Lossless";
+  } else if (isHiQuality) {
+    label = "High Quality";
+  } else if (isMediumQuality) {
+    label = "Standard";
+  } else if (stats?.qualityBadge && stats.qualityBadge !== "Idle") {
+    label = stats.qualityBadge === "Medium Quality" ? "Standard" : stats.qualityBadge;
+  } else if (/high/i.test(badgeStr)) {
+    label = "High Quality";
+  } else if (/medium/i.test(badgeStr)) {
+    label = "Medium Quality";
+  } else if (/low|data\s*saver/i.test(badgeStr)) {
+    label = "Data Saver";
+  } else {
+    label = fallbackLabel || "Standard";
+  }
+
+  const tierTitle = isHiRes
+    ? "HI-RES LOSSLESS"
+    : isLossless
+    ? "LOSSLESS AUDIO"
+    : isDolbyAtmos
+    ? "DOLBY ATMOS"
+    : isHiQuality
+    ? "HIGH QUALITY"
+    : "STANDARD QUALITY";
+
+  const hasSweepGlow = isDolbyAtmos || isHiRes || isLossless;
+
+  return {
+    isDolbyAtmos,
+    isLossless,
+    isHiRes,
+    isHiQuality,
+    resolvedBitDepth,
+    sampleRateHz,
+    bitrateKbps,
+    label,
+    tierTitle,
+    hasSweepGlow,
+  };
+}
+
 function PipelineRow({
   label,
   value,
@@ -95,8 +196,9 @@ export function StreamInfoPopover({
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<NerdStatsSnapshot | null>(null);
 
+  // Always fetch NerdStats when track or provider changes so the badge itself
+  // uses exact reference classification rather than a hardcoded fallback.
   useEffect(() => {
-    if (!open) return;
     let active = true;
     const loadStats = () => {
       void invoke<NerdStatsSnapshot>("get_nerd_stats")
@@ -106,37 +208,17 @@ export function StreamInfoPopover({
         .catch(() => {});
     };
     loadStats();
-    const timer = window.setInterval(loadStats, 1500);
+    const retryTimer = window.setTimeout(loadStats, 600);
+    const intervalMs = open ? 1500 : 4000;
+    const poll = window.setInterval(loadStats, intervalMs);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(retryTimer);
+      window.clearInterval(poll);
     };
-  }, [open, trackKey]);
+  }, [open, trackKey, providerBadge]);
 
-  const isLossless =
-    Boolean(stats?.isLossless) ||
-    Boolean(providerBadge && /lossless|hi-res|flac/i.test(providerBadge));
-  const resolvedBitDepth = stats?.bitDepth ?? null;
-  const sampleRateHz = stats?.sampleRateHz ?? (isLossless ? 44_100 : 48_000);
-  const isHiRes =
-    Boolean(stats?.isHiRes) ||
-    (isLossless && ((resolvedBitDepth ?? 0) > 16 || sampleRateHz > 48_000));
-  const isDolbyAtmos =
-    Boolean(stats?.isDolbyAtmos) || Boolean(providerBadge && /atmos/i.test(providerBadge));
-  const isHighQuality =
-    !isLossless &&
-    !isDolbyAtmos &&
-    ((stats?.bitrateKbps ?? 0) >= 256 || Boolean(providerBadge && /high/i.test(providerBadge)));
-
-  const tierTitle = isHiRes
-    ? "HI-RES LOSSLESS"
-    : isLossless
-    ? "LOSSLESS AUDIO"
-    : isDolbyAtmos
-    ? "DOLBY ATMOS"
-    : isHighQuality
-    ? "HIGH QUALITY"
-    : "STANDARD QUALITY";
+  const quality = resolvePlaybackQuality(stats, providerBadge, qualityLabel);
 
   const rawSource =
     stats?.sourceName || (isLocalTrack ? "Local File" : providerBadge || "YouTube Music");
@@ -146,22 +228,24 @@ export function StreamInfoPopover({
     ? `${rawSource} (Buffering…)`
     : rawSource;
 
-  const codec = formatCodec(stats, isLossless);
-  const bitDepth = isDolbyAtmos
+  const codec = formatCodec(stats, quality.isLossless);
+  const bitDepth = quality.isDolbyAtmos
     ? "Object-Based Spatial Audio"
-    : isHiRes
-    ? `${resolvedBitDepth ?? 24}-bit (Studio Master)`
-    : isLossless
-    ? `${resolvedBitDepth ?? 16}-bit (CD Quality)`
+    : quality.isHiRes
+    ? `${quality.resolvedBitDepth ?? 24}-bit (Studio Master)`
+    : quality.isLossless
+    ? `${quality.resolvedBitDepth ?? 16}-bit (CD Quality)`
     : "Lossy (Compressed Stream)";
-  const sampleRate = formatSampleRate(sampleRateHz);
+  const sampleRate = formatSampleRate(quality.sampleRateHz);
   const channelCount = stats?.channels ?? 2;
-  const measuredKbps = stats?.bitrateKbps && stats.bitrateKbps > 0 ? stats.bitrateKbps : null;
-  const bitrate = isHiRes
+  const measuredKbps = quality.bitrateKbps > 0 ? quality.bitrateKbps : null;
+  const bitrate = quality.isHiRes
     ? measuredKbps
       ? `${measuredKbps} kbps (VBR FLAC)`
-      : `~${Math.round(((sampleRateHz * (resolvedBitDepth ?? 24) * channelCount) / 1000) / 2)} kbps (VBR Studio FLAC)`
-    : isLossless
+      : `~${Math.round(
+          ((quality.sampleRateHz * (quality.resolvedBitDepth ?? 24) * channelCount) / 1000) / 2,
+        )} kbps (VBR Studio FLAC)`
+    : quality.isLossless
     ? measuredKbps
       ? `${measuredKbps} kbps (Lossless)`
       : "~920 kbps (VBR Lossless)"
@@ -172,32 +256,34 @@ export function StreamInfoPopover({
   const decoderLabel =
     stats?.decoderName && stats.decoderName.trim()
       ? stats.decoderName
-      : isLossless
+      : quality.isLossless
       ? "Symphonia FLAC Decoder"
       : "Symphonia Audio Decoder";
 
-  const signalVerdict = isHiRes
+  const signalVerdict = quality.isHiRes
     ? "● Hi-Res Lossless Pipeline"
-    : isLossless
+    : quality.isLossless
     ? "● Lossless PCM Pipeline"
-    : isDolbyAtmos
+    : quality.isDolbyAtmos
     ? "● Spatial Audio Stream"
-    : isHighQuality
+    : quality.isHiQuality
     ? "High-Quality Compressed Stream"
     : "Standard Desktop Audio Output";
 
-  const triggerLabel = isBuffering ? "Buffering…" : qualityLabel;
+  const triggerLabel = isBuffering ? "Buffering…" : quality.label;
 
   return (
     <ObsidianGlassDialog open={open} onOpenChange={setOpen}>
       <ObsidianGlassDialogTrigger asChild>
         <button
           type="button"
-          className={`np-quality-trigger${isBuffering ? " is-buffering" : ""}`}
+          className={`np-quality-trigger${isBuffering ? " is-buffering" : ""}${
+            quality.hasSweepGlow && !isBuffering ? " is-lossless-glow" : ""
+          }`}
           aria-label={`Audio pipeline info: ${triggerLabel}`}
           title="Inspect audio stream pipeline"
         >
-          {triggerLabel}
+          <span>{triggerLabel}</span>
         </button>
       </ObsidianGlassDialogTrigger>
 
@@ -208,10 +294,10 @@ export function StreamInfoPopover({
           </ObsidianGlassDialogTitle>
           <span
             className={`np-pipeline-tier${
-              isHiRes || isLossless || isDolbyAtmos ? " is-lossless" : ""
+              quality.isHiRes || quality.isLossless || quality.isDolbyAtmos ? " is-lossless" : ""
             }`}
           >
-            {tierTitle}
+            {quality.tierTitle}
           </span>
         </div>
         <ObsidianGlassDialogDescription className="np-pipeline-desc">
@@ -249,7 +335,7 @@ export function StreamInfoPopover({
             <PipelineRow
               label="Signal Verdict"
               value={signalVerdict}
-              highlight={isLossless || isHiRes}
+              highlight={quality.isLossless || quality.isHiRes}
             />
           </section>
         </div>
