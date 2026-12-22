@@ -1237,9 +1237,9 @@ impl MusicProvider for YouTubeProvider {
     async fn get_radio_tracks(
         &self,
         video_id: &str,
-        continuation_token: Option<&str>,
+        continuation: Option<&str>,
     ) -> Result<SearchPage, ProviderError> {
-        let body = if let Some(tok) = continuation_token.filter(|t| !t.trim().is_empty()) {
+        let body = if let Some(tok) = continuation.filter(|t| !t.trim().is_empty()) {
             serde_json::json!({ "continuation": tok })
         } else {
             serde_json::json!({
@@ -1254,10 +1254,10 @@ impl MusicProvider for YouTubeProvider {
         let mut results = Vec::new();
         let mut seen = std::collections::HashSet::new();
         collect_radio_panel_items(&json, &mut results, &mut seen);
-        let continuation_token = continuation_token(&json);
+        let next_token = self::continuation_token(&json);
         Ok(SearchPage {
             results,
-            continuation_token,
+            continuation_token: next_token,
             spell_correction: None,
         })
     }
