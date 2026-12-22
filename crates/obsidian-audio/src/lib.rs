@@ -5,6 +5,8 @@ pub mod dsp;
 mod engine;
 pub mod flac;
 pub mod flac_cache;
+pub mod local_scanner;
+pub use local_scanner::{infer_artist_title_from_stem, is_supported_audio_extension, scan_local_folder, LocalAudioEntry};
 pub mod output_policy;
 mod mixer;
 mod processor;

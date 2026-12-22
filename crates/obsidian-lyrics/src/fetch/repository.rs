@@ -12,6 +12,7 @@ use crate::fetch::lrc_red::LrcRed;
 use crate::fetch::lrclib::LrcLib;
 use crate::fetch::lyrics_plus::LyricsPlus;
 use crate::fetch::query::{artist_for_lyrics_search, for_lyrics_search};
+use crate::fetch::unison::Unison;
 use crate::fetch::youtube_lyrics::{YouTubeMusicLyrics, YouTubeTranscriptLyrics};
 use crate::models::{LyricLine, LyricsSource};
 
@@ -90,6 +91,7 @@ pub const SUPPORTED_SOURCES: &[LyricsSource] = &[
     LyricsSource::BiniLyrics,
     LyricsSource::YoutubeTranscript,
     LyricsSource::YoutubeMusic,
+    LyricsSource::Unison,
     LyricsSource::Lrclib,
 ];
 
@@ -328,6 +330,7 @@ async fn fetch_one(
         }
         LyricsSource::YoutubeTranscript => YouTubeTranscriptLyrics::lyrics(video_id).await,
         LyricsSource::YoutubeMusic => YouTubeMusicLyrics::lyrics(video_id).await,
+        LyricsSource::Unison => Unison::lyrics(title, artist, duration_ms, album).await,
         LyricsSource::Lrclib => LrcLib::lyrics(title, artist, duration_ms).await,
         _ => None,
     }

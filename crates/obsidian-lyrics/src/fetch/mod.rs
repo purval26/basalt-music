@@ -6,6 +6,7 @@ pub mod lrclib;
 pub mod lyrics_plus;
 pub mod query;
 pub mod repository;
+pub mod unison;
 pub mod youtube_lyrics;
 
 pub use better_lyrics::BetterLyrics;
@@ -16,4 +17,5 @@ pub use lrclib::LrcLib;
 pub use lyrics_plus::LyricsPlus;
 pub use query::{artist_for_lyrics_search, for_lyrics_search};
 pub use repository::{LyricsRepository, LyricsRequest, LyricsResult, SUPPORTED_SOURCES};
+pub use unison::Unison;
 pub use youtube_lyrics::{YouTubeMusicLyrics, YouTubeTranscriptLyrics};

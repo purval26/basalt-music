@@ -888,6 +888,7 @@ async fn preview_spotify_import(url: String) -> Result<ScrapedSpotifyResult, Str
 async fn import_spotify_playlist(
     url: String,
     playlist_name: Option<String>,
+    target_playlist_id: Option<i64>,
     db: State<'_, Database>,
     providers: State<'_, ProviderState>,
 ) -> Result<PlaylistImportResult, String> {
@@ -898,7 +899,15 @@ async fn import_spotify_playlist(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| scraped.title.clone());
-    let playlist = db.create_playlist(&final_name).map_err(|e| e.to_string())?;
+    let playlist = if let Some(existing_id) = target_playlist_id {
+        db.list_playlists()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == existing_id)
+            .ok_or_else(|| format!("Playlist {existing_id} not found"))?
+    } else {
+        db.create_playlist(&final_name).map_err(|e| e.to_string())?
+    };
     let existing_tracks = db
         .get_playlist_tracks(playlist.id)
         .map_err(|e| e.to_string())?;
@@ -971,6 +980,7 @@ async fn import_spotify_playlist(
 async fn import_youtube_playlist(
     browse_id_or_url: String,
     playlist_name: Option<String>,
+    target_playlist_id: Option<i64>,
     db: State<'_, Database>,
     providers: State<'_, ProviderState>,
 ) -> Result<PlaylistImportResult, String> {
@@ -990,7 +1000,15 @@ async fn import_youtube_playlist(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| detail.title.clone());
-    let playlist = db.create_playlist(&final_name).map_err(|e| e.to_string())?;
+    let playlist = if let Some(existing_id) = target_playlist_id {
+        db.list_playlists()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == existing_id)
+            .ok_or_else(|| format!("Playlist {existing_id} not found"))?
+    } else {
+        db.create_playlist(&final_name).map_err(|e| e.to_string())?
+    };
     let existing_tracks = db
         .get_playlist_tracks(playlist.id)
         .map_err(|e| e.to_string())?;
@@ -1039,6 +1057,23 @@ async fn import_youtube_playlist(
         playlist_name: playlist.name,
         reconciliation: rec,
     })
+}
+
+#[tauri::command]
+async fn scan_local_music_folder(
+    folder_path: String,
+    max_files: Option<usize>,
+) -> Result<Vec<obsidian_audio::LocalAudioEntry>, String> {
+    let trimmed = folder_path.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Folder path cannot be empty.".to_owned());
+    }
+    let limit = max_files.unwrap_or(500).clamp(1, 5_000);
+    tokio::task::spawn_blocking(move || {
+        obsidian_audio::scan_local_folder(std::path::Path::new(&trimmed), limit)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2298,6 +2333,8 @@ fn set_provider_config(
 #[tauri::command]
 async fn refresh_monochrome_session(
     token: String,
+    db: State<'_, Database>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
 ) -> Result<String, String> {
     dev_log!("IPC Monochrome session refresh requested");
@@ -2324,7 +2361,11 @@ async fn refresh_monochrome_session(
         .config
         .write()
         .map_err(|_| "provider config unavailable")? = config;
-    dev_log!("Monochrome session refreshed and provider resolver rebuilt");
+    let _ = auth_bridge::save_persisted_auth(
+        &auth_bridge::auth_state_path(db.data_dir()),
+        &auth.export_persisted(Some(session.clone())),
+    );
+    dev_log!("Monochrome session refreshed, persisted, and provider resolver rebuilt");
     Ok(session)
 }
 
@@ -3076,6 +3117,7 @@ pub fn run() {
             preview_spotify_import,
             import_spotify_playlist,
             import_youtube_playlist,
+            scan_local_music_folder,
             get_search_suggestions,
             resolve_and_play,
             queue_remote_next,
