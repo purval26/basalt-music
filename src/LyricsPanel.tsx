@@ -21,15 +21,15 @@ import {
   type LyricsSource,
 } from "./lyricsClock";
 import {
-  GlassMenu,
-  GlassMenuContent,
-  GlassMenuGroup,
-  GlassMenuItem,
-  GlassMenuLabel,
-  GlassMenuSeparator,
-  GlassMenuTrigger,
-} from "@/components/liquid-glass/glass-menu";
-import { ObsidianGlassButton } from "@/components/liquid-glass/ObsidianGlass";
+  ObsidianGlassButton,
+  ObsidianGlassMenu as GlassMenu,
+  ObsidianGlassMenuContent as GlassMenuContent,
+  ObsidianGlassMenuGroup as GlassMenuGroup,
+  ObsidianGlassMenuItem as GlassMenuItem,
+  ObsidianGlassMenuLabel as GlassMenuLabel,
+  ObsidianGlassMenuSeparator as GlassMenuSeparator,
+  ObsidianGlassMenuTrigger as GlassMenuTrigger,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 export type LyricsTrack = {
   videoId: string;

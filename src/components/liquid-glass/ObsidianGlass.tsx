@@ -1,12 +1,46 @@
 import {
   createContext,
   useContext,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemIndicator,
+  MenuSeparator,
+  MenuSub,
+  MenuSubContent,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "@ui-sdk/react/menu";
 import { GlassBadge } from "./glass-badge";
 import { GlassButton, type GlassButtonSize } from "./glass-button";
 import { GlassCard } from "./glass-card";
+import {
+  GlassMenu,
+  GlassMenuCheckboxItem,
+  GlassMenuContent,
+  GlassMenuGroup,
+  GlassMenuItem,
+  GlassMenuLabel,
+  GlassMenuSeparator,
+  GlassMenuSub,
+  GlassMenuSubContent,
+  GlassMenuSubTrigger,
+  GlassMenuTrigger,
+  type GlassMenuCheckboxItemProps,
+  type GlassMenuContentProps,
+  type GlassMenuItemProps,
+  type GlassMenuProps,
+  type GlassMenuSubTriggerProps,
+  type GlassMenuTriggerProps,
+} from "./glass-menu";
 import { GlassTabs, type GlassTabOption } from "./glass-tabs";
 import { RangeSlider } from "./controls/RangeSlider";
 import { Switch } from "./controls/Switch";
@@ -240,5 +274,124 @@ export function ObsidianGlassSlider({
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
     />
+  );
+}
+
+export function ObsidianGlassMenu(props: GlassMenuProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenu {...props} />;
+  return <Menu {...props} />;
+}
+
+export function ObsidianGlassMenuTrigger({ className = "", ...props }: GlassMenuTriggerProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenuTrigger className={className} {...props} />;
+  return <MenuTrigger className={`obs-frosted-menu-trigger obs-mode-${mode} ${className}`} {...props} />;
+}
+
+export function ObsidianGlassMenuContent({ className = "", children, ...props }: GlassMenuContentProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassMenuContent className={className} {...props}>
+        {children}
+      </GlassMenuContent>
+    );
+  }
+  return (
+    <MenuContent className={`obs-frosted-menu-content obs-mode-${mode} ${className}`} {...props}>
+      {children}
+    </MenuContent>
+  );
+}
+
+export function ObsidianGlassMenuGroup(props: ComponentProps<typeof GlassMenuGroup>) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenuGroup {...props} />;
+  return <MenuGroup {...props} />;
+}
+
+export function ObsidianGlassMenuLabel({ className = "", ...props }: ComponentProps<typeof GlassMenuLabel>) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenuLabel className={className} {...props} />;
+  return <MenuGroupLabel className={`obs-frosted-menu-label ${className}`} {...props} />;
+}
+
+export function ObsidianGlassMenuItem({ className = "", destructive, ...props }: GlassMenuItemProps & { destructive?: boolean }) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return <GlassMenuItem className={className} destructive={destructive} {...props} />;
+  }
+  return (
+    <MenuItem
+      className={`obs-frosted-menu-item${destructive ? " is-destructive" : ""} ${className}`}
+      {...props}
+    />
+  );
+}
+
+export function ObsidianGlassMenuCheckboxItem({
+  className = "",
+  children,
+  ...props
+}: GlassMenuCheckboxItemProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassMenuCheckboxItem className={className} {...props}>
+        {children}
+      </GlassMenuCheckboxItem>
+    );
+  }
+  return (
+    <MenuCheckboxItem className={`obs-frosted-menu-item ${className}`} {...props}>
+      <span className="flex-1">{children}</span>
+      <MenuItemIndicator className="obs-frosted-menu-check">✓</MenuItemIndicator>
+    </MenuCheckboxItem>
+  );
+}
+
+export function ObsidianGlassMenuSeparator({ className = "", ...props }: ComponentProps<typeof GlassMenuSeparator>) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenuSeparator className={className} {...props} />;
+  return <MenuSeparator className={`obs-frosted-menu-sep ${className}`} {...props} />;
+}
+
+export function ObsidianGlassMenuSub(props: ComponentProps<typeof MenuSub>) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") return <GlassMenuSub {...props} />;
+  return <MenuSub {...props} />;
+}
+
+export function ObsidianGlassMenuSubTrigger({ className = "", children, ...props }: GlassMenuSubTriggerProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassMenuSubTrigger className={className} {...props}>
+        {children}
+      </GlassMenuSubTrigger>
+    );
+  }
+  return (
+    <MenuSubTrigger className={`obs-frosted-menu-item ${className}`} {...props}>
+      <span className="flex-1">{children}</span>
+      <span aria-hidden="true">›</span>
+    </MenuSubTrigger>
+  );
+}
+
+export function ObsidianGlassMenuSubContent({ className = "", children, ...props }: GlassMenuContentProps) {
+  const mode = useGlassMode();
+  if (mode === "liquid_glass") {
+    return (
+      <GlassMenuSubContent className={className} {...props}>
+        {children}
+      </GlassMenuSubContent>
+    );
+  }
+  return (
+    <MenuSubContent className={`obs-frosted-menu-content obs-mode-${mode} ${className}`} {...props}>
+      {children}
+    </MenuSubContent>
   );
 }

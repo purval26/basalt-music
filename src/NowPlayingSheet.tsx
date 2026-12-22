@@ -45,22 +45,20 @@ import {
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassMenu as GlassMenu,
+  ObsidianGlassMenuCheckboxItem as GlassMenuCheckboxItem,
+  ObsidianGlassMenuContent as GlassMenuContent,
+  ObsidianGlassMenuGroup as GlassMenuGroup,
+  ObsidianGlassMenuItem as GlassMenuItem,
+  ObsidianGlassMenuLabel as GlassMenuLabel,
+  ObsidianGlassMenuSeparator as GlassMenuSeparator,
+  ObsidianGlassMenuSub as GlassMenuSub,
+  ObsidianGlassMenuSubContent as GlassMenuSubContent,
+  ObsidianGlassMenuSubTrigger as GlassMenuSubTrigger,
+  ObsidianGlassMenuTrigger as GlassMenuTrigger,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
-import {
-  GlassMenu,
-  GlassMenuCheckboxItem,
-  GlassMenuContent,
-  GlassMenuGroup,
-  GlassMenuItem,
-  GlassMenuLabel,
-  GlassMenuSeparator,
-  GlassMenuSub,
-  GlassMenuSubContent,
-  GlassMenuSubTrigger,
-  GlassMenuTrigger,
-} from "@/components/liquid-glass/glass-menu";
 
 type QueueEntryView = {
   entry: string;

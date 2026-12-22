@@ -2390,6 +2390,90 @@ body {
   will-change: transform, opacity;
 }
 
+.obs-frosted-menu-trigger {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid var(--border-glass-strong);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  color: var(--obs-text-primary);
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+
+.obs-frosted-menu-trigger:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.obs-frosted-menu-trigger.obs-mode-off {
+  background: var(--obs-surface-2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.obs-frosted-menu-content {
+  z-index: 10050;
+  min-width: 196px;
+  padding: 6px;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-glass-strong);
+  backdrop-filter: blur(26px) saturate(1.5);
+  -webkit-backdrop-filter: blur(26px) saturate(1.5);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  color: var(--obs-text-primary);
+  outline: none;
+}
+
+.obs-frosted-menu-content.obs-mode-off {
+  background: var(--obs-surface-1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.obs-frosted-menu-label {
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--obs-text-secondary);
+}
+
+.obs-frosted-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--obs-text-primary);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition: background 140ms ease;
+}
+
+.obs-frosted-menu-item[data-highlighted],
+.obs-frosted-menu-item:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.obs-frosted-menu-item.is-destructive {
+  color: #f87171;
+}
+
+.obs-frosted-menu-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--border-glass);
+}
+
+.obs-frosted-menu-check {
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .np-circle-glass-btn.is-active,
 .np-action-glass-btn.is-active,
 .np-canvas-pill-btn.is-active,
