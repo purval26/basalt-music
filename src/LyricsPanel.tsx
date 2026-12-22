@@ -21,10 +21,14 @@ import {
   type LyricsResult,
   type LyricsSource,
 } from "./lyricsClock";
+import { ObsidianGlassButton } from "@/components/liquid-glass/ObsidianGlass";
 import {
-  ObsidianGlassButton,
-  ObsidianGlassCard,
-} from "@/components/liquid-glass/ObsidianGlass";
+  GlassDropdownMenu,
+  GlassDropdownMenuContent,
+  GlassDropdownMenuItem,
+  GlassDropdownMenuSeparator,
+  GlassDropdownMenuTrigger,
+} from "@/components/liquid-glass/glass-dropdown-menu";
 
 export type LyricsTrack = {
   videoId: string;
@@ -283,7 +287,6 @@ export function LyricsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<LyricsSource | "AUTO">("AUTO");
-  const [providerExpanded, setProviderExpanded] = useState(false);
   const [providerStates, setProviderStates] = useState<Partial<Record<LyricsSource, ProviderState>>>({});
   const [smoothPos, setSmoothPos] = useState(positionMs);
   const [browsing, setBrowsing] = useState(false);
@@ -340,7 +343,6 @@ export function LyricsPanel({
         setTranslationNote(null);
         lastTranslationKeyRef.current = null;
         lastFocusRef.current = -1;
-        setProviderExpanded(false);
         return;
       }
     }
@@ -379,7 +381,6 @@ export function LyricsPanel({
       if (result) {
         providerCacheRef.current[result.source] = result;
         setProviderStates((prev) => ({ ...prev, [result.source]: "FOUND" }));
-        if (source !== "AUTO") setProviderExpanded(false);
       } else {
         if (source !== "AUTO") {
           setProviderStates((prev) => ({ ...prev, [source]: "NOT_FOUND" }));
@@ -409,7 +410,6 @@ export function LyricsPanel({
       setTranslationActive(false);
       setTranslationNote(null);
       setProviderStates({});
-      setProviderExpanded(false);
       providerCacheRef.current = {};
       lastTrackKeyRef.current = null;
       lastTranslationKeyRef.current = null;
@@ -420,7 +420,6 @@ export function LyricsPanel({
     lastTrackKeyRef.current = key;
     setSourceFilter("AUTO");
     setProviderStates({});
-    setProviderExpanded(false);
     providerCacheRef.current = {};
     void fetchLyrics(track, "AUTO", effectiveDurationMs);
   }, [track?.videoId, track?.title, track?.artist]);
@@ -703,124 +702,84 @@ export function LyricsPanel({
         </div>
       )}
 
-      {translationNote && !providerExpanded && (
+      {translationNote && (
         <div className="dl-translation-toast" role="status">
           {translationNote}
         </div>
       )}
 
-      {/* Expandable liquid-glass LyricsProviderPill matching reference-android */}
-      {providerExpanded && (
-        <ObsidianGlassCard className="lp-expanded-card" tint={0.18} blur={24}>
-          <div className="lp-header">
-            <div
-              className="lp-header-text"
-              onClick={() => setProviderExpanded(false)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") setProviderExpanded(false);
+      {/* Real WebGL2 GlassDropdownMenu provider selector */}
+      <div className="dl-pill-dock">
+        <GlassDropdownMenu>
+          <GlassDropdownMenuTrigger className="dl-provider-pill" aria-label="Change Lyrics Provider">
+            <span className={`dl-pill-dot${loading ? " is-loading" : ""}`} />
+            <span className="dl-pill-label">{loading ? "Searching…" : activeSourceLabel}</span>
+            {Boolean(lyrics?.lines.some((l) => l.words && l.words.length > 0)) && (
+              <span className="dl-pill-sync">SYNC</span>
+            )}
+            {loading ? (
+              <span className="lp-spinner" aria-hidden="true" />
+            ) : (
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m18 15-6-6-6 6" />
+              </svg>
+            )}
+          </GlassDropdownMenuTrigger>
+          <GlassDropdownMenuContent side="top" align="center" sideOffset={10} className="np-glass-menu-content max-h-[360px] min-w-[260px] overflow-y-auto">
+            <GlassDropdownMenuItem
+              onSelect={() => {
+                setSourceFilter("AUTO");
+                void fetchLyrics(track, "AUTO", effectiveDurationMs);
               }}
             >
-              <span className="lp-title">Lyrics Provider</span>
-              <span className="lp-subtitle">Tap any source to search &amp; switch</span>
-            </div>
-            {loading && <span className="lp-spinner" aria-label="Searching" />}
-            <ObsidianGlassButton
-              size="sm"
-              variant="clear"
-              className="lp-collapse-btn"
-              aria-label="Collapse"
-              onClick={() => setProviderExpanded(false)}
-            >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </ObsidianGlassButton>
-          </div>
-
-          <div className="lp-list" role="listbox" aria-label="Lyrics providers">
+              <span className="dl-menu-item">
+                <span>Auto (best sync)</span>
+                {sourceFilter === "AUTO" && <span className="dl-menu-check">✓</span>}
+              </span>
+            </GlassDropdownMenuItem>
+            <GlassDropdownMenuSeparator />
             {SUPPORTED_LYRICS_SOURCES.filter((s) => s !== "MEGALOBIZ").map((src) => {
               const state: ProviderState = providerStates[src] ?? "NOT_FETCHED";
               const isCurrent = sourceFilter === src;
               const isDisplaying = lyrics?.source === src;
               const detail = isCurrent
-                ? "Currently active provider"
+                ? "Active provider"
                 : isDisplaying
-                  ? "Lyrics loaded • Tap to make active"
+                  ? "Showing"
                   : state === "FOUND"
-                    ? "Saved in memory • Tap to view"
+                    ? "Saved in memory"
                     : state === "FETCHING"
-                      ? "Searching provider..."
+                      ? "Searching…"
                       : state === "NOT_FOUND"
-                        ? "Not found • Tap to retry"
+                        ? "Not found"
                         : state === "UNAVAILABLE"
-                          ? "Unavailable • Tap to retry"
+                          ? "Unavailable"
                           : sourceDetail(src);
-
               return (
-                <button
+                <GlassDropdownMenuItem
                   key={src}
-                  type="button"
-                  role="option"
-                  aria-selected={isCurrent || isDisplaying}
-                  disabled={isCurrent}
-                  className={`lp-row${isCurrent ? " is-current" : isDisplaying ? " is-displaying" : ""}`}
-                  onClick={() => {
+                  onSelect={() => {
                     setSourceFilter(src);
                     void fetchLyrics(track, src, effectiveDurationMs);
                   }}
                 >
-                  <div className="lp-row-main">
-                    <div className="lp-row-top">
-                      <span className="lp-row-name">{formatLyricsSource(src)}</span>
-                      {isCurrent && (
-                        <span className="lp-badge lp-badge--active">ACTIVE</span>
-                      )}
-                      {!isCurrent && isDisplaying && (
-                        <span className="lp-badge lp-badge--showing">SHOWING</span>
-                      )}
-                      {WORD_SYNCED_SOURCES.has(src) && (
-                        <span className="lp-badge lp-badge--sync">SYNC</span>
-                      )}
+                  <div className="flex w-full items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-col">
+                      <span className="flex items-center gap-1.5 text-[13px] font-medium">
+                        <span className="truncate">{formatLyricsSource(src)}</span>
+                        {isCurrent && <span className="lp-badge lp-badge--active">ACTIVE</span>}
+                        {!isCurrent && isDisplaying && <span className="lp-badge lp-badge--showing">SHOWING</span>}
+                        {WORD_SYNCED_SOURCES.has(src) && <span className="lp-badge lp-badge--sync">SYNC</span>}
+                      </span>
+                      <span className="truncate text-[11px] opacity-55">{detail}</span>
                     </div>
-                    <span className="lp-row-detail">{detail}</span>
+                    <ProviderStatusIcon state={state} isCurrent={isCurrent} isDisplaying={isDisplaying} />
                   </div>
-                  <ProviderStatusIcon
-                    state={state}
-                    isCurrent={isCurrent}
-                    isDisplaying={isDisplaying}
-                  />
-                </button>
+                </GlassDropdownMenuItem>
               );
             })}
-          </div>
-        </ObsidianGlassCard>
-      )}
-
-      {/* Floating liquid-glass bottom provider pill matching LyricsProviderPill in DynamicLyricsView.kt */}
-      <div className="dl-pill-dock">
-        <ObsidianGlassButton
-          size="sm"
-          variant="clear"
-          className="dl-provider-pill"
-          aria-label="Change Lyrics Provider"
-          aria-expanded={providerExpanded}
-          onClick={() => setProviderExpanded((prev) => !prev)}
-        >
-          <span className={`dl-pill-dot${loading ? " is-loading" : ""}`} />
-          <span className="dl-pill-label">{loading ? "Searching…" : activeSourceLabel}</span>
-          {Boolean(lyrics?.lines.some((l) => l.words && l.words.length > 0)) && (
-            <span className="dl-pill-sync">SYNC</span>
-          )}
-          {loading ? (
-            <span className="lp-spinner" aria-hidden="true" />
-          ) : (
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform: providerExpanded ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }}>
-              <path d="m18 15-6-6-6 6" />
-            </svg>
-          )}
-        </ObsidianGlassButton>
+          </GlassDropdownMenuContent>
+        </GlassDropdownMenu>
 
         <ObsidianGlassButton
           size="sm"
