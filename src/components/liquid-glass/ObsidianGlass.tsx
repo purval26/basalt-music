@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { GlassBadge } from "./glass-badge";
@@ -36,21 +37,23 @@ export function ObsidianGlassCard({
   className = "",
   tint,
   blur,
+  style,
 }: {
   children: ReactNode;
   className?: string;
   tint?: number;
   blur?: number;
+  style?: CSSProperties;
 }) {
   const mode = useGlassMode();
   if (mode === "liquid_glass") {
     return (
-      <GlassCard tint={tint} blur={blur} className={`w-full rounded-[22px] ${className}`}>
+      <GlassCard tint={tint} blur={blur} style={style} className={`w-full rounded-[22px] ${className}`}>
         {children}
       </GlassCard>
     );
   }
-  return <div className={`ps-card ps-card-${mode} ${className}`}>{children}</div>;
+  return <div style={style} className={`ps-card ps-card-${mode} ${className}`}>{children}</div>;
 }
 
 export function ObsidianGlassButton({

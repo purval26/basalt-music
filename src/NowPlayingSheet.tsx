@@ -1,4 +1,20 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  FLUID_MORPH_CURVE,
+  computeCoupledLyricsProgress,
+  computeMorphBackdropDimAlpha,
+  computeMorphControlsHandoff,
+  computeMorphOpticalGlowAlpha,
+  computeMorphSettleDurationMs,
+  computeMorphedContainerGeometry,
+  evaluateCubicBezier,
+  lerpFloat,
+  phaseProgress,
+  resolveMorphStartRect,
+  stepSpring,
+  type MiniPlayerEntryMode,
+  type MorphRect,
+} from "./playerMorph";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { DynamicBackground } from "./DynamicBackground";
@@ -138,108 +154,168 @@ export function NowPlayingSheet({
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
-  const [sideMounted, setSideMounted] = useState(true);
-  const [sideClosing, setSideClosing] = useState(false);
-  const sideTimerRef = useRef<number | null>(null);
   const [showExtraControls, setShowExtraControls] = useState(false);
 
-  // Morphing open/close state from the bottom navigation dock mini-player capsule
+  // 1:1 PlayerMorphController + lyricsAnimProgressState driven by requestAnimationFrame
   const [mounted, setMounted] = useState(open);
-  const [sheetPhase, setSheetPhase] = useState<"entering" | "open" | "closing">(
-    open ? "open" : "entering",
-  );
-  const [morphVars, setMorphVars] = useState<CSSProperties>({});
-  const sheetTimerRef = useRef<number | null>(null);
+  const [expansionProgress, setExpansionProgress] = useState(open ? 1 : 0);
+  const [lyricsProgressRaw, setLyricsProgressRaw] = useState(open ? 1 : 0);
+  const [isCollapsingToDock, setIsCollapsingToDock] = useState(false);
 
-  const measureDockMorph = (): CSSProperties => {
-    const pill = document.querySelector("[data-dock-player-pill]") as HTMLElement | null;
+  const expansionRef = useRef(open ? 1 : 0);
+  const expansionRafRef = useRef<number | null>(null);
+  const lyricsValRef = useRef(open ? 1 : 0);
+  const lyricsVelRef = useRef(0);
+  const lyricsRafRef = useRef<number | null>(null);
+  const entryModeRef = useRef<MiniPlayerEntryMode>("PILL_WITH_TABS");
+  const startRectRef = useRef<MorphRect>({
+    left: 0,
+    top: 0,
+    right: 320,
+    bottom: 58,
+    width: 320,
+    height: 58,
+  });
+
+  const sampleStartRect = (): { rect: MorphRect; mode: MiniPlayerEntryMode } => {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    if (!pill) {
-      return {
-        "--morph-tx": "0px",
-        "--morph-ty": `${Math.round(vh * 0.42)}px`,
-        "--morph-sx": "0.35",
-        "--morph-sy": "0.12",
-        "--morph-r": "48px",
-      } as CSSProperties;
-    }
-    const rect = pill.getBoundingClientRect();
-    const pillCx = rect.left + rect.width / 2;
-    const pillCy = rect.top + rect.height / 2;
-    const tx = pillCx - vw / 2;
-    const ty = pillCy - vh / 2;
-    const sx = Math.max(0.18, Math.min(0.85, rect.width / Math.max(1, vw)));
-    const sy = Math.max(0.08, Math.min(0.5, rect.height / Math.max(1, vh)));
-    return {
-      "--morph-tx": `${tx.toFixed(1)}px`,
-      "--morph-ty": `${ty.toFixed(1)}px`,
-      "--morph-sx": sx.toFixed(3),
-      "--morph-sy": sy.toFixed(3),
-      "--morph-r": "56px",
-    } as CSSProperties;
+    const pill = document.querySelector("[data-dock-player-pill]") as HTMLElement | null;
+    const domRect = pill?.getBoundingClientRect();
+    const measured: MorphRect | null = domRect
+      ? {
+          left: domRect.left,
+          top: domRect.top,
+          right: domRect.right,
+          bottom: domRect.bottom,
+          width: domRect.width,
+          height: domRect.height,
+        }
+      : null;
+    const mode: MiniPlayerEntryMode =
+      measured && measured.width <= measured.height * 1.15 ? "CIRCLE" : "PILL_WITH_TABS";
+    const resolved = resolveMorphStartRect(measured, mode, vw, vh, vh - 86, 20, 58, 10);
+    return { rect: resolved, mode };
   };
 
   useEffect(() => {
-    if (sheetTimerRef.current) {
-      window.clearTimeout(sheetTimerRef.current);
-      sheetTimerRef.current = null;
+    if (expansionRafRef.current) {
+      window.cancelAnimationFrame(expansionRafRef.current);
+      expansionRafRef.current = null;
     }
+
+    const { rect, mode } = sampleStartRect();
+    startRectRef.current = rect;
     if (open) {
-      setMorphVars(measureDockMorph());
+      if (expansionRef.current < 0.35) entryModeRef.current = mode;
       setMounted(true);
-      setSheetPhase("entering");
-      const raf1 = window.requestAnimationFrame(() => {
-        const raf2 = window.requestAnimationFrame(() => {
-          setSheetPhase("open");
-        });
-        sheetTimerRef.current = raf2 as unknown as number;
-      });
-      return () => {
-        window.cancelAnimationFrame(raf1);
-      };
-    } else if (mounted) {
-      setMorphVars(measureDockMorph());
-      setSheetPhase("closing");
-      sheetTimerRef.current = window.setTimeout(() => {
-        setMounted(false);
-        sheetTimerRef.current = null;
-      }, 380);
+      setIsCollapsingToDock(false);
+    } else if (!mounted) {
+      return;
+    } else {
+      setIsCollapsingToDock(true);
     }
+
+    const startVal = expansionRef.current;
+    const targetVal = open ? 1 : 0;
+    const durationMs = computeMorphSettleDurationMs(startVal, targetVal);
+    if (durationMs <= 0) {
+      expansionRef.current = targetVal;
+      setExpansionProgress(targetVal);
+      if (!open) {
+        setMounted(false);
+        setIsCollapsingToDock(false);
+      }
+      return;
+    }
+
+    const startTime = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+      const next = lerpFloat(startVal, targetVal, t);
+      expansionRef.current = next;
+      setExpansionProgress(next);
+      if (t < 1) {
+        expansionRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        expansionRafRef.current = null;
+        if (!open) {
+          setMounted(false);
+          setIsCollapsingToDock(false);
+        }
+      }
+    };
+    expansionRafRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      if (expansionRafRef.current) {
+        window.cancelAnimationFrame(expansionRafRef.current);
+        expansionRafRef.current = null;
+      }
+    };
   }, [open]);
 
+  // Exact PlayerScreen.kt lyricsAnimProgressState:
+  // - Collapsing to dock: tween(100ms, FastOutSlowInEasing)
+  // - Standard open/close: spring(dampingRatio = 0.98, stiffness = 600)
+  const effectiveLyricsOpen = sideOpen && !isCollapsingToDock && open;
   useEffect(() => {
-    return () => {
-      if (sheetTimerRef.current) window.clearTimeout(sheetTimerRef.current);
-      if (sideTimerRef.current) window.clearTimeout(sideTimerRef.current);
+    if (lyricsRafRef.current) {
+      window.cancelAnimationFrame(lyricsRafRef.current);
+      lyricsRafRef.current = null;
+    }
+    const target = effectiveLyricsOpen ? 1 : 0;
+    if (isCollapsingToDock) {
+      const startVal = lyricsValRef.current;
+      const startTime = performance.now();
+      const tick = (now: number) => {
+        const t = Math.min(1, (now - startTime) / 100);
+        const eased = evaluateCubicBezier({ x1: 0.4, y1: 0.0, x2: 0.2, y2: 1.0 }, t);
+        const next = lerpFloat(startVal, target, eased);
+        lyricsValRef.current = next;
+        lyricsVelRef.current = 0;
+        setLyricsProgressRaw(next);
+        if (t < 1) {
+          lyricsRafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          lyricsRafRef.current = null;
+        }
+      };
+      lyricsRafRef.current = window.requestAnimationFrame(tick);
+      return;
+    }
+
+    let lastNow = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - lastNow) / 1000;
+      lastNow = now;
+      const res = stepSpring(lyricsValRef.current, lyricsVelRef.current, target, 0.98, 600, dt);
+      lyricsValRef.current = res.value;
+      lyricsVelRef.current = res.velocity;
+      setLyricsProgressRaw(res.value);
+      if (!res.settled) {
+        lyricsRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        lyricsRafRef.current = null;
+      }
     };
-  }, []);
+    lyricsRafRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      if (lyricsRafRef.current) {
+        window.cancelAnimationFrame(lyricsRafRef.current);
+        lyricsRafRef.current = null;
+      }
+    };
+  }, [effectiveLyricsOpen, isCollapsingToDock]);
 
   const openSidePanel = (target: "lyrics" | "queue") => {
-    if (sideTimerRef.current) {
-      window.clearTimeout(sideTimerRef.current);
-      sideTimerRef.current = null;
-    }
     setSideTab(target);
-    setSideMounted(true);
-    setSideClosing(false);
-    // Let DOM mount before flipping open so CSS transition plays smoothly
-    window.requestAnimationFrame(() => {
-      setSideOpen(true);
-    });
+    setSideOpen(true);
   };
 
   const closeSidePanel = () => {
-    if (sideTimerRef.current) {
-      window.clearTimeout(sideTimerRef.current);
-    }
-    setSideClosing(true);
     setSideOpen(false);
-    sideTimerRef.current = window.setTimeout(() => {
-      setSideMounted(false);
-      setSideClosing(false);
-      sideTimerRef.current = null;
-    }, 380);
   };
 
   // Sleep Timer state matching PlayerMenuSheetDialog in PlayerScreen.kt
@@ -348,14 +424,55 @@ export function NowPlayingSheet({
     showAlert("Sleep timer canceled");
   };
 
+  // Exact PlayerMorphState.kt derived geometry & phase opacities
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const containerGeo = computeMorphedContainerGeometry(
+    startRectRef.current,
+    entryModeRef.current,
+    vw,
+    vh,
+    expansionProgress,
+  );
+  const backdropDimAlpha = computeMorphBackdropDimAlpha(expansionProgress);
+  const opticalGlowAlpha = computeMorphOpticalGlowAlpha(expansionProgress);
+  const controlsAlpha = Math.max(
+    computeMorphControlsHandoff(expansionProgress),
+    evaluateCubicBezier(FLUID_MORPH_CURVE, phaseProgress(expansionProgress, 0.25, 0.92)),
+  );
+  const lyricsProgress = computeCoupledLyricsProgress(lyricsProgressRaw, expansionProgress);
+  const isLyricsVisible =
+    effectiveLyricsOpen || (lyricsProgressRaw > 0.005 && expansionProgress > 0.78);
+
   return (
-    <div
-      className={`np-sheet np-sheet--${sheetPhase}`}
-      style={morphVars}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Now Playing"
-    >
+    <>
+      {/* Continuous atmospheric dimming matching computeMorphBackdropDimAlpha */}
+      <div
+        className="np-morph-dim"
+        aria-hidden="true"
+        style={{
+          opacity: backdropDimAlpha,
+          pointerEvents: open ? "auto" : "none",
+        }}
+      />
+      <div
+        className="np-sheet"
+        style={{
+          left: `${containerGeo.left.toFixed(1)}px`,
+          top: `${containerGeo.top.toFixed(1)}px`,
+          width: `${containerGeo.width.toFixed(1)}px`,
+          height: `${containerGeo.height.toFixed(1)}px`,
+          borderRadius: `${containerGeo.cornerRadiusPx.toFixed(1)}px`,
+          boxShadow:
+            opticalGlowAlpha > 0.01
+              ? `0 0 ${Math.round(32 * opticalGlowAlpha)}px rgba(255, 255, 255, ${(0.22 * opticalGlowAlpha).toFixed(3)}), inset 0 0 0 1px rgba(255, 255, 255, ${(0.38 * opticalGlowAlpha).toFixed(3)})`
+              : undefined,
+          pointerEvents: expansionProgress > 0.15 ? "auto" : "none",
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Now Playing"
+      >
       {/* Dynamic colored fluid-warp gradient background (FluidWarpBackground.kt / DynamicBackgroundRenderer.kt) */}
       <div className="np-sheet-backdrop" aria-hidden="true">
         {canvasEnabled && canvasUrl ? (
@@ -378,7 +495,7 @@ export function NowPlayingSheet({
       )}
 
       {/* Top Bar matching PlayerScreen.kt lines 3975-4080 */}
-      <div className="np-sheet-topbar">
+      <div className="np-sheet-topbar" style={{ opacity: controlsAlpha }}>
         <ObsidianGlassButton
           size="md"
           onClick={onClose}
@@ -428,8 +545,17 @@ export function NowPlayingSheet({
         </div>
       </div>
 
-      {/* Main Desktop Stage: centered hero when sideOpen=false, 2-column when open */}
-      <div className={`np-sheet-grid${sideOpen ? " with-side" : " hero-only"}`}>
+      {/* Main Desktop Stage: centered hero when lyricsProgress=0, smooth 2-column when > 0 */}
+      <div
+        className={`np-sheet-grid${isLyricsVisible ? " with-side" : " hero-only"}`}
+        style={{
+          opacity: controlsAlpha,
+          gridTemplateColumns: isLyricsVisible
+            ? `minmax(340px, 460px) minmax(0, ${lyricsProgress.toFixed(3)}fr)`
+            : "minmax(320px, 500px)",
+          gap: `${Math.round(56 * lyricsProgress)}px`,
+        }}
+      >
         <div className="np-sheet-left">
           <div
             className={`np-hero-art-box${state === "playing" ? " playing" : ""}${
@@ -752,11 +878,16 @@ export function NowPlayingSheet({
           )}
         </div>
 
-        {sideMounted && (
+        {isLyricsVisible && (
           <ObsidianGlassCard
-            className={`np-sheet-right${sideClosing ? " is-closing" : " is-open"}`}
+            className="np-sheet-right"
             tint={0.58}
             blur={16}
+            style={{
+              opacity: lyricsProgress,
+              transform: `translate3d(${((1 - lyricsProgress) * 36).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.94, 1, lyricsProgress).toFixed(3)})`,
+              filter: lyricsProgress < 0.99 ? `blur(${((1 - lyricsProgress) * 10).toFixed(1)}px)` : undefined,
+            }}
           >
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
@@ -833,5 +964,6 @@ export function NowPlayingSheet({
         )}
       </div>
     </div>
+    </>
   );
 }
