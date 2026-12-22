@@ -571,10 +571,14 @@ fn build_sibling_queries(title: &str, artist: &str) -> Vec<String> {
         ""
     };
 
-    let mut queries = Vec::with_capacity(4);
+    let mut queries: Vec<String> = Vec::with_capacity(4);
     let mut push_unique = |q: String| {
         let trimmed = q.trim().to_owned();
-        if !trimmed.is_empty() && !queries.iter().any(|existing| existing.eq_ignore_ascii_case(&trimmed)) {
+        if !trimmed.is_empty()
+            && !queries
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
+        {
             queries.push(trimmed);
         }
     };
