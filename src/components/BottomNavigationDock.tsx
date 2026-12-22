@@ -1,6 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconHome, IconLibrary, IconNext, IconPause, IconPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
+import { GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
+import { useGlassMode } from "./liquid-glass/ObsidianGlass";
+
+const DOCK_GLASS_OPTICS: GlassOptics = {
+  bendMode: "radial",
+  borderColor: "#ffffff",
+  borderAlpha: 0.28,
+  borderWidth: 0.95,
+  outlineColor: "#000000",
+  outlineAlpha: 0.22,
+  outlineWidth: 0.2,
+  frostMix: 1,
+  frostEdge: 1,
+  saturation: 1.5,
+  refraction: 1,
+  bendDepth: 0.72,
+  bendCurve: 11,
+  dispersion: 0,
+  magnify: 0,
+  light: 0.25,
+  cursorLight: true,
+  shadow: 0,
+  dark: {
+    tintColor: "#0c0c10",
+    tint: 0.56,
+    borderColor: "#ffffff",
+    borderAlpha: 0.34,
+    outlineColor: "#000000",
+    outlineAlpha: 0.22,
+  },
+};
 
 export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
 
@@ -64,6 +95,9 @@ export function BottomNavigationDock({
   isMusicExpanded,
   onMusicExpandedChange,
 }: BottomNavigationDockProps) {
+  const glassMode = useGlassMode();
+  const isLiquidGlass = glassMode === "liquid_glass";
+
   const effectiveRoute: "home" | "search" | "library" | "profile" = useMemo(() => {
     if (activeNav === "audio" || activeNav === "sources") return "profile";
     return activeNav;
@@ -287,9 +321,20 @@ export function BottomNavigationDock({
         {/* ── TABS PILL / CIRCLE ── */}
         {showTabs && (
           <div
-            className={`dock-capsule dock-tabs-capsule${tabsIsCircle ? " is-circle" : " is-expanded"}`}
+            data-glass-host={isLiquidGlass ? "" : undefined}
+            className={`dock-capsule dock-tabs-capsule rounded-full${tabsIsCircle ? " is-circle" : " is-expanded"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
             aria-label="Primary navigation"
           >
+            {isLiquidGlass && (
+              <GlassLayer
+                material="clear"
+                tint={0.56}
+                blur={3}
+                live={false}
+                swell={false}
+                optics={DOCK_GLASS_OPTICS}
+              />
+            )}
             {/* Expanded tabs mode */}
             <div
               ref={pillRef}
@@ -396,7 +441,8 @@ export function BottomNavigationDock({
         {/* ── PLAYER CIRCLE / PILL ── */}
         {showPlayer && (
           <div
-            className={`dock-capsule dock-player-capsule${playerIsExpanded ? " is-expanded" : " is-circle"}`}
+            data-glass-host={isLiquidGlass ? "" : undefined}
+            className={`dock-capsule dock-player-capsule rounded-full${playerIsExpanded ? " is-expanded" : " is-circle"}${isLiquidGlass ? " is-webgl-glass" : ""}`}
             role="button"
             tabIndex={0}
             aria-label={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
@@ -416,6 +462,16 @@ export function BottomNavigationDock({
               }
             }}
           >
+            {isLiquidGlass && (
+              <GlassLayer
+                material="clear"
+                tint={0.56}
+                blur={3}
+                live={false}
+                swell={false}
+                optics={DOCK_GLASS_OPTICS}
+              />
+            )}
             {/* Circular Progress Ring (shown when collapsed into 58px circle) */}
             <svg
               className={`dock-progress-ring${playerIsExpanded ? " is-hidden" : ""}`}
