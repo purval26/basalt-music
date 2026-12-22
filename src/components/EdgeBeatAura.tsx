@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
 
 type RGB = [number, number, number];
@@ -19,6 +20,13 @@ interface Plume {
   driftAmp: number;
   colorIndex: number;
   weight: number;     // opacity weight
+}
+
+interface AudioLevels {
+  rms: number;
+  bass: number;
+  mid: number;
+  beat: number;
 }
 
 function createPlumes(): Plume[] {
@@ -44,25 +52,24 @@ function createPlumes(): Plume[] {
     });
   }
 
-  // Secondary lower-density rising wisps along LEFT and RIGHT edges (stopping well below top)
-  const sideCount = 7;
+  // Fuller rising wisps along LEFT and RIGHT edges (richer volume, still leaving TOP empty)
+  const sideCount = 11;
   for (const side of ["left", "right"] as const) {
     for (let i = 0; i < sideCount; i++) {
-      // Keep wisps between bottom (1.0) and ~0.34 so the TOP edge stays completely empty
-      const t = 0.36 + (i / (sideCount - 1)) * 0.62;
+      const t = 0.30 + (i / (sideCount - 1)) * 0.69;
       const seed = Math.sin(i * 39.123 + (side === "left" ? 2.1 : 9.7)) * 28411.91;
       const frac = seed - Math.floor(seed);
-      const bottomBias = Math.pow((t - 0.34) / 0.66, 0.85);
+      const bottomBias = Math.pow((t - 0.28) / 0.72, 0.75);
       plumes.push({
         side,
         anchor: t,
-        width: 0.08 + frac * 0.06,
-        height: (0.075 + frac * 0.065) * (0.55 + bottomBias * 0.6),
-        speed: 0.85 + frac * 0.8,
+        width: 0.10 + frac * 0.085,
+        height: (0.11 + frac * 0.085) * (0.62 + bottomBias * 0.65),
+        speed: 0.8 + frac * 0.9,
         phase: frac * Math.PI * 2 + (side === "right" ? 1.8 : 0),
-        driftAmp: 0.025 + frac * 0.022,
+        driftAmp: 0.028 + frac * 0.024,
         colorIndex: (i + (side === "right" ? 2 : 0)) % 4,
-        weight: (0.19 + frac * 0.14) * (0.45 + bottomBias * 0.65),
+        weight: (0.28 + frac * 0.18) * (0.55 + bottomBias * 0.68),
       });
     }
   }
@@ -140,9 +147,37 @@ export function EdgeBeatAura({ active, isPlaying, artworkUrl }: EdgeBeatAuraProp
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const paletteRef = useRef<RGB[]>(DEFAULT_PALETTE);
   const stateRef = useRef({ active, isPlaying });
+  const liveLevelsRef = useRef<AudioLevels>({ rms: 0, bass: 0, mid: 0, beat: 0 });
 
   useEffect(() => {
     stateRef.current = { active, isPlaying };
+  }, [active, isPlaying]);
+
+  useEffect(() => {
+    if (!active || !isPlaying) {
+      liveLevelsRef.current = { rms: 0, bass: 0, mid: 0, beat: 0 };
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const poll = window.setInterval(() => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void invoke<AudioLevels>("get_audio_levels")
+        .then((res) => {
+          if (!cancelled && res) {
+            liveLevelsRef.current = res;
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 36);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
   }, [active, isPlaying]);
 
   useEffect(() => {
@@ -177,6 +212,10 @@ export function EdgeBeatAura({ active, isPlaying, artworkUrl }: EdgeBeatAuraProp
 
     let raf = 0;
     let level = 0;
+    let sRms = 0;
+    let sBass = 0;
+    let sMid = 0;
+    let sBeat = 0;
     const start = performance.now();
 
     const drawPlume = (
@@ -205,7 +244,14 @@ export function EdgeBeatAura({ active, isPlaying, artworkUrl }: EdgeBeatAuraProp
     const tick = (now: number) => {
       const { active: isActive, isPlaying: playing } = stateRef.current;
       const target = isActive && playing ? 1 : 0;
-      level += (target - level) * (target > level ? 0.08 : 0.05);
+      level += (target - level) * (target > level ? 0.1 : 0.05);
+
+      const raw = liveLevelsRef.current;
+      // Fast attack, smooth organic decay driven by real audio engine RMS/bass/mid/beat
+      sRms += (raw.rms - sRms) * (raw.rms > sRms ? 0.42 : 0.14);
+      sBass += (raw.bass - sBass) * (raw.bass > sBass ? 0.5 : 0.16);
+      sMid += (raw.mid - sMid) * (raw.mid > sMid ? 0.4 : 0.15);
+      sBeat += (raw.beat - sBeat) * (raw.beat > sBeat ? 0.65 : 0.12);
 
       const w = canvas.width;
       const h = canvas.height;
@@ -213,20 +259,47 @@ export function EdgeBeatAura({ active, isPlaying, artworkUrl }: EdgeBeatAuraProp
 
       if (level > 0.01) {
         const t = (now - start) / 1000;
-        // Multi-harmonic beat + music swell envelope
-        const kick = Math.pow(Math.max(0, Math.sin(t * 6.08)), 5);
-        const sub = 0.5 + 0.5 * Math.sin(t * 2.15 + 0.5);
-        const air = 0.5 + 0.5 * Math.sin(t * 8.4 + 1.4);
-        const energy = 0.58 + kick * 0.48 + sub * 0.18 + air * 0.08;
         const colors = paletteRef.current;
+        const bottomEnergy = 0.25 + sBass * 0.95 + sBeat * 0.55;
+        const sideEnergy = 0.24 + sMid * 0.85 + sRms * 0.45 + sBeat * 0.4;
 
         ctx.globalCompositeOperation = "lighter";
 
-        // Base wide luminous bed along the bottom so density is richest at the floor
-        const baseColor = colors[0];
-        const baseColor2 = colors[2] ?? colors[1];
-        drawPlume(w * 0.3, h * 1.03, w * 0.45, h * (0.16 + kick * 0.05), baseColor, 0.24 * level * energy);
-        drawPlume(w * 0.72, h * 1.03, w * 0.45, h * (0.16 + kick * 0.05), baseColor2, 0.24 * level * energy);
+        // Rich bottom floor bed driven directly by real bass + beat hits
+        drawPlume(
+          w * 0.3,
+          h * 1.03,
+          w * 0.46,
+          h * (0.14 + sBass * 0.09 + sBeat * 0.06),
+          colors[0],
+          0.26 * level * Math.min(1.4, bottomEnergy),
+        );
+        drawPlume(
+          w * 0.72,
+          h * 1.03,
+          w * 0.46,
+          h * (0.14 + sBass * 0.09 + sBeat * 0.06),
+          colors[2] ?? colors[1],
+          0.26 * level * Math.min(1.4, bottomEnergy),
+        );
+
+        // Soft ambient glow beds along left and right edges for extra side volume
+        drawPlume(
+          -w * 0.04,
+          h * 0.72,
+          w * (0.09 + sMid * 0.055 + sBeat * 0.03),
+          h * 0.42,
+          colors[1],
+          0.22 * level * Math.min(1.4, sideEnergy),
+        );
+        drawPlume(
+          w * 1.04,
+          h * 0.72,
+          w * (0.09 + sMid * 0.055 + sBeat * 0.03),
+          h * 0.42,
+          colors[3] ?? colors[0],
+          0.22 * level * Math.min(1.4, sideEnergy),
+        );
 
         for (let i = 0; i < PLUMES.length; i++) {
           const p = PLUMES[i];
@@ -237,28 +310,27 @@ export function EdgeBeatAura({ active, isPlaying, artworkUrl }: EdgeBeatAuraProp
 
           if (p.side === "bottom") {
             const x = (p.anchor + wave * p.driftAmp) * w;
-            const reach = p.height * h * (0.78 + rise * 0.38 + kick * 0.35);
-            const y = h + reach * 0.18 - rise * h * 0.04;
-            const rx = p.width * w * (0.88 + wave2 * 0.16);
+            const reach = p.height * h * (0.48 + rise * 0.25 + sBass * 0.62 + sBeat * 0.42);
+            const y = h + reach * 0.16 - rise * h * 0.03;
+            const rx = p.width * w * (0.85 + wave2 * 0.14 + sBeat * 0.18);
             const ry = reach;
-            const alpha = p.weight * level * (0.65 + kick * 0.45 + rise * 0.2);
+            const alpha = p.weight * level * Math.min(1.5, 0.35 + sBass * 0.8 + sBeat * 0.52);
             drawPlume(x, y, rx, ry, rgb, alpha);
           } else if (p.side === "left") {
-            // Curl upward from bottom-left, never touching the top edge
-            const y = (p.anchor - rise * 0.09 + wave2 * 0.02) * h;
-            const reach = p.height * w * (0.78 + rise * 0.32 + kick * 0.28);
-            const x = -reach * 0.22 + wave * w * 0.008;
+            const y = (p.anchor - rise * 0.08 + wave2 * 0.02) * h;
+            const reach = p.height * w * (0.52 + rise * 0.24 + sMid * 0.52 + sRms * 0.28 + sBeat * 0.34);
+            const x = -reach * 0.16 + wave * w * 0.01;
             const rx = reach;
-            const ry = p.width * h * (1.25 + rise * 0.25);
-            const alpha = p.weight * level * (0.6 + kick * 0.4 + rise * 0.18);
+            const ry = p.width * h * (1.28 + rise * 0.24 + sBeat * 0.16);
+            const alpha = p.weight * level * Math.min(1.45, 0.34 + sMid * 0.65 + sRms * 0.35 + sBeat * 0.45);
             drawPlume(x, y, rx, ry, rgb, alpha);
           } else {
-            const y = (p.anchor - rise * 0.09 + wave2 * 0.02) * h;
-            const reach = p.height * w * (0.78 + rise * 0.32 + kick * 0.28);
-            const x = w + reach * 0.22 + wave * w * 0.008;
+            const y = (p.anchor - rise * 0.08 + wave2 * 0.02) * h;
+            const reach = p.height * w * (0.52 + rise * 0.24 + sMid * 0.52 + sRms * 0.28 + sBeat * 0.34);
+            const x = w + reach * 0.16 + wave * w * 0.01;
             const rx = reach;
-            const ry = p.width * h * (1.25 + rise * 0.25);
-            const alpha = p.weight * level * (0.6 + kick * 0.4 + rise * 0.18);
+            const ry = p.width * h * (1.28 + rise * 0.24 + sBeat * 0.16);
+            const alpha = p.weight * level * Math.min(1.45, 0.34 + sMid * 0.65 + sRms * 0.35 + sBeat * 0.45);
             drawPlume(x, y, rx, ry, rgb, alpha);
           }
         }

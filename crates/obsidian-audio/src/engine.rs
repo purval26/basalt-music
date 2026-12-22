@@ -272,6 +272,10 @@ struct SharedState {
     standby_ready: AtomicBool,
     skip_silence: AtomicBool,
     output_mode: AtomicU8,
+    meter_rms_bits: AtomicU32,
+    meter_bass_bits: AtomicU32,
+    meter_mid_bits: AtomicU32,
+    meter_beat_bits: AtomicU32,
 }
 
 #[derive(Debug)]
@@ -473,6 +477,10 @@ impl AudioEngine {
             standby_ready: AtomicBool::new(false),
             skip_silence: AtomicBool::new(false),
             output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
+            meter_rms_bits: AtomicU32::new(0.0f32.to_bits()),
+            meter_bass_bits: AtomicU32::new(0.0f32.to_bits()),
+            meter_mid_bits: AtomicU32::new(0.0f32.to_bits()),
+            meter_beat_bits: AtomicU32::new(0.0f32.to_bits()),
         });
 
         let output_shared = Arc::clone(&shared);
@@ -819,6 +827,18 @@ impl AudioEngine {
         )
     }
 
+    /// Lock-free real-time output meter: `(rms, bass, mid, beat)` each normalized in `0.0..=1.0`.
+    pub fn audio_levels(&self) -> (f32, f32, f32, f32) {
+        if self.shared.clock.state() != PlaybackState::Playing {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let rms = f32::from_bits(self.shared.meter_rms_bits.load(Ordering::Relaxed));
+        let bass = f32::from_bits(self.shared.meter_bass_bits.load(Ordering::Relaxed));
+        let mid = f32::from_bits(self.shared.meter_mid_bits.load(Ordering::Relaxed));
+        let beat = f32::from_bits(self.shared.meter_beat_bits.load(Ordering::Relaxed));
+        (rms, bass, mid, beat)
+    }
+
     fn send(&self, command: Command) -> Result<(), String> {
         dev_log!("command queued: {command:?}");
         self.commands.send(command).map_err(|_| {
@@ -944,6 +964,9 @@ fn run_decode_worker(
     let mut standby: Option<StandbyDeck> = None;
     let mut standby_dsp: Option<DspChain> = None;
     let mut fade: Option<FadeState> = None;
+    let mut meter_lp: f32 = 0.0;
+    let mut meter_bass_avg: f32 = 0.0;
+    let mut meter_beat: f32 = 0.0;
     let mut channels = output_channels.max(1);
     let mut frame_buf = vec![0.0f32; channels];
     let mut queued_buf = vec![
@@ -1310,6 +1333,44 @@ fn run_decode_worker(
                 }
                 dsp.sync_parameters(&dsp_parameters);
                 dsp.process(&mut pending);
+                if !pending.is_empty() && channels > 0 {
+                    let frames = pending.len() / channels;
+                    if frames > 0 {
+                        let sr = output_sample_rate.max(8_000) as f32;
+                        let lp_alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / sr).exp();
+                        let mut sum_sq = 0.0f32;
+                        let mut bass_sq = 0.0f32;
+                        let mut mid_sq = 0.0f32;
+                        let inv_ch = 1.0 / (channels as f32);
+                        for f in 0..frames {
+                            let base = f * channels;
+                            let mut mono = 0.0f32;
+                            for c in 0..channels {
+                                mono += pending[base + c];
+                            }
+                            mono *= inv_ch;
+                            meter_lp += lp_alpha * (mono - meter_lp);
+                            let mid = mono - meter_lp;
+                            sum_sq += mono * mono;
+                            bass_sq += meter_lp * meter_lp;
+                            mid_sq += mid * mid;
+                        }
+                        let inv_f = 1.0 / (frames as f32);
+                        let rms = (sum_sq * inv_f).sqrt().clamp(0.0, 1.0);
+                        let bass = ((bass_sq * inv_f).sqrt() * 2.1).clamp(0.0, 1.0);
+                        let mid_val = ((mid_sq * inv_f).sqrt() * 2.4).clamp(0.0, 1.0);
+                        meter_bass_avg += 0.08 * (bass - meter_bass_avg);
+                        if bass > meter_bass_avg * 1.24 + 0.045 && bass > 0.08 {
+                            meter_beat = ((bass - meter_bass_avg) * 2.6).clamp(0.55, 1.0);
+                        } else {
+                            meter_beat *= 0.84;
+                        }
+                        shared.meter_rms_bits.store((rms * 1.8).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+                        shared.meter_bass_bits.store(bass.to_bits(), Ordering::Relaxed);
+                        shared.meter_mid_bits.store(mid_val.to_bits(), Ordering::Relaxed);
+                        shared.meter_beat_bits.store(meter_beat.to_bits(), Ordering::Relaxed);
+                    }
+                }
             }
             Err(error) => {
                 dev_log!("active decoder failed: {error}");
@@ -1721,6 +1782,10 @@ fn apply_command(
                 processor.reset();
             }
             dsp.reset();
+            shared.meter_rms_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+            shared.meter_bass_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+            shared.meter_mid_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+            shared.meter_beat_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
             shared.natural_eof.store(false, Ordering::Release);
             shared.producer_done.store(true, Ordering::Release);
             shared.clock.seek(0);

@@ -3748,6 +3748,20 @@ fn set_playback_settings(
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct AudioLevels {
+    rms: f32,
+    bass: f32,
+    mid: f32,
+    beat: f32,
+}
+
+#[tauri::command]
+fn get_audio_levels(audio: State<'_, AudioEngine>) -> AudioLevels {
+    let (rms, bass, mid, beat) = audio.audio_levels();
+    AudioLevels { rms, bass, mid, beat }
+}
+
 #[tauri::command]
 fn trigger_crossfade(
     style: obsidian_audio::TransitionStyle,
@@ -4462,6 +4476,7 @@ pub fn run() {
             seek,
             set_volume,
             get_playback_state,
+            get_audio_levels,
             queue_next_file,
             trigger_crossfade,
             set_playback_settings,
