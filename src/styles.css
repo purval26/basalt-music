@@ -2410,18 +2410,32 @@ body {
   -webkit-backdrop-filter: none;
 }
 
+@keyframes obsMenuIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
 .obs-frosted-menu-content {
   z-index: 10050;
-  min-width: 196px;
+  min-width: 210px;
   padding: 6px;
-  border-radius: 20px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-glass-strong);
-  backdrop-filter: blur(26px) saturate(1.5);
-  -webkit-backdrop-filter: blur(26px) saturate(1.5);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  border-radius: 22px;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.11) 0%, rgba(18, 22, 34, 0.56) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(32px) saturate(1.6);
+  -webkit-backdrop-filter: blur(32px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 24px 56px rgba(0, 0, 0, 0.48);
   color: var(--obs-text-primary);
   outline: none;
+  animation: obsMenuIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .obs-frosted-menu-content.obs-mode-off {
@@ -2434,29 +2448,45 @@ body {
   padding: 6px 12px 4px;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--obs-text-secondary);
+  color: rgba(255, 255, 255, 0.56);
 }
 
 .obs-frosted-menu-item {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 40px;
   padding: 8px 12px;
-  border-radius: 12px;
+  border-radius: 14px;
   font-size: 14px;
   font-weight: 500;
   color: var(--obs-text-primary);
   cursor: pointer;
   outline: none;
   user-select: none;
-  transition: background 140ms ease;
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+
+.obs-frosted-menu-item-body {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.obs-frosted-menu-chevron {
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.68;
 }
 
 .obs-frosted-menu-item[data-highlighted],
 .obs-frosted-menu-item:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .obs-frosted-menu-item.is-destructive {

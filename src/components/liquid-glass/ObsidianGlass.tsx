@@ -345,7 +345,7 @@ export function ObsidianGlassMenuCheckboxItem({
   }
   return (
     <MenuCheckboxItem className={`obs-frosted-menu-item ${className}`} {...props}>
-      <span className="flex-1">{children}</span>
+      <span className="obs-frosted-menu-item-body">{children}</span>
       <MenuItemIndicator className="obs-frosted-menu-check">✓</MenuItemIndicator>
     </MenuCheckboxItem>
   );
@@ -374,8 +374,8 @@ export function ObsidianGlassMenuSubTrigger({ className = "", children, ...props
   }
   return (
     <MenuSubTrigger className={`obs-frosted-menu-item ${className}`} {...props}>
-      <span className="flex-1">{children}</span>
-      <span aria-hidden="true">›</span>
+      <span className="obs-frosted-menu-item-body">{children}</span>
+      <span className="obs-frosted-menu-chevron" aria-hidden="true">›</span>
     </MenuSubTrigger>
   );
 }
