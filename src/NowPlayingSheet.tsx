@@ -588,11 +588,18 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              active={isLiked}
-              onClick={onToggleLike}
+              onClick={() => {
+                const title = track?.title || "Track";
+                showAlert(
+                  isLiked
+                    ? `Removed "${title}" from Liked Songs`
+                    : `Added "${title}" to Liked Songs`
+                );
+                onToggleLike();
+              }}
               title={isLiked ? "Remove from Liked Songs" : "Add to Liked Songs"}
               aria-label={isLiked ? "Unlike" : "Like"}
-              className={`np-circle-glass-btn${isLiked ? " is-active" : ""}`}
+              className="np-circle-glass-btn"
             >
               <IconHeart size={20} filled={isLiked} />
             </ObsidianGlassButton>
