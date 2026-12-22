@@ -11,7 +11,7 @@
 // Without WebGL2 it is a plain frosted list.
 
 import { Select, SelectContent, SelectItem, SelectLabel, SelectList, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
-import type { CSSProperties, ReactNode } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 
 import type { GlassTempo } from './engine'
 import { GlassPopupAnchor, GlassPopupSurface, useGlassPopup } from './glass-popup'
@@ -33,6 +33,7 @@ export type GlassSelectProps = {
 }
 
 export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, disabled, name, tempo, className = '' }: GlassSelectProps) {
+  const [open, setOpen] = useState(false)
   const popup = useGlassPopup({ matchWidth: true, tempo })
   const controlled = value !== undefined ? { value } : {}
   const initial = defaultValue !== undefined ? { defaultValue } : {}
@@ -41,7 +42,12 @@ export function GlassSelect({ label, options, value, defaultValue, onValueChange
     <Select
       {...controlled}
       {...initial}
-      onValueChange={(next: unknown) => onValueChange?.((next as string | null) ?? null)}
+      open={open}
+      onOpenChange={setOpen}
+      onValueChange={(next: unknown) => {
+        setOpen(false)
+        onValueChange?.((next as string | null) ?? null)
+      }}
       placeholder={placeholder}
       disabled={disabled}
       name={name}

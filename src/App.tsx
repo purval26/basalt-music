@@ -1690,7 +1690,7 @@ export default function App() {
                   </div>
                   {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
                   <div className="fade-settings">
-                    <label>
+                    <div className="jadoo-select">
                       Transition
                       <ObsidianGlassSelect
                         ariaLabel="Transition"
@@ -1705,7 +1705,7 @@ export default function App() {
                         onChange={setCrossfadeStyle}
                         className="!w-44"
                       />
-                    </label>
+                    </div>
                     <div style={{ minWidth: 220, flex: 1 }}>
                       <ObsidianGlassSlider
                         label={`Fade ${crossfadeMs / 1000}s`}

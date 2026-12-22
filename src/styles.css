@@ -71,9 +71,9 @@ button { font: inherit; }
 h1 { margin: 14px 0 38px; font-family: Georgia, "Times New Roman", serif; font-size: clamp(32px, 5vw, 48px); font-weight: 400; letter-spacing: -0.04em; }
 .track-picker label { display: block; margin-bottom: 9px; color: #777; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; }
 .path-row { display: flex; gap: 10px; }
-.path-row input { min-width: 0; flex: 1; height: 42px; padding: 0 13px; border: 1px solid #282828; border-radius: 6px; outline: none; background: #090909; color: #e7e3dc; font: 12px "Segoe UI", sans-serif; }
-.path-row input:focus { border-color: #806d52; }
-.path-row input::placeholder { color: #555; }
+.path-row > input { min-width: 0; flex: 1; height: 42px; padding: 0 13px; border: 0; border-radius: 6px; outline: none; background: #090909; color: #e7e3dc; font: 12px "Segoe UI", sans-serif; }
+.path-row > input:focus { outline: none; }
+.path-row > input::placeholder { color: #555; }
 .primary-button { padding: 0 17px; border: 1px solid #a17d50; border-radius: 6px; background: #c09a68; color: #101010; font-size: 11px; font-weight: 600; cursor: pointer; }
 .primary-button:hover:not(:disabled) { background: #d2b081; }
 .primary-button:disabled { opacity: 0.45; cursor: default; }
@@ -4607,20 +4607,19 @@ body {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.07);
   color: #f0ebe1;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 0;
   font-size: 13px;
   outline: none;
-  transition: border-color 160ms ease, background 160ms ease;
+  transition: background 160ms ease;
 }
 
 .obs-frosted-input:focus {
-  border-color: rgba(194, 186, 174, 0.55);
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.11);
 }
 
 .obs-frosted-input.obs-mode-pure_oled {
   background: #121212;
-  border-color: #242424;
+  border: 0;
 }
 
 .ps-fallback-select {

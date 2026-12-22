@@ -374,7 +374,7 @@ export function AudioDspPanel({
       </div>
 
       <div className="jadoo-grid">
-        <label className="jadoo-select">
+        <div className="jadoo-select">
           Output mode
           <ObsidianGlassSelect
             ariaLabel="Output mode"
@@ -386,9 +386,9 @@ export function AudioDspPanel({
             onChange={(val) => void switchOutputMode(val as AudioOutputMode)}
             className="!w-full"
           />
-        </label>
+        </div>
 
-        <label className="jadoo-select">
+        <div className="jadoo-select">
           Surround
           <ObsidianGlassSelect
             ariaLabel="Surround"
@@ -402,9 +402,9 @@ export function AudioDspPanel({
             onChange={(val) => updateSettings({ surroundMode: val as SurroundMode })}
             className="!w-full"
           />
-        </label>
+        </div>
 
-        <label className="jadoo-select">
+        <div className="jadoo-select">
           DBFB Bass
           <ObsidianGlassSelect
             ariaLabel="DBFB Bass"
@@ -417,9 +417,9 @@ export function AudioDspPanel({
             onChange={(val) => updateSettings({ dbfbMode: val as DbfbMode })}
             className="!w-full"
           />
-        </label>
+        </div>
 
-        <label className="jadoo-select">
+        <div className="jadoo-select">
           HDR Mode
           <ObsidianGlassSelect
             ariaLabel="HDR Mode"
@@ -431,7 +431,7 @@ export function AudioDspPanel({
             onChange={(val) => updateSettings({ hdrMode: val as HdrMode })}
             className="!w-full"
           />
-        </label>
+        </div>
       </div>
 
       {modeError && <p className="error-message">{modeError}</p>}
@@ -520,7 +520,7 @@ export function AudioDspPanel({
 
       {settings.analogBassEnabled && (
         <div className="jadoo-sliders analog-rack">
-          <label className="jadoo-select">
+          <div className="jadoo-select">
             Pultec Hz
             <ObsidianGlassSelect
               ariaLabel="Pultec Hz"
@@ -529,7 +529,7 @@ export function AudioDspPanel({
               onChange={(val) => updateSettings({ pultecFreqIndex: Number(val) })}
               className="!w-full"
             />
-          </label>
+          </div>
           <ObsidianGlassSlider
             label={`Boost ${(settings.pultecBoost * 8).toFixed(1)} dB`}
             min={0}
@@ -587,7 +587,7 @@ export function AudioDspPanel({
           </div>
         </div>
         <div className="jadoo-grid">
-          <label className="jadoo-select">
+          <div className="jadoo-select">
             Device type
             <ObsidianGlassSelect
               ariaLabel="Device type"
@@ -604,7 +604,7 @@ export function AudioDspPanel({
               }
               className="!w-full"
             />
-          </label>
+          </div>
           <ObsidianGlassSlider
             label={`Driver quality ${Math.round((profiles?.sessionState.deviceQualityTier ?? 0.5) * 100)}%`}
             min={0}
