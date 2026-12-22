@@ -954,6 +954,11 @@ export default function App() {
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "F11") {
+        event.preventDefault();
+        void toggleFullscreenWindow();
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (target instanceof HTMLElement && target.closest("input, textarea, select, button, [contenteditable='true']")) return;
 
@@ -1033,6 +1038,16 @@ export default function App() {
       setIsMaximized(!wasMaximized);
     } catch (e) {
       setCommandError(`Maximize failed: ${String(e)}`);
+    }
+  };
+  const toggleFullscreenWindow = async () => {
+    try {
+      const appWindow = getCurrentWindow();
+      const wasFullscreen = await appWindow.isFullscreen();
+      logUi(wasFullscreen ? "window-exit-fullscreen" : "window-enter-fullscreen");
+      await appWindow.setFullscreen(!wasFullscreen);
+    } catch (e) {
+      setCommandError(`Fullscreen failed: ${String(e)}`);
     }
   };
   const startWindowDrag = (event: MouseEvent<HTMLElement>) => {
