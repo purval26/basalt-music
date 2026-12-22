@@ -2841,6 +2841,10 @@ body {
 }
 
 .np-quality-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   height: 24px !important;
   min-height: 24px !important;
   padding: 0 10px !important;
@@ -2854,6 +2858,42 @@ body {
   white-space: nowrap;
   cursor: pointer;
   transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.np-quality-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.np-quality-icon-lossless {
+  width: 16px;
+  height: 9.6px;
+}
+
+.np-quality-icon-dolby {
+  width: 14.8px;
+  height: 10px;
+}
+
+.np-quality-icon-eq {
+  width: 12px;
+  height: 12px;
+}
+
+.np-quality-icon-blur {
+  position: absolute;
+  inset: 0;
+  filter: blur(2px);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.np-quality-icon-core {
+  position: relative;
+  opacity: 0.85;
 }
 
 .np-quality-trigger:hover {
