@@ -1563,89 +1563,39 @@ export default function App() {
 
               <ObsidianGlassCard className="p-5">
                 <div className="dsp-panel" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
-                  <div className="next-track">
-                    <label htmlFor="next-audio-path">Next track / Automix deck</label>
-                    <div className="path-row">
-                      <input
-                        id="next-audio-path"
-                        value={nextPath}
-                        onChange={(event) => {
-                          setNextPath(event.target.value);
-                          if (event.target.value.trim()) setNextCandidate(null);
-                        }}
-                        placeholder="Local path, or click FADE on any search result"
-                        spellCheck={false}
-                      />
-                      <ObsidianGlassButton
-                        onClick={() => {
-                          setNextCandidate(null);
-                          void runCommand("queue_next_file", { path: nextPath.trim() });
-                        }}
-                        disabled={!nextPath.trim()}
-                      >
-                        Queue Next
-                      </ObsidianGlassButton>
-                      <ObsidianGlassButton
-                        variant="tinted"
-                        onClick={() => void crossfadeNow()}
-                        disabled={!nextPath.trim() && !nextCandidate}
-                      >
-                        Crossfade Now
-                      </ObsidianGlassButton>
-                    </div>
-                    {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
-                    <div className="fade-settings">
-                      <label>
-                        Transition
-                        <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
-                          <option value="gapless">Gapless</option>
-                          <option value="equal_power">Equal power</option>
-                          <option value="dj_sweep">DJ sweep</option>
-                          <option value="dj_bass_handoff">Bass handoff</option>
-                          <option value="dj_echo_ride">Echo ride</option>
-                        </select>
-                      </label>
-                      <div style={{ minWidth: 220, flex: 1 }}>
-                        <ObsidianGlassSlider
-                          label={`Fade ${crossfadeMs / 1000}s`}
-                          min={4000}
-                          max={12000}
-                          step={500}
-                          value={crossfadeMs}
-                          onChange={(ms) => setCrossfadeMs(ms)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="dsp-controls">
-                    <div className="toggle-control" style={{ gap: 10 }}>
-                      <ObsidianGlassSwitch
-                        checked={spatialEnabled}
-                        label="Spatial Audio"
-                        onChange={(enabled) => {
-                          setSpatialEnabled(enabled);
-                          void runCommand("set_spatial_audio", { enabled });
-                        }}
-                      />
-                      <span>Spatial Audio</span>
-                    </div>
-                    <div className="toggle-control" style={{ gap: 10 }}>
-                      <ObsidianGlassSwitch
-                        checked={eqEnabled}
-                        label="16-band EQ"
-                        onChange={(enabled) => {
-                          setEqEnabled(enabled);
-                          void runCommand("set_eq_enabled", { enabled });
-                        }}
-                      />
-                      <span>16-band EQ</span>
-                    </div>
+                  <div className="jadoo-header">
+                    <span className="eyebrow">EQUALIZER &amp; SPATIAL</span>
                     <div className="eq-presets">
                       <ObsidianGlassButton onClick={() => applyEqPreset("bass")}>Bass</ObsidianGlassButton>
                       <ObsidianGlassButton onClick={() => applyEqPreset("mid")}>Mid</ObsidianGlassButton>
                       <ObsidianGlassButton onClick={() => applyEqPreset("treble")}>Treble</ObsidianGlassButton>
                       <ObsidianGlassButton onClick={() => { setEqGains([0, 0, 0]); void runCommand("reset_eq"); }}>Reset EQ</ObsidianGlassButton>
+                    </div>
+                  </div>
+                  <div className="dsp-controls">
+                    <div className="jadoo-toggles">
+                      <div className="toggle-control" style={{ gap: 10 }}>
+                        <ObsidianGlassSwitch
+                          checked={spatialEnabled}
+                          label="Spatial Audio"
+                          onChange={(enabled) => {
+                            setSpatialEnabled(enabled);
+                            void runCommand("set_spatial_audio", { enabled });
+                          }}
+                        />
+                        <span>Spatial Audio</span>
+                      </div>
+                      <div className="toggle-control" style={{ gap: 10 }}>
+                        <ObsidianGlassSwitch
+                          checked={eqEnabled}
+                          label="16-band EQ"
+                          onChange={(enabled) => {
+                            setEqEnabled(enabled);
+                            void runCommand("set_eq_enabled", { enabled });
+                          }}
+                        />
+                        <span>16-band EQ</span>
+                      </div>
                     </div>
                     <div className="eq-bands">
                       {[
@@ -1669,10 +1619,68 @@ export default function App() {
                       ))}
                     </div>
                   </div>
-
-                  <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
                 </div>
               </ObsidianGlassCard>
+
+              <ObsidianGlassCard className="p-5">
+                <div className="next-track">
+                  <span className="eyebrow">NEXT TRACK / AUTOMIX DECK</span>
+                  <div className="path-row">
+                    <input
+                      id="next-audio-path"
+                      aria-label="Next track path"
+                      value={nextPath}
+                      onChange={(event) => {
+                        setNextPath(event.target.value);
+                        if (event.target.value.trim()) setNextCandidate(null);
+                      }}
+                      placeholder="Local path, or click FADE on any search result"
+                      spellCheck={false}
+                    />
+                    <ObsidianGlassButton
+                      onClick={() => {
+                        setNextCandidate(null);
+                        void runCommand("queue_next_file", { path: nextPath.trim() });
+                      }}
+                      disabled={!nextPath.trim()}
+                    >
+                      Queue Next
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      variant="tinted"
+                      onClick={() => void crossfadeNow()}
+                      disabled={!nextPath.trim() && !nextCandidate}
+                    >
+                      Crossfade Now
+                    </ObsidianGlassButton>
+                  </div>
+                  {nextCandidate && <p className="queued-track">Remote next: {nextCandidate.title} · {nextCandidate.source_kind.replace("_", " ")}</p>}
+                  <div className="fade-settings">
+                    <label>
+                      Transition
+                      <select value={crossfadeStyle} onChange={(event) => setCrossfadeStyle(event.target.value)}>
+                        <option value="gapless">Gapless</option>
+                        <option value="equal_power">Equal power</option>
+                        <option value="dj_sweep">DJ sweep</option>
+                        <option value="dj_bass_handoff">Bass handoff</option>
+                        <option value="dj_echo_ride">Echo ride</option>
+                      </select>
+                    </label>
+                    <div style={{ minWidth: 220, flex: 1 }}>
+                      <ObsidianGlassSlider
+                        label={`Fade ${crossfadeMs / 1000}s`}
+                        min={4000}
+                        max={12000}
+                        step={500}
+                        value={crossfadeMs}
+                        onChange={(ms) => setCrossfadeMs(ms)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </ObsidianGlassCard>
+
+              <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
             </section>
           )}
 

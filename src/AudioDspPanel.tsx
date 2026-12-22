@@ -311,7 +311,8 @@ export function AudioDspPanel({
     : "";
 
   return (
-    <ObsidianGlassCard className="p-4">
+    <>
+    <ObsidianGlassCard className="p-5">
       <div className="jadoo-panel" aria-label="JadOO DSP and Output Engine" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
         <div className="jadoo-header">
           <span className="eyebrow">JADOO DSP · OUTPUT ENGINE</span>
@@ -522,82 +523,60 @@ export function AudioDspPanel({
               ))}
             </select>
           </label>
-          <label>
-            Boost {(settings.pultecBoost * 8).toFixed(1)} dB
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.pultecBoost}
-              onChange={(e) =>
-                updateSettings({ pultecBoost: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label>
-            Cut {(settings.pultecCut * 4).toFixed(1)} dB
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.pultecCut}
-              onChange={(e) =>
-                updateSettings({ pultecCut: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label>
-            Drive {Math.round(settings.tubeDrive * 100)}%
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.tubeDrive}
-              onChange={(e) =>
-                updateSettings({ tubeDrive: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label>
-            Warmth {Math.round(settings.tubeWarmth * 100)}%
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.tubeWarmth}
-              onChange={(e) =>
-                updateSettings({ tubeWarmth: Number(e.target.value) })
-              }
-            />
-          </label>
-          <label>
-            Drift {Math.round(settings.tubeDrift * 100)}%
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.tubeDrift}
-              onChange={(e) =>
-                updateSettings({ tubeDrift: Number(e.target.value) })
-              }
-            />
-          </label>
+          <ObsidianGlassSlider
+            label={`Boost ${(settings.pultecBoost * 8).toFixed(1)} dB`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.pultecBoost}
+            onChange={(v) => updateSettings({ pultecBoost: v })}
+          />
+          <ObsidianGlassSlider
+            label={`Cut ${(settings.pultecCut * 4).toFixed(1)} dB`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.pultecCut}
+            onChange={(v) => updateSettings({ pultecCut: v })}
+          />
+          <ObsidianGlassSlider
+            label={`Drive ${Math.round(settings.tubeDrive * 100)}%`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.tubeDrive}
+            onChange={(v) => updateSettings({ tubeDrive: v })}
+          />
+          <ObsidianGlassSlider
+            label={`Warmth ${Math.round(settings.tubeWarmth * 100)}%`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.tubeWarmth}
+            onChange={(v) => updateSettings({ tubeWarmth: v })}
+          />
+          <ObsidianGlassSlider
+            label={`Drift ${Math.round(settings.tubeDrift * 100)}%`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.tubeDrift}
+            onChange={(v) => updateSettings({ tubeDrift: v })}
+          />
         </div>
       )}
+      </div>
+    </ObsidianGlassCard>
 
-      <div className="jadoo-rack">
+    <ObsidianGlassCard className="p-5">
+      <div className="jadoo-panel" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
         <div className="jadoo-header">
           <span className="eyebrow">DEVICE PROFILE · EQ PRESETS · BACKUP</span>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="secondary-button" onClick={() => void handleExportBackup()}>Export JSON</button>
-            <button className="secondary-button" onClick={() => setShowImport((v) => !v)}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <ObsidianGlassButton onClick={() => void handleExportBackup()}>Export JSON</ObsidianGlassButton>
+            <ObsidianGlassButton onClick={() => setShowImport((v) => !v)}>
               {showImport ? "Hide Import" : "Import JSON"}
-            </button>
+            </ObsidianGlassButton>
           </div>
         </div>
         <div className="jadoo-grid">
@@ -617,24 +596,21 @@ export function AudioDspPanel({
               ))}
             </select>
           </label>
-          <label>
-            Driver quality {Math.round((profiles?.sessionState.deviceQualityTier ?? 0.5) * 100)}%
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={profiles?.sessionState.deviceQualityTier ?? 0.5}
-              onChange={(e) =>
-                void updateDeviceProfile(
-                  profiles?.sessionState.deviceType ?? "general",
-                  Number(e.target.value)
-                )
-              }
-            />
-          </label>
+          <ObsidianGlassSlider
+            label={`Driver quality ${Math.round((profiles?.sessionState.deviceQualityTier ?? 0.5) * 100)}%`}
+            min={0}
+            max={1}
+            step={0.05}
+            value={profiles?.sessionState.deviceQualityTier ?? 0.5}
+            onChange={(v) =>
+              void updateDeviceProfile(
+                profiles?.sessionState.deviceType ?? "general",
+                v
+              )
+            }
+          />
         </div>
-        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+        <div className="path-row">
           <input
             placeholder="Preset name (e.g. Warm Bass)"
             value={presetName}
@@ -642,12 +618,12 @@ export function AudioDspPanel({
             onKeyDown={(e) => { if (e.key === "Enter") void handleSavePreset(); }}
             style={{ flex: 1 }}
           />
-          <button className="secondary-button" onClick={() => void handleSavePreset()} disabled={!presetName.trim()}>
+          <ObsidianGlassButton onClick={() => void handleSavePreset()} disabled={!presetName.trim()}>
             Save Preset
-          </button>
+          </ObsidianGlassButton>
         </div>
         {profiles && profiles.eqPresets.length > 0 && (
-          <div className="jadoo-status-row" style={{ marginTop: 8 }}>
+          <div className="jadoo-status-row">
             {profiles.eqPresets.map((p) => (
               <span key={p.name} className="status-chip">
                 {p.name}{" "}
@@ -663,7 +639,7 @@ export function AudioDspPanel({
           </div>
         )}
         {showImport && (
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <textarea
               rows={4}
               value={backupJson}
@@ -671,37 +647,37 @@ export function AudioDspPanel({
               placeholder="Paste Android/Desktop DSP backup JSON here…"
               style={{ width: "100%", fontFamily: "monospace", fontSize: 11 }}
             />
-            <button className="secondary-button" onClick={() => void handleImportBackup()} disabled={!backupJson.trim()}>
+            <ObsidianGlassButton onClick={() => void handleImportBackup()} disabled={!backupJson.trim()}>
               Apply Backup
-            </button>
+            </ObsidianGlassButton>
           </div>
         )}
         {profileStatus && (
-          <small style={{ display: "block", marginTop: 6, opacity: 0.8 }}>{profileStatus}</small>
+          <small style={{ display: "block", opacity: 0.8 }}>{profileStatus}</small>
+        )}
+
+        {nerdStats && (
+          <div className="jadoo-status-row">
+            <span className={nerdStats.isLossless || nerdStats.isDolbyAtmos ? "status-chip active" : "status-chip"}>
+              NerdStats: {nerdStats.qualityBadge}
+            </span>
+            {nerdStats.sampleRateHz && (
+              <span className="status-chip">
+                {(nerdStats.sampleRateHz / 1000).toFixed(nerdStats.sampleRateHz % 1000 === 0 ? 0 : 1)} kHz
+                {nerdStats.bitDepth ? ` / ${nerdStats.bitDepth}-bit` : ""}
+                {nerdStats.channels ? ` / ${nerdStats.channels}ch` : ""}
+              </span>
+            )}
+            {nerdStats.pcmDataRateKbps && (
+              <span className="status-chip">{nerdStats.pcmDataRateKbps} kbps PCM</span>
+            )}
+            {nerdStats.decoderName && (
+              <span className="status-chip">{nerdStats.decoderName}</span>
+            )}
+          </div>
         )}
       </div>
-
-      {nerdStats && (
-        <div className="jadoo-status-row" style={{ marginTop: 8 }}>
-          <span className={nerdStats.isLossless || nerdStats.isDolbyAtmos ? "status-chip active" : "status-chip"}>
-            NerdStats: {nerdStats.qualityBadge}
-          </span>
-          {nerdStats.sampleRateHz && (
-            <span className="status-chip">
-              {(nerdStats.sampleRateHz / 1000).toFixed(nerdStats.sampleRateHz % 1000 === 0 ? 0 : 1)} kHz
-              {nerdStats.bitDepth ? ` / ${nerdStats.bitDepth}-bit` : ""}
-              {nerdStats.channels ? ` / ${nerdStats.channels}ch` : ""}
-            </span>
-          )}
-          {nerdStats.pcmDataRateKbps && (
-            <span className="status-chip">{nerdStats.pcmDataRateKbps} kbps PCM</span>
-          )}
-          {nerdStats.decoderName && (
-            <span className="status-chip">{nerdStats.decoderName}</span>
-          )}
-        </div>
-      )}
-      </div>
     </ObsidianGlassCard>
+    </>
   );
 }
