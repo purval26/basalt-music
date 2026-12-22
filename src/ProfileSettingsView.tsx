@@ -17,6 +17,7 @@ import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
 import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
+import { normalizeTrackTransitionStyle, type TrackTransitionStyle } from "./ArtworkTransitionCanvas";
 
 export type ObsidianSettings = {
   // Playback
@@ -52,7 +53,7 @@ export type ObsidianSettings = {
   linearProgressBar: boolean;
   liveBackground: boolean;
   immersivePlayerMode: boolean;
-  musicChangeTransition: "fade" | "slide" | "scale" | "none";
+  musicChangeTransition: TrackTransitionStyle;
 };
 
 export const DEFAULT_SETTINGS: ObsidianSettings = {
@@ -100,7 +101,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   linearProgressBar: false,
   liveBackground: true,
   immersivePlayerMode: true,
-  musicChangeTransition: "fade",
+  musicChangeTransition: "sketch",
 };
 
 const STORAGE_KEY = "obsidian.settings.v1";
@@ -191,6 +192,7 @@ export function loadObsidianSettings(): ObsidianSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       lyricsSources: normalizeSavedLyricsSources(parsed?.lyricsSources),
+      musicChangeTransition: normalizeTrackTransitionStyle(parsed?.musicChangeTransition),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -1156,13 +1158,12 @@ export function ProfileSettingsView({
             <SelectRow
               glassMode={glassMode}
               title="Music Change Transition"
-              subtitle="Animation when advancing to the next track"
+              subtitle="Artwork transition style synced to track changes"
               value={settings.musicChangeTransition}
               options={[
-                { value: "fade", label: "Fade" },
-                { value: "slide", label: "Slide" },
-                { value: "scale", label: "Scale" },
-                { value: "none", label: "None" },
+                { value: "shatter", label: "3D Shatter Wave (New)" },
+                { value: "sketch", label: "Sketch Wave" },
+                { value: "classic", label: "Classic Fade & Slide (Older)" },
               ]}
               onChange={(v) => update("musicChangeTransition", v)}
             />

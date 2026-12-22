@@ -825,6 +825,7 @@ export function NowPlayingSheet({
                 title={track?.title || "Obsidian"}
                 className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}
                 placeholderClassName="np-hero-fallback"
+                enableRichTransition
               />
             )}
           </div>

@@ -391,6 +391,7 @@ export function BottomNavigationDock({
                 title={title || "Obsidian"}
                 className="dock-circle-art-media"
                 placeholderClassName="dock-circle-art-placeholder"
+                enableRichTransition
               />
             )}
             {isBuffering && <span className="dock-art-spinner" aria-hidden="true" />}

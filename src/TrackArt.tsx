@@ -1,27 +1,27 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  ArtworkTransitionCanvas,
+  normalizeTrackTransitionStyle,
+  type TrackTransitionStyle,
+} from "./ArtworkTransitionCanvas";
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const SETTINGS_STORAGE_KEY = "obsidian.settings.v1";
 
-type ArtworkTransition = "fade" | "slide" | "scale" | "none";
-
-function readArtworkTransition(): ArtworkTransition {
+function readTrackTransitionStyle(): TrackTransitionStyle {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return "fade";
+    if (!raw) return "sketch";
     const parsed = JSON.parse(raw) as {
-      musicChangeTransition?: ArtworkTransition;
+      musicChangeTransition?: unknown;
       reducedEffects?: boolean;
     };
-    if (parsed?.reducedEffects) return "none";
-    const mode = parsed?.musicChangeTransition;
-    if (mode === "fade" || mode === "slide" || mode === "scale" || mode === "none") {
-      return mode;
-    }
+    if (parsed?.reducedEffects) return "classic";
+    return normalizeTrackTransitionStyle(parsed?.musicChangeTransition);
   } catch {
     // ignore storage errors
   }
-  return "fade";
+  return "sketch";
 }
 
 export function resolveArtworkUrl(
@@ -47,7 +47,8 @@ type Props = {
   title?: string;
   className?: string;
   placeholderClassName?: string;
-  transition?: ArtworkTransition;
+  transition?: TrackTransitionStyle;
+  enableRichTransition?: boolean;
 };
 
 export function TrackArt({
@@ -58,23 +59,43 @@ export function TrackArt({
   className = "art-thumb",
   placeholderClassName = "art-thumb-fallback",
   transition,
+  enableRichTransition = false,
 }: Props) {
   const resolved = resolveArtworkUrl(src, videoId, source);
   const [failed, setFailed] = useState(false);
   const [animClass, setAnimClass] = useState<string>("");
+  const [fromUrl, setFromUrl] = useState<string | null>(null);
+  const [activeStyle, setActiveStyle] = useState<TrackTransitionStyle>("classic");
+  const [transitioning, setTransitioning] = useState(false);
   const prevResolvedRef = useRef<string | null>(resolved);
 
   useEffect(() => {
     setFailed(false);
-    if (prevResolvedRef.current === resolved) return;
+    const prev = prevResolvedRef.current;
+    if (prev === resolved) return;
     prevResolvedRef.current = resolved;
-    const mode = transition ?? readArtworkTransition();
-    if (mode === "none" || !resolved) {
+
+    if (!resolved) {
+      setTransitioning(false);
+      setFromUrl(null);
       setAnimClass("");
       return;
     }
-    setAnimClass(`obs-art-enter-${mode}`);
-  }, [resolved, transition]);
+
+    const mode = transition ?? readTrackTransitionStyle();
+    setActiveStyle(mode);
+
+    if (enableRichTransition && prev && mode !== "classic") {
+      setFromUrl(prev);
+      setTransitioning(true);
+      setAnimClass("");
+      return;
+    }
+
+    setTransitioning(false);
+    setFromUrl(null);
+    setAnimClass("obs-art-enter-classic");
+  }, [resolved, transition, enableRichTransition]);
 
   if (!resolved || failed) {
     const letter = (title.trim()[0] || "O").toUpperCase();
@@ -85,7 +106,7 @@ export function TrackArt({
     );
   }
 
-  return (
+  const imgEl = (
     <img
       key={resolved}
       src={resolved}
@@ -95,5 +116,24 @@ export function TrackArt({
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
     />
+  );
+
+  if (!enableRichTransition || !transitioning || !fromUrl || activeStyle === "classic") {
+    return imgEl;
+  }
+
+  return (
+    <span className="obs-art-transition-wrap">
+      {imgEl}
+      <ArtworkTransitionCanvas
+        fromUrl={fromUrl}
+        toUrl={resolved}
+        style={activeStyle}
+        onDone={() => {
+          setTransitioning(false);
+          setFromUrl(null);
+        }}
+      />
+    </span>
   );
 }
