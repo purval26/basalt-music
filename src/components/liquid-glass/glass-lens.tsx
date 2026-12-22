@@ -200,6 +200,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     let selectedColor = 'white'
     /** The track the options sit on, as the clear lens shows it. */
     let track: Rgb = [1, 1, 1]
+    let colorAlpha = 1
     const luminance = (c: readonly number[]) => {
       const [r, g, b] = c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
       return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -338,9 +339,13 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           return false
         }
         const moving = a || b || c || d || e || f || g
-        // Hand back to the flat highlight as soon as the lens settles so translucent pills don't
-        // stay covered by an opaque frosted frame while brief pointer light decays.
-        if (!moving && !pressed && !apart) stop()
+        const posSettled = !a && !b && !c && !d && !f
+        // Hand back to the flat highlight as soon as position settles and press swell has returned,
+        // rather than waiting ~1s for press velocity/pointer light to decay to zero.
+        if (posSettled && !pressed && !apart && press.x <= 0.02) {
+          stop()
+          return false
+        }
         return moving
       },
       lens: () => {
@@ -351,7 +356,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         if (s < 0.02) return null
         const p = clamp(press.x, -0.12, 1.15)
         const pc = clamp(press.x)
-        const frost = 1 - pc
+        const frost = (1 - pc) * (colorAlpha < 0.9 ? Math.max(0.25, colorAlpha) : 1)
         const padX = 16
         // Room for the larger of the lens and its target: it may travel between sizes.
         const tall = Math.max(target.h, mh.x)
@@ -449,6 +454,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       const b = el.getBoundingClientRect()
       if (b.width < 2 || b.height < 2) return null
       const c = engine.resolveColor(getComputedStyle(hl).backgroundColor)
+      colorAlpha = c[3]
       const s = engine.resolveColor(surfaceColorOf(root.parentElement))
       surface = [s[0], s[1], s[2]]
       const t = engine.resolveColor(getComputedStyle(root).backgroundColor)

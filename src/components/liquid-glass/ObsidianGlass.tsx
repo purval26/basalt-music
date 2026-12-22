@@ -85,7 +85,7 @@ export function ObsidianGlassButton({
       <GlassButton
         type={type}
         size={size}
-        material={variant}
+        material={active ? "tinted" : variant}
         disabled={disabled}
         title={title}
         aria-label={ariaLabel}
