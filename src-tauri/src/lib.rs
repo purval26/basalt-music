@@ -1,3 +1,4 @@
+mod artwork;
 mod auth_bridge;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
@@ -4261,6 +4262,23 @@ async fn fetch_lyrics_from_source(
 }
 
 #[tauri::command]
+async fn fetch_studio_artwork(
+    title: String,
+    artist: String,
+    album: Option<String>,
+    duration_sec: Option<i64>,
+) -> Result<Option<String>, String> {
+    dev_log!("IPC fetch_studio_artwork title={title:?} artist={artist:?}");
+    Ok(artwork::fetch_studio_artwork_url(
+        &title,
+        &artist,
+        album.as_deref().unwrap_or(""),
+        duration_sec,
+    )
+    .await)
+}
+
+#[tauri::command]
 fn get_translation_languages() -> Vec<obsidian_lyrics::TranslationLanguage> {
     obsidian_lyrics::TRANSLATION_LANGUAGES.to_vec()
 }
@@ -4354,6 +4372,7 @@ pub fn run() {
             sign_out_youtube_music,
             fetch_lyrics,
             fetch_lyrics_from_source,
+            fetch_studio_artwork,
             get_translation_languages,
             translate_lyrics,
             search_tracks,

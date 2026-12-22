@@ -823,6 +823,8 @@ export function NowPlayingSheet({
                 src={track?.thumbnailUrl}
                 videoId={track?.videoId}
                 title={track?.title || "Obsidian"}
+                artist={track?.artist}
+                tier="player"
                 className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}
                 placeholderClassName="np-hero-fallback"
                 enableRichTransition
@@ -1274,6 +1276,8 @@ export function NowPlayingSheet({
             src={track?.thumbnailUrl}
             videoId={track?.videoId}
             title={track?.title || "Obsidian"}
+            artist={track?.artist}
+            tier="player"
             className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}
             placeholderClassName="np-hero-fallback"
           />

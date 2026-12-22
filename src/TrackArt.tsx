@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   ArtworkTransitionCanvas,
   normalizeTrackTransitionStyle,
   type TrackTransitionStyle,
 } from "./ArtworkTransitionCanvas";
+import { resolveArtworkCandidates, type ArtworkTier } from "./artworkKey";
 
-const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const SETTINGS_STORAGE_KEY = "obsidian.settings.v1";
+const STUDIO_ART_CACHE = new Map<string, string | null>();
+const STUDIO_ART_INFLIGHT = new Map<string, Promise<string | null>>();
 
 function readTrackTransitionStyle(): TrackTransitionStyle {
   try {
@@ -24,20 +27,49 @@ function readTrackTransitionStyle(): TrackTransitionStyle {
   return "sketch";
 }
 
+function fetchStudioArtworkCached(
+  title: string,
+  artist: string,
+  album?: string
+): Promise<string | null> {
+  const key = `${title.trim().toLowerCase()}|${artist.trim().toLowerCase()}|${(album ?? "").trim().toLowerCase()}`;
+  if (!title.trim()) return Promise.resolve(null);
+  if (STUDIO_ART_CACHE.has(key)) {
+    return Promise.resolve(STUDIO_ART_CACHE.get(key) ?? null);
+  }
+  const existing = STUDIO_ART_INFLIGHT.get(key);
+  if (existing) return existing;
+
+  const p = invoke<string | null>("fetch_studio_artwork", {
+    title,
+    artist,
+    album: album ?? null,
+    durationSec: null,
+  })
+    .then((res) => {
+      const url = res && res.trim() ? res.trim() : null;
+      STUDIO_ART_CACHE.set(key, url);
+      STUDIO_ART_INFLIGHT.delete(key);
+      return url;
+    })
+    .catch(() => {
+      STUDIO_ART_CACHE.set(key, null);
+      STUDIO_ART_INFLIGHT.delete(key);
+      return null;
+    });
+
+  STUDIO_ART_INFLIGHT.set(key, p);
+  return p;
+}
+
 export function resolveArtworkUrl(
   thumbnailUrl?: string | null,
   videoId?: string | null,
-  source?: string | null
+  source?: string | null,
+  tier: ArtworkTier = "fast"
 ): string | null {
-  const raw = (thumbnailUrl ?? "").trim();
-  if (raw.startsWith("https://") || raw.startsWith("http://")) {
-    return raw;
-  }
-  const id = (videoId ?? "").trim();
-  if (id && source !== "local" && YT_ID_RE.test(id)) {
-    return ["http", "s://i.ytimg.com/vi/", id, "/hqdefault.jpg"].join("");
-  }
-  return null;
+  const candidates = resolveArtworkCandidates(thumbnailUrl, videoId, source, tier);
+  return candidates[0] ?? null;
 }
 
 type Props = {
@@ -45,6 +77,9 @@ type Props = {
   videoId?: string | null;
   source?: string | null;
   title?: string;
+  artist?: string;
+  album?: string;
+  tier?: ArtworkTier;
   className?: string;
   placeholderClassName?: string;
   transition?: TrackTransitionStyle;
@@ -56,24 +91,68 @@ export function TrackArt({
   videoId,
   source,
   title = "",
+  artist = "",
+  album,
+  tier,
   className = "art-thumb",
   placeholderClassName = "art-thumb-fallback",
   transition,
   enableRichTransition = false,
 }: Props) {
-  const resolved = resolveArtworkUrl(src, videoId, source);
+  const effectiveTier: ArtworkTier = tier ?? (enableRichTransition ? "player" : "fast");
+  const [studioSrc, setStudioSrc] = useState<string | null>(null);
+
+  const baseCandidates = useMemo(
+    () => resolveArtworkCandidates(src, videoId, source, effectiveTier),
+    [src, videoId, source, effectiveTier]
+  );
+
+  // If no usable artwork URL exists locally, fall back to iTunes studio lookup via Rust backend
+  useEffect(() => {
+    setStudioSrc(null);
+    if (baseCandidates.length > 0 || !title.trim()) return;
+    let cancelled = false;
+    void fetchStudioArtworkCached(title, artist, album).then((url) => {
+      if (!cancelled && url) setStudioSrc(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseCandidates.length, title, artist, album]);
+
+  const candidates = useMemo(() => {
+    if (baseCandidates.length > 0) return baseCandidates;
+    if (studioSrc) return resolveArtworkCandidates(studioSrc, null, null, effectiveTier);
+    return [];
+  }, [baseCandidates, studioSrc, effectiveTier]);
+
+  const candidatesKey = candidates.join("\n");
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+    setFailed(false);
+  }, [candidatesKey]);
+
+  const resolved = candidates[candidateIdx] ?? null;
+  const primaryIdentity = candidates[candidates.length - 1] ?? null;
+
   const [animClass, setAnimClass] = useState<string>("");
   const [fromUrl, setFromUrl] = useState<string | null>(null);
   const [activeStyle, setActiveStyle] = useState<TrackTransitionStyle>("classic");
   const [transitioning, setTransitioning] = useState(false);
-  const prevResolvedRef = useRef<string | null>(resolved);
+  const prevIdentityRef = useRef<string | null>(primaryIdentity);
+  const prevShownUrlRef = useRef<string | null>(resolved);
 
   useEffect(() => {
-    setFailed(false);
-    const prev = prevResolvedRef.current;
-    if (prev === resolved) return;
-    prevResolvedRef.current = resolved;
+    const prevIdentity = prevIdentityRef.current;
+    const prevShown = prevShownUrlRef.current;
+    prevIdentityRef.current = primaryIdentity;
+    if (resolved) prevShownUrlRef.current = resolved;
+
+    // Silent fallback step within the same canonical artwork identity — never re-trigger transitions
+    if (prevIdentity === primaryIdentity) return;
 
     if (!resolved) {
       setTransitioning(false);
@@ -85,8 +164,8 @@ export function TrackArt({
     const mode = transition ?? readTrackTransitionStyle();
     setActiveStyle(mode);
 
-    if (enableRichTransition && prev && mode !== "classic") {
-      setFromUrl(prev);
+    if (enableRichTransition && prevShown && mode !== "classic") {
+      setFromUrl(prevShown);
       setTransitioning(true);
       setAnimClass("");
       return;
@@ -95,7 +174,7 @@ export function TrackArt({
     setTransitioning(false);
     setFromUrl(null);
     setAnimClass("obs-art-enter-classic");
-  }, [resolved, transition, enableRichTransition]);
+  }, [primaryIdentity, resolved, transition, enableRichTransition]);
 
   if (!resolved || failed) {
     const letter = (title.trim()[0] || "O").toUpperCase();
@@ -106,15 +185,23 @@ export function TrackArt({
     );
   }
 
+  const handleError = () => {
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx((i) => i + 1);
+    } else {
+      setFailed(true);
+    }
+  };
+
   const imgEl = (
     <img
-      key={resolved}
+      key={primaryIdentity ?? resolved}
       src={resolved}
       alt={title || "Track artwork"}
       className={animClass ? `${className} ${animClass}` : className}
-      loading="lazy"
+      loading={effectiveTier === "player" ? "eager" : "lazy"}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={handleError}
     />
   );
 
