@@ -10,7 +10,18 @@ import {
   ObsidianGlassDialogTrigger,
 } from "@/components/liquid-glass/ObsidianGlass";
 
+export type ClaimedStreamFormat = {
+  codec: string | null;
+  kbps: number | null;
+  sampleRateHz: number | null;
+  channels: number | null;
+  bitDepth: number | null;
+  isLossless: boolean;
+  isDolbyAtmos: boolean;
+};
+
 export type NerdStatsSnapshot = {
+  mediaId?: string | null;
   sourceName: string | null;
   mimeType: string | null;
   container: string | null;
@@ -25,7 +36,34 @@ export type NerdStatsSnapshot = {
   isLossless: boolean;
   isHiRes: boolean;
   isDolbyAtmos: boolean;
+  racingLossless?: boolean;
+  claimed?: ClaimedStreamFormat | null;
   playbackLabel: string;
+};
+
+type AudioOutputPolicyStatus = {
+  activeEndpointName: string;
+  routeKind: "speaker" | "wired" | "usb" | "bluetooth" | "hdmi" | "other";
+  outputMode: string;
+  allowFloatOutput: boolean;
+  recommendedEncoding: string;
+  outputExact: boolean;
+  outputExactDetail: string;
+  hardwareBitPerfect: boolean;
+  hardwareBitPerfectDetail: string;
+  dolbyAtmosDecoderAvailable: boolean;
+  bluetoothCodecHint: string | null;
+  dspFormat: string;
+};
+
+type JadooDspSettings = {
+  surroundMode: string;
+  loudnessContourEnabled: boolean;
+  analogBassEnabled: boolean;
+  dbfbMode: string;
+  hdrMode: string;
+  sbcEnabled: boolean;
+  mbcEnabled: boolean;
 };
 
 type StreamInfoPopoverProps = {
@@ -57,6 +95,9 @@ function formatChannels(ch: number | null | undefined): string {
 
 function formatCodec(stats: NerdStatsSnapshot | null, isLossless: boolean): string {
   if (stats?.codec && stats.codec.trim()) return stats.codec.toUpperCase();
+  if (stats?.claimed?.codec && stats.claimed.codec.trim()) {
+    return stats.claimed.codec.toUpperCase();
+  }
   const mime = stats?.mimeType?.toLowerCase() ?? "";
   if (mime.includes("flac")) return "FLAC";
   if (mime.includes("alac")) return "ALAC";
@@ -68,9 +109,30 @@ function formatCodec(stats: NerdStatsSnapshot | null, isLossless: boolean): stri
   return isLossless ? "FLAC" : "OPUS";
 }
 
+function formatOutputRoute(policy: AudioOutputPolicyStatus | null): string {
+  if (!policy || !policy.activeEndpointName) return "Default Audio Output";
+  const name = policy.activeEndpointName;
+  switch (policy.routeKind) {
+    case "bluetooth": {
+      const codec = policy.bluetoothCodecHint ? ` · ${policy.bluetoothCodecHint}` : "";
+      return `Bluetooth (${name}${codec})`;
+    }
+    case "usb":
+      return `USB DAC (${name})`;
+    case "wired":
+      return `Wired (${name})`;
+    case "hdmi":
+      return `HDMI (${name})`;
+    case "speaker":
+      return name || "Internal Stereo Speakers";
+    default:
+      return name;
+  }
+}
+
 /**
  * Exact port of reference-android `NerdStats.kt` + `PlaybackQualityLabel.kt`
- * tier classification and badge label priority.
+ * tier classification, racingLossless upgrading suffix, and badge priority.
  */
 function resolvePlaybackQuality(
   stats: NerdStatsSnapshot | null,
@@ -82,9 +144,11 @@ function resolvePlaybackQuality(
   const badgeStr = providerBadge ?? "";
   const badgeKbpsMatch = badgeStr.match(/(\d+)\s*kbps/i);
   const parsedBadgeKbps = badgeKbpsMatch ? Number(badgeKbpsMatch[1]) : 0;
+  const isRacing = Boolean(stats?.racingLossless);
 
   const isDolbyAtmos =
     Boolean(stats?.isDolbyAtmos) ||
+    Boolean(stats?.claimed?.isDolbyAtmos) ||
     mime.includes("eac3-joc") ||
     mime.includes("eac3") ||
     mime.includes("ac4") ||
@@ -96,6 +160,7 @@ function resolvePlaybackQuality(
   const isLossless =
     !isDolbyAtmos &&
     (Boolean(stats?.isLossless) ||
+      Boolean(stats?.claimed?.isLossless) ||
       mime.includes("flac") ||
       mime.includes("alac") ||
       mime.includes("wav") ||
@@ -105,15 +170,20 @@ function resolvePlaybackQuality(
       codec.includes("pcm") ||
       /lossless|hi-res|flac/i.test(badgeStr));
 
-  const resolvedBitDepth = stats?.bitDepth ?? null;
-  const sampleRateHz = stats?.sampleRateHz ?? (isLossless ? 44_100 : 48_000);
+  const resolvedBitDepth = stats?.bitDepth ?? stats?.claimed?.bitDepth ?? null;
+  const sampleRateHz =
+    stats?.sampleRateHz ?? stats?.claimed?.sampleRateHz ?? (isLossless ? 44_100 : 48_000);
 
   const isHiRes =
     Boolean(stats?.isHiRes) ||
     (isLossless && ((resolvedBitDepth ?? 0) > 16 || sampleRateHz > 48_000));
 
   const bitrateKbps =
-    stats?.bitrateKbps && stats.bitrateKbps > 0 ? stats.bitrateKbps : parsedBadgeKbps;
+    stats?.bitrateKbps && stats.bitrateKbps > 0
+      ? stats.bitrateKbps
+      : stats?.claimed?.kbps && stats.claimed.kbps > 0
+      ? stats.claimed.kbps
+      : parsedBadgeKbps;
 
   const isHiQuality = !isLossless && !isDolbyAtmos && bitrateKbps >= 256;
   const isMediumQuality =
@@ -126,7 +196,9 @@ function resolvePlaybackQuality(
   } else if (isHiRes) {
     label = "Hi-Res Lossless";
   } else if (isLossless) {
-    label = "Lossless";
+    label = isRacing ? "Lossless • Upgrading" : "Lossless";
+  } else if (isRacing) {
+    label = isHiQuality ? "High Quality • Upgrading" : "Upgrading Quality";
   } else if (isHiQuality) {
     label = "High Quality";
   } else if (isMediumQuality) {
@@ -160,6 +232,7 @@ function resolvePlaybackQuality(
     isLossless,
     isHiRes,
     isHiQuality,
+    isRacing,
     resolvedBitDepth,
     sampleRateHz,
     bitrateKbps,
@@ -170,7 +243,7 @@ function resolvePlaybackQuality(
 }
 
 /**
- * Exact vector path from reference-android `res/drawable/ic_lossless.xml`.
+ * Exact vector path from reference-android `res/drawable/ic_lossless.xml` (scaled +25%).
  */
 function LosslessIcon({ className = "" }: { className?: string }) {
   return (
@@ -188,7 +261,7 @@ function LosslessIcon({ className = "" }: { className?: string }) {
 }
 
 /**
- * Exact vector path from reference-android `res/drawable/ic_dolby.xml`.
+ * Exact vector path from reference-android `res/drawable/ic_dolby.xml` (scaled +25%).
  */
 function DolbyAtmosIcon({ className = "" }: { className?: string }) {
   return (
@@ -206,7 +279,7 @@ function DolbyAtmosIcon({ className = "" }: { className?: string }) {
 }
 
 /**
- * Matches Material `Icons.Rounded.GraphicEq` used for High Quality in `PlaybackQualityLabel.kt`.
+ * Matches Material `Icons.Rounded.GraphicEq` used for High Quality in `PlaybackQualityLabel.kt` (scaled +25%).
  */
 function GraphicEqIcon({ className = "" }: { className?: string }) {
   return (
@@ -290,9 +363,9 @@ export function StreamInfoPopover({
 }: StreamInfoPopoverProps) {
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<NerdStatsSnapshot | null>(null);
+  const [outputPolicy, setOutputPolicy] = useState<AudioOutputPolicyStatus | null>(null);
+  const [dsp, setDsp] = useState<JadooDspSettings | null>(null);
 
-  // Always fetch NerdStats when track or provider changes so the badge itself
-  // uses exact reference classification rather than a hardcoded fallback.
   useEffect(() => {
     let active = true;
     const loadStats = () => {
@@ -302,10 +375,27 @@ export function StreamInfoPopover({
         })
         .catch(() => {});
     };
+    const loadPipelineDetails = () => {
+      if (!open) return;
+      void invoke<AudioOutputPolicyStatus>("get_audio_output_policy_status")
+        .then((next) => {
+          if (active) setOutputPolicy(next);
+        })
+        .catch(() => {});
+      void invoke<JadooDspSettings>("get_jadoo_dsp_settings")
+        .then((next) => {
+          if (active) setDsp(next);
+        })
+        .catch(() => {});
+    };
     loadStats();
+    loadPipelineDetails();
     const retryTimer = window.setTimeout(loadStats, 600);
     const intervalMs = open ? 1500 : 4000;
-    const poll = window.setInterval(loadStats, intervalMs);
+    const poll = window.setInterval(() => {
+      loadStats();
+      loadPipelineDetails();
+    }, intervalMs);
     return () => {
       active = false;
       window.clearTimeout(retryTimer);
@@ -319,6 +409,8 @@ export function StreamInfoPopover({
     stats?.sourceName || (isLocalTrack ? "Local File" : providerBadge || "YouTube Music");
   const sourceName = isLocalTrack
     ? "Downloaded Local File"
+    : quality.isRacing
+    ? `${rawSource} (Upgrading...)`
     : isBuffering
     ? `${rawSource} (Buffering…)`
     : rawSource;
@@ -332,7 +424,7 @@ export function StreamInfoPopover({
     ? `${quality.resolvedBitDepth ?? 16}-bit (CD Quality)`
     : "Lossy (Compressed Stream)";
   const sampleRate = formatSampleRate(quality.sampleRateHz);
-  const channelCount = stats?.channels ?? 2;
+  const channelCount = stats?.channels ?? stats?.claimed?.channels ?? 2;
   const measuredKbps = quality.bitrateKbps > 0 ? quality.bitrateKbps : null;
   const bitrate = quality.isHiRes
     ? measuredKbps
@@ -355,15 +447,44 @@ export function StreamInfoPopover({
       ? "Symphonia FLAC Decoder"
       : "Symphonia Audio Decoder";
 
-  const signalVerdict = quality.isHiRes
-    ? "● Hi-Res Lossless Pipeline"
+  const hasDspActive = Boolean(
+    dsp &&
+      (dsp.loudnessContourEnabled ||
+        dsp.sbcEnabled ||
+        dsp.mbcEnabled ||
+        dsp.analogBassEnabled ||
+        (dsp.dbfbMode && dsp.dbfbMode.toLowerCase() !== "off") ||
+        (dsp.hdrMode && dsp.hdrMode.toLowerCase() !== "pure")),
+  );
+  const spatialActive = Boolean(dsp && dsp.surroundMode && dsp.surroundMode.toLowerCase() !== "off");
+  const isBitExact = Boolean(
+    quality.isLossless &&
+      outputPolicy?.outputExact &&
+      !hasDspActive &&
+      !spatialActive,
+  );
+
+  const internalPrecision =
+    outputPolicy?.dspFormat === "Bit-Exact Bypass"
+      ? "Direct Native PCM (Zero-Copy)"
+      : "32-bit Float PCM (IEEE 754)";
+  const mixerMode = outputPolicy?.hardwareBitPerfect
+    ? `WASAPI Exclusive (${outputPolicy.hardwareBitPerfectDetail || "Bit-Perfect"})`
+    : outputPolicy?.outputExact
+    ? "Bit-Exact PCM (Windows Shared Mixer)"
+    : "Windows Audio Engine (Shared Mode)";
+
+  const signalVerdict = outputPolicy?.hardwareBitPerfect && isBitExact
+    ? "● Hardware Bit-Perfect Passthrough"
+    : isBitExact
+    ? "● Bit-Exact PCM Passthrough"
+    : quality.isLossless && hasDspActive
+    ? "JadOO 32-bit Lossless Studio Chain"
     : quality.isLossless
-    ? "● Lossless PCM Pipeline"
-    : quality.isDolbyAtmos
-    ? "● Spatial Audio Stream"
-    : quality.isHiQuality
-    ? "High-Quality Compressed Stream"
-    : "Standard Desktop Audio Output";
+    ? "● Lossless Audio Output"
+    : hasDspActive
+    ? "JadOO DSP Enhanced Audio"
+    : "Standard Windows Audio Output";
 
   const triggerLabel = isBuffering ? "Buffering…" : quality.label;
 
@@ -404,7 +525,7 @@ export function StreamInfoPopover({
           </span>
         </div>
         <ObsidianGlassDialogDescription className="np-pipeline-desc">
-          Live stream metadata &amp; decoder telemetry
+          Live stream metadata, DSP &amp; Windows output telemetry
         </ObsidianGlassDialogDescription>
 
         <div className="np-pipeline-sections">
@@ -422,23 +543,58 @@ export function StreamInfoPopover({
             <h3>Decoder Engine</h3>
             <PipelineRow label="Decoder Engine" value={decoderLabel} />
             <PipelineRow label="Native Sample Rate" value={sampleRate} />
+            <PipelineRow label="Internal Precision" value={internalPrecision} />
             <PipelineRow
-              label="PCM Data Rate"
+              label="Processing Pipeline"
+              value={hasDspActive ? "JadOO Studio DSP Engine" : "Direct Zero-Copy Passthrough"}
+            />
+          </section>
+
+          <section className="np-pipeline-section">
+            <h3>JadOO DSP &amp; Effects Chain</h3>
+            <PipelineRow
+              label="Master DSP"
+              value={hasDspActive ? "Active (Studio Dynamics)" : "Bypassed (Direct)"}
+            />
+            <PipelineRow
+              label="Dynamic Bass (DBFB)"
               value={
-                stats?.pcmDataRateKbps && stats.pcmDataRateKbps > 0
-                  ? `${stats.pcmDataRateKbps} kbps`
-                  : "32-bit Float PCM"
+                dsp?.dbfbMode && dsp.dbfbMode.toLowerCase() !== "off"
+                  ? `${dsp.dbfbMode} (Dual MBC)`
+                  : "Disabled"
               }
+            />
+            <PipelineRow
+              label="Analog Bass / Pultec"
+              value={dsp?.analogBassEnabled ? "Active (Tube Drive & Warmth)" : "Disabled"}
+            />
+            <PipelineRow
+              label="Spatial Audio"
+              value={spatialActive ? `Enabled (${dsp?.surroundMode})` : "Disabled (Stereo)"}
+            />
+            <PipelineRow
+              label="Loudness Contour"
+              value={dsp?.loudnessContourEnabled ? "ISO 226 Active" : "Disabled"}
+            />
+            <PipelineRow
+              label="DSP Bit-Exactness"
+              value={isBitExact ? "Bit-Exact (Unaltered PCM)" : "Enhanced (32-bit Float DSP)"}
             />
           </section>
 
           <section className="np-pipeline-section">
             <h3>Audio Output Sink</h3>
+            <PipelineRow label="Output Route" value={formatOutputRoute(outputPolicy)} />
+            <PipelineRow
+              label="Sink Precision"
+              value={outputPolicy?.outputExactDetail || outputPolicy?.recommendedEncoding || "32-bit Float"}
+            />
+            <PipelineRow label="Mixer Mode" value={mixerMode} />
             <PipelineRow label="Sink Sample Rate" value={sampleRate} />
             <PipelineRow
               label="Signal Verdict"
               value={signalVerdict}
-              highlight={quality.isLossless || quality.isHiRes}
+              highlight={isBitExact || quality.isLossless || quality.isHiRes}
             />
           </section>
         </div>

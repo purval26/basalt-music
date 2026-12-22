@@ -792,12 +792,32 @@ fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
         .nth(1)
         .and_then(|s| s.split(';').next())
         .map(|s| s.trim().to_owned());
+    let kbps = (stream.bitrate > 0).then_some(stream.bitrate / 1000);
+    let mime_lower = stream.mime_type.to_ascii_lowercase();
+    let codec_lower = stream.codec.to_ascii_lowercase();
+    let is_atmos = mime_lower.contains("eac3") || codec_lower.contains("ec-3");
+    let is_lossless = !is_atmos
+        && (mime_lower.contains("flac")
+            || mime_lower.contains("alac")
+            || codec_lower.contains("flac")
+            || codec_lower.contains("alac"));
+    let media_id = app
+        .try_state::<ActiveStreamState>()
+        .and_then(|st| st.active.lock().ok().and_then(|g| g.as_ref().map(|a| a.cache_key.clone())));
     stats.record(obsidian_providers::NerdStatsSnapshot {
+        media_id,
         source_name: Some(source_kind_label(stream.source_kind).to_owned()),
         mime_type: (!stream.mime_type.is_empty()).then(|| stream.mime_type.clone()),
         container,
         codec: (!stream.codec.is_empty()).then(|| stream.codec.clone()),
-        bitrate_kbps: (stream.bitrate > 0).then_some(stream.bitrate / 1000),
+        bitrate_kbps: kbps,
+        claimed: Some(obsidian_providers::ClaimedStreamFormat {
+            codec: (!stream.codec.is_empty()).then(|| stream.codec.clone()),
+            kbps,
+            is_lossless,
+            is_dolby_atmos: is_atmos,
+            ..Default::default()
+        }),
         playback_label: format!("{:?}", stream.quality),
         ..Default::default()
     });
@@ -809,12 +829,23 @@ fn record_nerd_stats_local(app: &AppHandle, path: &Path, source_name: &str, labe
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
+    let mime_lower = mime.to_ascii_lowercase();
+    let is_lossless = mime_lower.contains("flac")
+        || mime_lower.contains("alac")
+        || mime_lower.contains("wav")
+        || mime_lower.contains("pcm");
     let stats = app.state::<obsidian_providers::NerdStatsState>();
     stats.record(obsidian_providers::NerdStatsSnapshot {
+        media_id: Some(path.to_string_lossy().into_owned()),
         source_name: Some(source_name.to_owned()),
         mime_type: Some(mime.to_owned()),
         container,
         codec: Some(codec.to_owned()),
+        claimed: Some(obsidian_providers::ClaimedStreamFormat {
+            codec: Some(codec.to_owned()),
+            is_lossless,
+            ..Default::default()
+        }),
         playback_label: label.to_owned(),
         ..Default::default()
     });
@@ -1997,6 +2028,9 @@ async fn resolve_and_play(
     }
     if started_fast && upgrade_mgr.should_probe_upgrade(&cache_key, &stream, target_quality) {
         if upgrade_mgr.begin_probe(&cache_key) {
+            if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+                stats.on_lossless_race_start(&cache_key);
+            }
             let up_app = app.clone();
             let up_resolver = Arc::clone(&resolver);
             let up_candidate = candidate.clone();
@@ -2062,9 +2096,15 @@ async fn resolve_and_play(
                             }
                         }
                         up_mgr.finish_probe(&up_key, Some(better));
+                        if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                            stats.on_lossless_race_end(&up_key);
+                        }
                     }
                     _ => {
                         up_mgr.finish_probe(&up_key, None);
+                        if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                            stats.on_lossless_race_end(&up_key);
+                        }
                     }
                 }
             });
