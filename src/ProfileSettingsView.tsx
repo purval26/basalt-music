@@ -18,6 +18,12 @@ import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
 import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
 import { normalizeTrackTransitionStyle, type TrackTransitionStyle } from "./ArtworkTransitionCanvas";
+import {
+  LYRICS_STYLE_OPTIONS,
+  OBSIDIAN_SETTINGS_EVENT,
+  normalizeLyricsStyle,
+  type LyricsStyle,
+} from "./lyricsStyle";
 
 export type ObsidianSettings = {
   // Playback
@@ -49,7 +55,7 @@ export type ObsidianSettings = {
   blurUnfocusedLyrics: boolean;
   lyricsSources: string[];
   translationLanguage: string;
-  lyricsStyle: "apple_music" | "classic" | "neon_rain";
+  lyricsStyle: LyricsStyle;
   linearProgressBar: boolean;
   liveBackground: boolean;
   immersivePlayerMode: boolean;
@@ -97,7 +103,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
     "Genius",
   ],
   translationLanguage: "Off",
-  lyricsStyle: "apple_music",
+  lyricsStyle: "dynamic",
   linearProgressBar: false,
   liveBackground: true,
   immersivePlayerMode: true,
@@ -192,6 +198,7 @@ export function loadObsidianSettings(): ObsidianSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       lyricsSources: normalizeSavedLyricsSources(parsed?.lyricsSources),
+      lyricsStyle: normalizeLyricsStyle(parsed?.lyricsStyle),
       musicChangeTransition: normalizeTrackTransitionStyle(parsed?.musicChangeTransition),
     };
   } catch {
@@ -552,6 +559,7 @@ export function ProfileSettingsView({
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+      window.dispatchEvent(new Event(OBSIDIAN_SETTINGS_EVENT));
     } catch {
       // ignore storage quota errors
     }
@@ -1259,12 +1267,11 @@ export function ProfileSettingsView({
               title="Lyrics Style"
               subtitle="Visual renderer for live synced lyrics"
               value={settings.lyricsStyle}
-              options={[
-                { value: "apple_music", label: "Apple Music" },
-                { value: "classic", label: "Classic" },
-                { value: "neon_rain", label: "Neon Rain" },
-              ]}
-              onChange={(v) => update("lyricsStyle", v)}
+              options={LYRICS_STYLE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+              onChange={(v) => update("lyricsStyle", normalizeLyricsStyle(v))}
             />
             <ToggleRow
               glassMode={glassMode}

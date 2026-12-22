@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { loadObsidianSettings, resolveLyricsSourcePreferences } from "./ProfileSettingsView";
 import {
+  ClassicLyricsView,
+  KineticLyricsView,
+  ObsidianStyleLyricsView,
+  TimelineLyricsView,
+} from "./LyricsRenderers";
+import { OBSIDIAN_SETTINGS_EVENT, normalizeLyricsStyle } from "./lyricsStyle";
+import {
   AnchorClock,
   DYNAMIC_LYRICS,
   LYRIC_FALLOFF_ALPHA,
@@ -429,9 +436,20 @@ export function LyricsPanel({
     void fetchLyrics(track, "AUTO", effectiveDurationMs);
   }, [track?.videoId, track?.title, track?.artist]);
 
-  const settings = loadObsidianSettings();
+  const [settings, setSettings] = useState(() => loadObsidianSettings());
+  useEffect(() => {
+    const syncSettings = () => setSettings(loadObsidianSettings());
+    window.addEventListener(OBSIDIAN_SETTINGS_EVENT, syncSettings);
+    window.addEventListener("storage", syncSettings);
+    return () => {
+      window.removeEventListener(OBSIDIAN_SETTINGS_EVENT, syncSettings);
+      window.removeEventListener("storage", syncSettings);
+    };
+  }, []);
+  const lyricsStyle = normalizeLyricsStyle(settings.lyricsStyle);
   const blurUnfocused = settings.blurUnfocusedLyrics;
   const syncedLyricsEnabled = settings.syncedLyrics;
+  const reducedEffects = settings.reducedEffects;
   const configuredLang = settings.translationLanguage;
   const targetLangCode = resolveTargetLangCode(configuredLang);
 
@@ -568,11 +586,71 @@ export function LyricsPanel({
       ) : (
         <div
           ref={containerRef}
-          className={`dl-scroll${browsing ? " is-browsing" : ""}`}
+          className={`dl-scroll dl-style--${lyricsStyle}${browsing ? " is-browsing" : ""}`}
           onWheel={handleUserScroll}
           onTouchMove={handleUserScroll}
         >
-          {lines.map((line, index) => {
+          {lyricsStyle === "classic" ? (
+            <ClassicLyricsView
+              lines={lines}
+              activeRows={activeRows}
+              scrollLine={scrollLine}
+              smoothPos={smoothPos}
+              browsing={browsing}
+              blurUnfocused={blurUnfocused}
+              reducedEffects={reducedEffects}
+              lineRefs={lineRefs}
+              onSeekLine={(ms) => {
+                setBrowsing(false);
+                onSeek(ms);
+              }}
+            />
+          ) : lyricsStyle === "timeline" ? (
+            <TimelineLyricsView
+              lines={lines}
+              activeRows={activeRows}
+              scrollLine={scrollLine}
+              smoothPos={smoothPos}
+              browsing={browsing}
+              blurUnfocused={blurUnfocused}
+              reducedEffects={reducedEffects}
+              lineRefs={lineRefs}
+              onSeekLine={(ms) => {
+                setBrowsing(false);
+                onSeek(ms);
+              }}
+            />
+          ) : lyricsStyle === "kinetic" ? (
+            <KineticLyricsView
+              lines={lines}
+              activeRows={activeRows}
+              scrollLine={scrollLine}
+              smoothPos={smoothPos}
+              browsing={browsing}
+              blurUnfocused={blurUnfocused}
+              reducedEffects={reducedEffects}
+              lineRefs={lineRefs}
+              onSeekLine={(ms) => {
+                setBrowsing(false);
+                onSeek(ms);
+              }}
+            />
+          ) : lyricsStyle === "obsidian_style" ? (
+            <ObsidianStyleLyricsView
+              lines={lines}
+              activeRows={activeRows}
+              scrollLine={scrollLine}
+              smoothPos={smoothPos}
+              browsing={browsing}
+              blurUnfocused={blurUnfocused}
+              reducedEffects={reducedEffects}
+              lineRefs={lineRefs}
+              onSeekLine={(ms) => {
+                setBrowsing(false);
+                onSeek(ms);
+              }}
+            />
+          ) : lines.map((line, index) => {
             const offset = scrollLine < 0 ? 0 : index - scrollLine;
             const distance = Math.abs(offset);
             const isActive = activeRows.includes(index);
