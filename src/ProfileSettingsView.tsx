@@ -204,7 +204,10 @@ export function loadObsidianSettings(): ObsidianSettings {
       lyricsStyle: normalizeLyricsStyle(parsed?.lyricsStyle),
       musicChangeTransition: normalizeTrackTransitionStyle(parsed?.musicChangeTransition),
       edgeAuraMode:
-        parsed?.edgeAuraMode === "off" || parsed?.edgeAuraMode === "subtle" || parsed?.edgeAuraMode === "vivid"
+        parsed?.edgeAuraMode === "off" ||
+        parsed?.edgeAuraMode === "subtle" ||
+        parsed?.edgeAuraMode === "vivid" ||
+        parsed?.edgeAuraMode === "extreme"
           ? parsed.edgeAuraMode
           : "subtle",
     };
@@ -1307,9 +1310,12 @@ export function ProfileSettingsView({
                 { value: "off", label: "Off" },
                 { value: "subtle", label: "Subtle" },
                 { value: "vivid", label: "Vivid" },
+                { value: "extreme", label: "Extreme" },
               ]}
               onChange={(v) => {
-                const next = (v === "off" || v === "vivid" ? v : "subtle") as EdgeAuraMode;
+                const next = (
+                  v === "off" || v === "vivid" || v === "extreme" ? v : "subtle"
+                ) as EdgeAuraMode;
                 update("edgeAuraMode", next);
                 onEdgeAuraModeChange(next);
               }}
