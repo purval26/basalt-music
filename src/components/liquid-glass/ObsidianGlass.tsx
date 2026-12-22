@@ -117,7 +117,7 @@ export function ObsidianGlassTabs<T extends string>({
   onValueChange,
   "aria-label": ariaLabel,
   size = "sm",
-  highlightClassName = "bg-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]",
+  highlightClassName = "bg-black/35 border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]",
   className = "",
 }: {
   value: T;

@@ -338,9 +338,9 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           return false
         }
         const moving = a || b || c || d || e || f || g
-        // The lens has landed, and stays for as long as its light does: handed back to the flat
-        // highlight sooner, the rest of the light would go out in one frame.
-        if (!moving && !pressed && !apart && !engine.lit(view)) stop()
+        // Hand back to the flat highlight as soon as the lens settles so translucent pills don't
+        // stay covered by an opaque frosted frame while brief pointer light decays.
+        if (!moving && !pressed && !apart) stop()
         return moving
       },
       lens: () => {
