@@ -7,20 +7,119 @@ use base64::Engine as _;
 use serde_json::Value;
 use std::collections::HashMap;
 
+const ADDON_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 fn encode_component(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+/// Matches `AddonClient.isAllowedUrlScheme`: allows HTTPS always, and HTTP only
+/// for loopback / `.local` / RFC1918 private LAN addresses.
+pub fn is_allowed_url_scheme(url: &url::Url) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => {
+            let Some(host) = url.host_str() else {
+                return false;
+            };
+            let h = host.to_ascii_lowercase();
+            if h == "localhost"
+                || h == "127.0.0.1"
+                || h == "::1"
+                || h == "[::1]"
+                || h.ends_with(".local")
+            {
+                return true;
+            }
+            if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+                let [a, b, _, _] = ip.octets();
+                return a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Mirrors `AddonClient.extractErrorMessage` for Subsonic and JSON error payloads.
+pub fn extract_addon_error_message(json: &Value) -> Option<String> {
+    if let Some(subsonic) = json.get("subsonic-response") {
+        let status = subsonic["status"].as_str().unwrap_or_default();
+        if !status.eq_ignore_ascii_case("ok") {
+            let err_obj = subsonic.get("error");
+            let err_msg = err_obj
+                .and_then(|e| e["message"].as_str())
+                .unwrap_or_default()
+                .trim();
+            let err_code = err_obj.and_then(|e| e["code"].as_u64()).unwrap_or(0);
+            let code_suffix = if err_code > 0 {
+                format!(" (code {err_code})")
+            } else {
+                String::new()
+            };
+            let fallback = if status.is_empty() {
+                "request failed"
+            } else {
+                status
+            };
+            let detail = if err_msg.is_empty() { fallback } else { err_msg };
+            return Some(format!("Subsonic error{code_suffix}: {detail}"));
+        }
+    }
+    if let Some(err_val) = json.get("error").filter(|v| !v.is_null()) {
+        let err_text = match err_val {
+            Value::Object(map) => map
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| map.get("error").and_then(Value::as_str))
+                .unwrap_or_default(),
+            Value::Bool(true) => json["message"].as_str().unwrap_or("error"),
+            Value::Bool(false) => "",
+            Value::String(s) => s.as_str(),
+            _ => "",
+        }
+        .trim();
+        if !err_text.is_empty()
+            && !err_text.eq_ignore_ascii_case("false")
+            && !err_text.eq_ignore_ascii_case("null")
+        {
+            return Some(format!("Addon error: {err_text}"));
+        }
+    }
+    if let Some(status_str) = json["status"].as_str().map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(status_str.as_str(), "error" | "fail" | "failed" | "not_found") {
+            let msg = json["message"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| json["detail"].as_str())
+                .unwrap_or(status_str.as_str())
+                .trim();
+            return Some(format!("Addon error: {msg}"));
+        }
+    }
+    None
 }
 
 pub fn classify_container_magic(head: &[u8]) -> Option<(AudioQualityTier, &'static str, &'static str)> {
     if head.starts_with(b"fLaC") {
         Some((AudioQualityTier::Lossless, "audio/flac", "flac"))
-    } else if head.starts_with(b"ID3") || (head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0) {
+    } else if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        Some((AudioQualityTier::Lossless, "audio/wav", "wav"))
+    } else if head.len() >= 12
+        && &head[0..4] == b"FORM"
+        && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC")
+    {
+        Some((AudioQualityTier::Lossless, "audio/aiff", "aiff"))
+    } else if head.starts_with(b"ID3")
+        || (head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0)
+    {
         Some((AudioQualityTier::High, "audio/mpeg", "mp3"))
     } else if head.starts_with(b"OggS") {
         Some((AudioQualityTier::Standard, "audio/ogg", "opus"))
-    } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
-        Some((AudioQualityTier::High, "audio/mp4", "aac"))
-    } else if head.windows(4).any(|w| w == b"ftyp") {
+    } else if (head.len() >= 8 && &head[4..8] == b"ftyp")
+        || head.windows(4).any(|w| w == b"ftyp")
+    {
         Some((AudioQualityTier::High, "audio/mp4", "aac"))
     } else {
         None
@@ -234,6 +333,7 @@ fn no_redirect_client() -> reqwest::Client {
 #[derive(Clone)]
 pub struct AddonProvider {
     base: String,
+    base_query: Vec<(String, String)>,
     auth: Option<AddonAuth>,
     client: reqwest::Client,
     kind: std::sync::Arc<tokio::sync::Mutex<Option<&'static str>>>,
@@ -245,16 +345,73 @@ impl AddonProvider {
     }
 
     pub fn with_auth(base: String, auth: Option<AddonAuth>) -> Self {
+        let trimmed = base.trim();
+        let (clean_base, base_query) = match url::Url::parse(trimmed) {
+            Ok(parsed) => {
+                let query_pairs: Vec<(String, String)> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let mut stripped = parsed;
+                stripped.set_query(None);
+                stripped.set_fragment(None);
+                let path_clean = stripped.as_str().trim_end_matches('/');
+                let path_clean = path_clean
+                    .strip_suffix("/manifest.json")
+                    .unwrap_or(path_clean)
+                    .trim_end_matches('/')
+                    .to_owned();
+                (path_clean, query_pairs)
+            }
+            Err(_) => (trimmed.trim_end_matches('/').to_owned(), Vec::new()),
+        };
         Self {
-            base: base.trim_end_matches('/').into(),
+            base: clean_base,
+            base_query,
             auth,
             client: shared_http_client(),
             kind: Default::default(),
         }
     }
 
+    fn with_base_query(&self, raw_url: &str) -> String {
+        if self.base_query.is_empty() {
+            return raw_url.to_owned();
+        }
+        let Ok(mut parsed) = url::Url::parse(raw_url) else {
+            return raw_url.to_owned();
+        };
+        let existing_keys: std::collections::HashSet<String> = parsed
+            .query_pairs()
+            .map(|(k, _)| k.into_owned())
+            .collect();
+        let mut pairs = parsed.query_pairs_mut();
+        for (k, v) in &self.base_query {
+            if !existing_keys.contains(k) {
+                pairs.append_pair(k, v);
+            }
+        }
+        drop(pairs);
+        parsed.into()
+    }
+
+    fn is_same_origin_host(&self, target_url: &str) -> bool {
+        let Ok(base) = url::Url::parse(&self.base) else {
+            return false;
+        };
+        let Ok(target) = url::Url::parse(target_url) else {
+            return false;
+        };
+        match (base.host_str(), target.host_str()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    }
+
     fn auth_headers(&self) -> HashMap<String, String> {
         let mut headers = HashMap::new();
+        headers.insert("User-Agent".into(), ADDON_USER_AGENT.into());
+        headers.insert("Accept".into(), "application/json".into());
         match &self.auth {
             Some(AddonAuth::Basic { username, password }) => {
                 let encoded = base64::engine::general_purpose::STANDARD
@@ -301,10 +458,10 @@ impl AddonProvider {
 
     pub fn search_url(&self, kind: &str, query: &str) -> String {
         let q = encode_component(query);
-        match kind {
+        let raw = match kind {
             "rest" => format!("{}/search?q={q}&quality=lossless", self.base),
             "subsonic" => format!(
-                "{}/rest/search3.view?query={q}&{}&f=json",
+                "{}/rest/search3.view?query={q}&songCount=20&{}&f=json",
                 self.base,
                 self.subsonic_auth_query()
             ),
@@ -312,12 +469,13 @@ impl AddonProvider {
                 "{}/Items?searchTerm={q}&IncludeItemTypes=Audio&Recursive=true&Limit=20&Fields=MediaSources",
                 self.base
             ),
-        }
+        };
+        self.with_base_query(&raw)
     }
 
     pub fn stream_url(&self, kind: &str, provider_id: &str) -> String {
         let id = encode_component(provider_id);
-        match kind {
+        let raw = match kind {
             "rest" => format!("{}/stream/{id}?quality=lossless", self.base),
             "subsonic" => format!(
                 "{}/rest/stream.view?id={id}&format=raw&{}",
@@ -325,15 +483,17 @@ impl AddonProvider {
                 self.subsonic_auth_query()
             ),
             _ => format!("{}/Audio/{id}/stream?static=true", self.base),
-        }
+        };
+        self.with_base_query(&raw)
     }
 
     fn rest_stream_query_url(&self, provider_id: &str) -> String {
-        format!(
+        let raw = format!(
             "{}/stream?id={}&quality=lossless",
             self.base,
             encode_component(provider_id)
-        )
+        );
+        self.with_base_query(&raw)
     }
 
     pub async fn detect(&self) -> Result<&'static str, ProviderError> {
@@ -348,7 +508,8 @@ impl AddonProvider {
             (subsonic_ping.as_str(), "subsonic"),
             ("/System/Info/Public", "jellyfin"),
         ] {
-            let mut req = self.client.get(format!("{}{path}", self.base));
+            let probe_url = self.with_base_query(&format!("{}{path}", self.base));
+            let mut req = self.client.get(probe_url);
             for (name, value) in &headers {
                 req = req.header(name, value);
             }
@@ -358,9 +519,11 @@ impl AddonProvider {
                 return Ok(k);
             }
         }
-        Err(ProviderError::Unavailable(
-            "addon protocol not detected".into(),
-        ))
+        // Simple REST servers may not expose /manifest.json; match AddonClient.kt
+        // by falling back to REST instead of failing detection outright.
+        *self.kind.lock().await = Some("rest");
+        crate::dev_log!("addon protocol defaulting to REST (no manifest/ping matched)");
+        Ok("rest")
     }
 
     async fn get_preserving_prefix(
@@ -393,6 +556,12 @@ impl AddonProvider {
                 return Ok(resp);
             };
             let next = resolve_redirect_url(&self.base, &current, &loc).unwrap_or(current.clone());
+            if !is_allowed_url_scheme(&next) {
+                return Err(ProviderError::Response(format!(
+                    "Insecure HTTP redirect blocked ({})",
+                    next.host_str().unwrap_or("unknown")
+                )));
+            }
             if next.host_str() != current.host_str() {
                 send_auth = false;
             }
@@ -417,8 +586,16 @@ impl AddonProvider {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok());
-            let delay_ms = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-                retry_after.map(|s| s.clamp(1, 5) * 1000).unwrap_or(1_500)
+            let is_preparing = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
+                body.contains("prepared") || body.contains("queued")
+            } else {
+                false
+            };
+            let delay_ms = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && (retry_after.is_some() || is_preparing)
+            {
+                retry_after.unwrap_or(3).clamp(1, 5) * 1000
             } else {
                 350
             };
@@ -436,13 +613,56 @@ impl AddonProvider {
         url: &str,
         headers: &HashMap<String, String>,
     ) -> Result<(AudioQualityTier, &'static str, &'static str), ProviderError> {
-        let mut req = self.client.get(url).header("Range", "bytes=0-63");
+        let mut req = self
+            .client
+            .get(url)
+            .header("Accept", "*/*")
+            .header("Range", "bytes=0-63");
         for (name, value) in headers {
             req = req.header(name, value);
         }
-        let b = req.send().await?.bytes().await?;
-        classify_container_magic(&b)
-            .ok_or_else(|| ProviderError::Response("unsupported addon stream container".into()))
+        let resp = req.send().await?;
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if content_type.contains("text/html") || content_type.contains("application/json") {
+            return Err(ProviderError::Response(format!(
+                "addon stream returned {content_type} instead of audio"
+            )));
+        }
+        if content_type.starts_with("video/") {
+            return Err(ProviderError::Response(format!(
+                "addon stream returned {content_type} video, not audio"
+            )));
+        }
+        let b = resp.bytes().await?;
+        if let Some(detected) = classify_container_magic(&b) {
+            return Ok(detected);
+        }
+        if content_type.contains("flac") {
+            return Ok((AudioQualityTier::Lossless, "audio/flac", "flac"));
+        }
+        if content_type.contains("wav") || content_type.contains("wave") {
+            return Ok((AudioQualityTier::Lossless, "audio/wav", "wav"));
+        }
+        if content_type.contains("aiff") {
+            return Ok((AudioQualityTier::Lossless, "audio/aiff", "aiff"));
+        }
+        if content_type.contains("mp4") || content_type.contains("m4a") || content_type.contains("aac") {
+            return Ok((AudioQualityTier::High, "audio/mp4", "aac"));
+        }
+        if content_type.contains("mpeg") || content_type.contains("mp3") {
+            return Ok((AudioQualityTier::High, "audio/mpeg", "mp3"));
+        }
+        if content_type.contains("ogg") || content_type.contains("opus") {
+            return Ok((AudioQualityTier::Standard, "audio/ogg", "opus"));
+        }
+        Err(ProviderError::Response(
+            "unsupported addon stream container".into(),
+        ))
     }
 }
 
@@ -452,13 +672,21 @@ impl MusicProvider for AddonProvider {
         SourceKind::Addon
     }
     async fn search(&self, q: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+        let trimmed = q.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
         let kind = self.detect().await?;
-        let url = self.search_url(kind, q);
+        let url = self.search_url(kind, trimmed);
         let mut req = self.client.get(url);
         for (name, value) in self.auth_headers() {
             req = req.header(name, value);
         }
         let v = req.send().await?.error_for_status()?.json::<Value>().await?;
+        if let Some(err_msg) = extract_addon_error_message(&v) {
+            crate::dev_log!("addon search error: {err_msg}");
+            return Err(ProviderError::Response(err_msg));
+        }
         let raw_tracks = extract_track_array(&v);
         if raw_tracks.is_empty() {
             let keys: Vec<&str> = v
@@ -480,8 +708,29 @@ impl MusicProvider for AddonProvider {
                 let artist = x["artist"]
                     .as_str()
                     .or(x["Artist"].as_str())
-                    .or_else(|| x["artists"][0]["name"].as_str())
-                    .or_else(|| x["artistNames"][0].as_str())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let joined: Vec<&str> = x["artists"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|a| {
+                                a["name"]
+                                    .as_str()
+                                    .or_else(|| a.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .collect();
+                        (!joined.is_empty()).then(|| joined.join(", "))
+                    })
+                    .or_else(|| {
+                        let joined: Vec<&str> = x["artistNames"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|a| a.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                            .collect();
+                        (!joined.is_empty()).then(|| joined.join(", "))
+                    })
                     .unwrap_or_default();
                 let album = x["album"]
                     .as_str()
@@ -489,6 +738,16 @@ impl MusicProvider for AddonProvider {
                     .or_else(|| x["albumTitle"].as_str())
                     .or_else(|| x["album"]["title"].as_str())
                     .unwrap_or_default();
+                let parse_u64 = |v: &Value| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                };
+                let duration_ms = parse_u64(&x["duration_ms"])
+                    .or_else(|| parse_u64(&x["durationSec"]).map(|s| s * 1000))
+                    .or_else(|| {
+                        parse_u64(&x["duration"]).map(|d| if d > 1800 { d } else { d * 1000 })
+                    })
+                    .unwrap_or(0);
                 Some(TrackCandidate {
                     id: id.clone(),
                     title: x["title"]
@@ -496,12 +755,9 @@ impl MusicProvider for AddonProvider {
                         .or(x["Name"].as_str())
                         .unwrap_or("Addon track")
                         .into(),
-                    artist: artist.into(),
+                    artist,
                     album: album.into(),
-                    duration_ms: x["duration_ms"]
-                        .as_u64()
-                        .or_else(|| x["duration"].as_u64().map(|d| if d > 1800 { d } else { d * 1000 }))
-                        .unwrap_or(0),
+                    duration_ms,
                     source_kind: SourceKind::Addon,
                     provider_id: id,
                     video_id: None,
@@ -522,6 +778,19 @@ impl MusicProvider for AddonProvider {
         }
         let k = self.detect().await?;
         let base_headers = self.auth_headers();
+        let merge_origin_headers = |target_url: &str, mut extra: HashMap<String, String>| {
+            let same_origin = self.is_same_origin_host(target_url);
+            for (hk, hv) in &base_headers {
+                if !same_origin && hk.eq_ignore_ascii_case("authorization") {
+                    continue;
+                }
+                if hk.eq_ignore_ascii_case("accept") {
+                    continue;
+                }
+                extra.entry(hk.clone()).or_insert_with(|| hv.clone());
+            }
+            extra
+        };
         let (audio_url, stream_headers) = if k == "rest" {
             let primary = self.stream_url(k, &c.provider_id);
             let mut resp = self.get_stream_with_retry(&primary, &base_headers).await?;
@@ -547,7 +816,7 @@ impl MusicProvider for AddonProvider {
                         "addon returned encrypted/DRM stream".into(),
                     ));
                 }
-                let Some((resolved_url, mut extra_headers)) =
+                let Some((resolved_url, extra_headers)) =
                     extract_stream_url_and_headers(&json, &self.base)
                 else {
                     crate::dev_log!(
@@ -560,32 +829,32 @@ impl MusicProvider for AddonProvider {
                         "addon stream response had no playable URL".into(),
                     ));
                 };
-                for (hk, hv) in base_headers {
-                    extra_headers.entry(hk).or_insert(hv);
-                }
-                (resolved_url, extra_headers)
+                let merged = merge_origin_headers(&resolved_url, extra_headers);
+                (resolved_url, merged)
             } else if content_type.starts_with("audio/") || content_type.contains("octet-stream") {
-                (primary, base_headers)
+                let merged = merge_origin_headers(&primary, HashMap::new());
+                (primary, merged)
             } else {
                 let body = resp.bytes().await?;
                 if let Ok(json) = serde_json::from_slice::<Value>(&body) {
-                    let Some((resolved_url, mut extra_headers)) =
+                    let Some((resolved_url, extra_headers)) =
                         extract_stream_url_and_headers(&json, &self.base)
                     else {
                         return Err(ProviderError::Response(
                             "addon stream response had no playable URL".into(),
                         ));
                     };
-                    for (hk, hv) in base_headers {
-                        extra_headers.entry(hk).or_insert(hv);
-                    }
-                    (resolved_url, extra_headers)
+                    let merged = merge_origin_headers(&resolved_url, extra_headers);
+                    (resolved_url, merged)
                 } else {
-                    (primary, base_headers)
+                    let merged = merge_origin_headers(&primary, HashMap::new());
+                    (primary, merged)
                 }
             }
         } else {
-            (self.stream_url(k, &c.provider_id), base_headers)
+            let url = self.stream_url(k, &c.provider_id);
+            let merged = merge_origin_headers(&url, HashMap::new());
+            (url, merged)
         };
         let (quality, mime_type, codec) = self.probe_container(&audio_url, &stream_headers).await?;
         Ok(Some(ResolvedStream {
