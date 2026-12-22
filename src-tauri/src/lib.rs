@@ -1968,7 +1968,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
         }
         let prepared = scheduler.prepared_pair.lock().ok().and_then(|p| p.clone());
         if prepared.as_deref() != Some(&pair)
-            && playback.position_ms as f64 / 1_000.0 >= (plan.transition_start - 10.0).max(0.0)
+            && playback.position_ms as f64 / 1_000.0 >= (plan.transition_start - 25.0).max(0.0)
         {
             if let Err(error) = prepare_standby_entry(&app, &next).await {
                 dev_log!("automix standby preparation failed: {error}");
@@ -1979,6 +1979,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
             }
         }
         if plan.should_start
+            && playback.standby_ready
             && scheduler.prepared_pair.lock().ok().and_then(|p| p.clone()).as_deref() == Some(&pair)
         {
             if let Err(error) = audio.trigger_crossfade(plan.to_engine_style(), plan.fade_ms().max(1) as u64) {

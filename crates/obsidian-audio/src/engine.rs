@@ -168,9 +168,23 @@ impl StandbyDeck {
         };
         deck.cue_ms = INCOMING_CUE_MS.min(info.duration_ms);
         if deck.cue_ms > 0 {
-            deck.decoder.seek_to_ms(deck.cue_ms)?;
-            deck.input_frames = (deck.cue_ms as u128 * info.sample_rate as u128 / 1_000) as u64;
-            deck.output_frames = (deck.cue_ms as u128 * output_rate as u128 / 1_000) as u64;
+            match deck.decoder.seek_to_ms(deck.cue_ms) {
+                Ok(_) => {
+                    deck.input_frames =
+                        (deck.cue_ms as u128 * info.sample_rate as u128 / 1_000) as u64;
+                    deck.output_frames =
+                        (deck.cue_ms as u128 * output_rate as u128 / 1_000) as u64;
+                }
+                Err(error) => {
+                    dev_log!(
+                        "standby cue seek to {} ms unavailable ({error}); starting from 0 ms",
+                        deck.cue_ms
+                    );
+                    deck.cue_ms = 0;
+                    deck.input_frames = 0;
+                    deck.output_frames = 0;
+                }
+            }
         }
         Ok(deck)
     }
@@ -253,6 +267,7 @@ struct SharedState {
     active_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_promotions: AtomicU64,
+    standby_ready: AtomicBool,
     output_mode: AtomicU8,
 }
 
@@ -436,6 +451,7 @@ impl AudioEngine {
             active_stream: std::sync::Mutex::new(None),
             standby_stream: std::sync::Mutex::new(None),
             standby_promotions: AtomicU64::new(0),
+            standby_ready: AtomicBool::new(false),
             output_mode: AtomicU8::new(AudioOutputMode::Shared as u8),
         });
 
@@ -743,6 +759,7 @@ impl AudioEngine {
             f32::from_bits(self.shared.volume_bits.load(Ordering::Acquire)),
             error,
             self.shared.standby_promotions.load(Ordering::Acquire),
+            self.shared.standby_ready.load(Ordering::Acquire),
         )
     }
 
@@ -1079,6 +1096,7 @@ fn run_decode_worker(
                     .load(Ordering::Relaxed)
                     .saturating_sub(done_fade.start_ring_full);
                 if let Some(next) = standby.take() {
+                    shared.standby_ready.store(false, Ordering::Release);
                     let track = next.decoder.info().clone();
                     let position = next.position_ms();
                     decoder = Some(next.decoder);
@@ -1129,6 +1147,7 @@ fn run_decode_worker(
         match active_decoder.read_frames(DECODER_CHUNK_FRAMES) {
             Ok(samples) if samples.is_empty() => {
                 if let Some(next) = standby.take() {
+                    shared.standby_ready.store(false, Ordering::Release);
                     let track = next.decoder.info().clone();
                     let position = next.position_ms();
                     dev_log!(
@@ -1278,6 +1297,7 @@ fn apply_command(
         Command::Play(input) | Command::PlayReady(Ok(input)) => {
             dev_log!("opening active deck");
             shared.fade_requested.store(false, Ordering::Release);
+            shared.standby_ready.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
@@ -1320,6 +1340,7 @@ fn apply_command(
             *decoder = Some(opened);
         }
         Command::QueueNext(MediaInput::Remote { url, headers }) => {
+            shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
             spawn_progressive_remote_download(
@@ -1343,6 +1364,7 @@ fn apply_command(
             dev_log!("remote standby progressive prefetch started in background");
         }
         Command::QueueNext(input) => {
+            shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
             thread::Builder::new()
@@ -1388,6 +1410,7 @@ fn apply_command(
             *standby = Some(deck);
             *standby_dsp = Some(next_dsp);
             *fade = None;
+            shared.standby_ready.store(true, Ordering::Release);
         }
         Command::Pause => {
             shared.clock.set_state(PlaybackState::Paused);
@@ -1407,6 +1430,7 @@ fn apply_command(
                 }
             }
             shared.fade_requested.store(false, Ordering::Release);
+            shared.standby_ready.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
