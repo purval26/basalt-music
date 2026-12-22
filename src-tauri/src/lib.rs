@@ -3289,7 +3289,7 @@ async fn recover_playback_stream(
                 active.direct_youtube = true;
                 active.last_error_handled = None;
             }
-        }
+        };
     }
     let triggered = trigger_stream_fallback_inner(
         app.clone(),
