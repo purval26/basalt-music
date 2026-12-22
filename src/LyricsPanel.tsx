@@ -599,6 +599,7 @@ export function LyricsPanel({
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
+              artworkUrl={track?.thumbnailUrl}
               lineRefs={lineRefs}
               onSeekLine={(ms) => {
                 setBrowsing(false);
@@ -614,6 +615,7 @@ export function LyricsPanel({
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
+              artworkUrl={track?.thumbnailUrl}
               lineRefs={lineRefs}
               onSeekLine={(ms) => {
                 setBrowsing(false);
@@ -629,6 +631,7 @@ export function LyricsPanel({
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
+              artworkUrl={track?.thumbnailUrl}
               lineRefs={lineRefs}
               onSeekLine={(ms) => {
                 setBrowsing(false);
@@ -644,6 +647,7 @@ export function LyricsPanel({
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
+              artworkUrl={track?.thumbnailUrl}
               lineRefs={lineRefs}
               onSeekLine={(ms) => {
                 setBrowsing(false);
