@@ -23,7 +23,7 @@ import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { DynamicBackground } from "./DynamicBackground";
 import {
-  IconChevronDown,
+  IconArrowDown,
   IconClose,
   IconDownload,
   IconHeart,
@@ -62,6 +62,7 @@ import {
 } from "@/components/liquid-glass/ObsidianGlass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { PulseLoader } from "@/components/PulseLoader";
+import { ObsidianSkipIcon } from "@/components/ObsidianSkipIcon";
 import { StreamInfoPopover, type NerdStatsSnapshot } from "./StreamInfoPopover";
 
 type QueueEntryView = {
@@ -184,6 +185,8 @@ export function NowPlayingSheet({
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [prevPulse, setPrevPulse] = useState(0);
+  const [nextPulse, setNextPulse] = useState(0);
   const [creditsStats, setCreditsStats] = useState<NerdStatsSnapshot | null>(null);
   const lastNonZeroVolumeRef = useRef(volume > 0.01 ? volume : 0.85);
   if (volume > 0.01) lastNonZeroVolumeRef.current = volume;
@@ -810,7 +813,7 @@ export function NowPlayingSheet({
           aria-label="Close Now Playing"
           className="np-circle-glass-btn"
         >
-          <IconChevronDown size={22} />
+          <IconArrowDown size={20} />
         </ObsidianGlassButton>
 
         <span className="np-topbar-center-title">Now Playing</span>
@@ -1141,18 +1144,21 @@ export function NowPlayingSheet({
             </div>
           </div>
 
-          {/* Primary 3-button transport row matching PlayerScreen.kt & ic_player_*.xml */}
+          {/* Primary 3-button transport row matching PlayerScreen.kt, PlayPauseButton.kt & ObsidianSkipButton.kt */}
           <div className="np-hero-controls">
             <button
               ref={heroPrevRef}
               className="np-ctrl-btn"
-              onClick={onPrev}
+              onClick={() => {
+                setPrevPulse((n) => n + 1);
+                onPrev();
+              }}
               disabled={!queueEntries.length}
               title="Previous"
               aria-label="Previous"
               style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
-              <IconPlayerPrev size={36} />
+              <ObsidianSkipIcon direction="prev" size={38} pulseKey={prevPulse} />
             </button>
             <button
               ref={heroPlayRef}
@@ -1166,23 +1172,28 @@ export function NowPlayingSheet({
             >
               <span className="np-ctrl-play-stack" aria-hidden="true">
                 <span className={`np-ctrl-play-icon${isBuffering ? " is-hidden" : ""}`}>
-                  {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+                  <span key={state === "playing" ? "pause" : "play"} className="np-play-glyph-morph">
+                    {state === "playing" ? <IconPlayerPause size={40} /> : <IconPlayerPlay size={40} />}
+                  </span>
                 </span>
                 <span className={`np-ctrl-play-loader${isBuffering ? " is-visible" : ""}`}>
-                  <PulseLoader size={30} color="#0b0c0e" />
+                  <PulseLoader size={38} color="#0b0c0e" />
                 </span>
               </span>
             </button>
             <button
               ref={heroNextRef}
               className="np-ctrl-btn"
-              onClick={onNext}
+              onClick={() => {
+                setNextPulse((n) => n + 1);
+                onNext();
+              }}
               disabled={!queueEntries.length}
               title="Next"
               aria-label="Next"
               style={{ opacity: isControlsFlying ? 0 : 1 }}
             >
-              <IconPlayerNext size={36} />
+              <ObsidianSkipIcon direction="next" size={38} pulseKey={nextPulse} />
             </button>
           </div>
 
@@ -1233,11 +1244,11 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              active={showExtraControls}
+              active={showExtraControls || shuffled || repeatMode > 0}
               onClick={() => setShowExtraControls((v) => !v)}
               title="Shuffle, Repeat & Volume"
               aria-label="Extra controls"
-              className={`np-action-glass-btn${showExtraControls ? " is-active" : ""}`}
+              className={`np-action-glass-btn${showExtraControls || shuffled || repeatMode > 0 ? " is-active" : ""}`}
             >
               <IconSliders size={20} />
             </ObsidianGlassButton>
@@ -1273,9 +1284,11 @@ export function NowPlayingSheet({
                     disabled={!queueEntries.length}
                     title={repeatMode === 1 ? "Repeat One" : repeatMode === 2 ? "Repeat All" : "Repeat Off"}
                     aria-label="Repeat"
-                    className={`np-extra-pill-btn${repeatMode > 0 ? " is-active" : ""}`}
+                    className={`np-extra-pill-btn${repeatMode === 1 ? " is-active is-repeat-one" : repeatMode === 2 ? " is-active is-repeat-all" : ""}`}
                   >
-                    <IconPlayerRepeat size={18} one={repeatMode === 1} />
+                    <span key={repeatMode} className="np-repeat-glyph-morph">
+                      <IconPlayerRepeat size={18} one={repeatMode === 1} />
+                    </span>
                   </ObsidianGlassButton>
 
                   <div className="np-hero-volume">
@@ -1603,30 +1616,30 @@ export function NowPlayingSheet({
           aria-hidden="true"
           style={{
             opacity: flyingWingAlpha,
-            transform: `translate3d(${(flyingPrevCx - 24).toFixed(1)}px, ${(flyingPrevCy - 24).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
+            transform: `translate3d(${(flyingPrevCx - 30).toFixed(1)}px, ${(flyingPrevCy - 30).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
           }}
         >
-          <IconPlayerPrev size={36} />
+          <IconPlayerPrev size={38} />
         </div>
         <div
           className="np-flying-ctrl np-ctrl-play"
           aria-hidden="true"
           style={{
             opacity: flyingPlayAlpha,
-            transform: `translate3d(${(flyingPlayCx - 36).toFixed(1)}px, ${(flyingPlayCy - 36).toFixed(1)}px, 0) scale(${flyingPlayScale.toFixed(3)})`,
+            transform: `translate3d(${(flyingPlayCx - 37).toFixed(1)}px, ${(flyingPlayCy - 37).toFixed(1)}px, 0) scale(${flyingPlayScale.toFixed(3)})`,
           }}
         >
-          {state === "playing" ? <IconPlayerPause size={32} /> : <IconPlayerPlay size={32} />}
+          {state === "playing" ? <IconPlayerPause size={40} /> : <IconPlayerPlay size={40} />}
         </div>
         <div
           className="np-flying-ctrl np-ctrl-btn"
           aria-hidden="true"
           style={{
             opacity: flyingWingAlpha,
-            transform: `translate3d(${(flyingNextCx - 24).toFixed(1)}px, ${(flyingNextCy - 24).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
+            transform: `translate3d(${(flyingNextCx - 30).toFixed(1)}px, ${(flyingNextCy - 30).toFixed(1)}px, 0) scale(${flyingWingScale.toFixed(3)})`,
           }}
         >
-          <IconPlayerNext size={36} />
+          <IconPlayerNext size={38} />
         </div>
       </>
     )}

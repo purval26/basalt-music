@@ -222,6 +222,15 @@ export function IconChevronDown(p: IconProps) {
   );
 }
 
+export function IconArrowDown(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 5v14" />
+      <path d="m6 13 6 6 6-6" />
+    </Svg>
+  );
+}
+
 export function IconExpand(p: IconProps) {
   return (
     <Svg {...p}>

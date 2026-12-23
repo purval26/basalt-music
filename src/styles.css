@@ -3207,12 +3207,12 @@ body {
 }
 
 .np-ctrl-btn {
-  width: 52px;
-  height: 52px;
+  width: 60px;
+  height: 60px;
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.94);
+  color: rgba(255, 255, 255, 0.96);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3221,8 +3221,12 @@ body {
 }
 
 .np-ctrl-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.10);
   transform: scale(1.06);
+}
+
+.np-ctrl-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .np-ctrl-btn:disabled {
@@ -3252,9 +3256,153 @@ body {
   box-shadow: 0 18px 42px rgba(255, 255, 255, 0.22);
 }
 
+.np-ctrl-play:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
 .np-ctrl-play:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Play/Pause & Repeat spring morph animations matching PlayPauseButton.kt & PlayerScreen.kt */
+.np-play-glyph-morph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: npPlayGlyphIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.np-repeat-glyph-morph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: npRepeatGlyphIn 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes npPlayGlyphIn {
+  0% { opacity: 0.25; transform: scale(0.55); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes npRepeatGlyphIn {
+  0% { opacity: 0.35; transform: scale(0.65); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* ObsidianSkipIcon: 3-triangle conveyor + magnetic docking bounce (ObsidianSkipButton.kt) */
+.obs-skip-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.obs-skip-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.obs-skip-tri {
+  position: absolute;
+  top: 0;
+  display: block;
+  will-change: transform, opacity;
+}
+
+.obs-skip-icon--next .obs-skip-tri--enter {
+  left: 0;
+  transform-origin: left center;
+}
+
+.obs-skip-icon--next .obs-skip-tri--travel {
+  left: 50%;
+  transform-origin: center center;
+}
+
+.obs-skip-icon--next .obs-skip-tri--exit {
+  left: 50%;
+  transform-origin: right center;
+}
+
+.obs-skip-icon--next .obs-skip-stage.is-animating .obs-skip-tri--exit {
+  animation: obsSkipExitNext 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+.obs-skip-icon--next .obs-skip-stage.is-animating .obs-skip-tri--travel {
+  animation: obsSkipTravelNext 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+.obs-skip-icon--next .obs-skip-stage.is-animating .obs-skip-tri--enter {
+  animation: obsSkipEnterNext 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+.obs-skip-icon--prev .obs-skip-tri--enter {
+  left: 50%;
+  transform-origin: right center;
+}
+
+.obs-skip-icon--prev .obs-skip-tri--travel {
+  left: 0;
+  transform-origin: center center;
+}
+
+.obs-skip-icon--prev .obs-skip-tri--exit {
+  left: 0;
+  transform-origin: left center;
+}
+
+.obs-skip-icon--prev .obs-skip-stage.is-animating .obs-skip-tri--exit {
+  animation: obsSkipExitPrev 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+.obs-skip-icon--prev .obs-skip-stage.is-animating .obs-skip-tri--travel {
+  animation: obsSkipTravelPrev 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+.obs-skip-icon--prev .obs-skip-stage.is-animating .obs-skip-tri--enter {
+  animation: obsSkipEnterPrev 470ms cubic-bezier(0.2, 0, 0.2, 1) forwards;
+}
+
+@keyframes obsSkipExitNext {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  45% { transform: translate3d(55%, 0, 0) scale(0.05); opacity: 0; }
+  100% { transform: translate3d(55%, 0, 0) scale(0.05); opacity: 0; }
+}
+
+@keyframes obsSkipTravelNext {
+  0% { transform: translate3d(-100%, 0, 0) scale(1); }
+  35% { transform: translate3d(-45%, 0, 0) scale(0.94); }
+  80% { transform: translate3d(10%, 0, 0) scale(1.06); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes obsSkipEnterNext {
+  0%, 10% { transform: translate3d(-25%, 0, 0) scale(0.05); opacity: 0; }
+  80% { transform: translate3d(4%, 0, 0) scale(1.05); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+}
+
+@keyframes obsSkipExitPrev {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  45% { transform: translate3d(-55%, 0, 0) scale(0.05); opacity: 0; }
+  100% { transform: translate3d(-55%, 0, 0) scale(0.05); opacity: 0; }
+}
+
+@keyframes obsSkipTravelPrev {
+  0% { transform: translate3d(100%, 0, 0) scale(1); }
+  35% { transform: translate3d(45%, 0, 0) scale(0.94); }
+  80% { transform: translate3d(-10%, 0, 0) scale(1.06); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes obsSkipEnterPrev {
+  0%, 10% { transform: translate3d(25%, 0, 0) scale(0.05); opacity: 0; }
+  80% { transform: translate3d(-4%, 0, 0) scale(1.05); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
 }
 
 /* Bottom 4-icon circular glass action row */
@@ -3333,7 +3481,21 @@ body {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.9) !important;
+  color: rgba(255, 255, 255, 0.72) !important;
+}
+
+.np-extra-pill-btn.is-active {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.18) !important;
+}
+
+.np-extra-pill-btn.is-repeat-all {
+  background: rgba(255, 255, 255, 0.22) !important;
+}
+
+.np-extra-pill-btn.is-repeat-one {
+  background: rgba(255, 255, 255, 0.32) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.32);
 }
 
 .np-extra-pill-btn svg {
@@ -5955,12 +6117,12 @@ input:focus-visible {
 }
 
 .dock-circle-play-btn {
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border-radius: 9999px;
   border: 0;
-  background: #f0ebe1;
-  color: #000000;
+  background: #ffffff;
+  color: #0b0c0e;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5968,18 +6130,56 @@ input:focus-visible {
   transition: transform 140ms ease;
 }
 
+.dock-circle-play-btn:hover {
+  transform: scale(1.05);
+}
+
 .dock-circle-play-btn:active {
   transform: scale(0.92);
 }
 
+.dock-play-stack {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-play-icon,
+.dock-play-loader {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dock-play-icon.is-hidden {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.dock-play-loader {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.dock-play-loader.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .dock-circle-prev-btn,
 .dock-circle-next-btn {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 9999px;
   border: 0;
   background: transparent;
-  color: #f0ebe1;
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5987,10 +6187,12 @@ input:focus-visible {
   transition: transform 140ms ease, background 140ms ease;
 }
 
+.dock-circle-prev-btn:hover,
 .dock-circle-next-btn:hover {
   background: rgba(255, 255, 255, 0.10);
 }
 
+.dock-circle-prev-btn:active,
 .dock-circle-next-btn:active {
   transform: scale(0.92);
 }

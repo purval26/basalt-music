@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { IconHome, IconLibrary, IconNext, IconPause, IconPlay, IconPrev, IconSearch, IconUser } from "../Icons";
+import { IconHome, IconLibrary, IconPlayerPause, IconPlayerPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
 import { ObsidianGlassTabs, useGlassMode } from "./liquid-glass/ObsidianGlass";
+import { ObsidianSkipIcon } from "./ObsidianSkipIcon";
+import { PulseLoader } from "./PulseLoader";
 
 export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
 
@@ -78,6 +80,8 @@ export function BottomNavigationDock({
 
   const dockRowRef = useRef<HTMLDivElement | null>(null);
   const [dockWidth, setDockWidth] = useState(552);
+  const [prevPulse, setPrevPulse] = useState(0);
+  const [nextPulse, setNextPulse] = useState(0);
 
   useEffect(() => {
     const el = dockRowRef.current;
@@ -315,7 +319,7 @@ export function BottomNavigationDock({
                 enableRichTransition
               />
             )}
-            {isBuffering && <span className="dock-art-spinner" aria-hidden="true" />}
+            {isBuffering && !playerIsExpanded && <span className="dock-art-spinner" aria-hidden="true" />}
           </div>
 
           {/* Expanded Player Title, Artist & Controls */}
@@ -333,23 +337,34 @@ export function BottomNavigationDock({
                   title="Previous track"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setPrevPulse((n) => n + 1);
                     onPrev();
                   }}
                 >
-                  <IconPrev size={18} />
+                  <ObsidianSkipIcon direction="prev" size={21} pulseKey={prevPulse} />
                 </button>
               )}
               <button
                 type="button"
-                className="dock-circle-play-btn"
-                aria-label={isPlaying ? "Pause" : "Play"}
-                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+                className={`dock-circle-play-btn${isBuffering ? " is-buffering" : ""}`}
+                aria-label={isBuffering ? "Buffering" : isPlaying ? "Pause" : "Play"}
+                title={isBuffering ? "Buffering…" : isPlaying ? "Pause (Space)" : "Play (Space)"}
+                aria-busy={isBuffering || undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   onPlayPause();
                 }}
               >
-                {isPlaying ? <IconPause size={22} /> : <IconPlay size={22} />}
+                <span className="dock-play-stack" aria-hidden="true">
+                  <span className={`dock-play-icon${isBuffering ? " is-hidden" : ""}`}>
+                    <span key={isPlaying ? "pause" : "play"} className="np-play-glyph-morph">
+                      {isPlaying ? <IconPlayerPause size={24} /> : <IconPlayerPlay size={24} />}
+                    </span>
+                  </span>
+                  <span className={`dock-play-loader${isBuffering ? " is-visible" : ""}`}>
+                    <PulseLoader size={22} color="#0b0c0e" />
+                  </span>
+                </span>
               </button>
               <button
                 type="button"
@@ -358,10 +373,11 @@ export function BottomNavigationDock({
                 title="Next track"
                 onClick={(e) => {
                   e.stopPropagation();
+                  setNextPulse((n) => n + 1);
                   onNext();
                 }}
               >
-                <IconNext size={20} />
+                <ObsidianSkipIcon direction="next" size={23} pulseKey={nextPulse} />
               </button>
             </div>
           </div>
