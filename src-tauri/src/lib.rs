@@ -2559,9 +2559,48 @@ fn create_playlist(name: String, db: State<'_, Database>) -> Result<Playlist, St
     db.create_playlist(&name).map_err(|e| e.to_string())
 }
 
+fn owned_cover_path(data_dir: &Path, playlist_id: i64, raw_path: &str) -> Option<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || playlist_id <= 0 {
+        return None;
+    }
+    let covers_dir = std::fs::canonicalize(data_dir.join("playlist_covers")).ok()?;
+    let candidate = Path::new(trimmed);
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !canonical.starts_with(&covers_dir) {
+        return None;
+    }
+    let name = canonical.file_name()?.to_str()?;
+    let prefix = format!("cover_{playlist_id}_");
+    if name.starts_with(&prefix) {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
+fn delete_owned_cover(data_dir: &Path, playlist_id: i64, raw_path: Option<&str>) -> bool {
+    let Some(raw) = raw_path else {
+        return false;
+    };
+    let Some(path) = owned_cover_path(data_dir, playlist_id, raw) else {
+        return false;
+    };
+    std::fs::remove_file(path).is_ok()
+}
+
 #[tauri::command]
 fn delete_playlist(playlist_id: i64, db: State<'_, Database>) -> Result<bool, String> {
-    db.delete_playlist(playlist_id).map_err(|e| e.to_string())
+    let prev_cover = db
+        .get_playlist(playlist_id)
+        .ok()
+        .flatten()
+        .and_then(|p| p.custom_cover_uri);
+    let deleted = db.delete_playlist(playlist_id).map_err(|e| e.to_string())?;
+    if deleted {
+        let _ = delete_owned_cover(db.data_dir(), playlist_id, prev_cover.as_deref());
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -2588,13 +2627,26 @@ fn update_playlist_details(
     if new_name.trim().is_empty() {
         return Err("Playlist name cannot be empty".to_owned());
     }
-    db.update_playlist_details(
-        playlist_id,
-        &new_name,
-        custom_cover_uri.as_deref(),
-        reset_cover,
-    )
-    .map_err(|e| e.to_string())
+    let prev_cover = if reset_cover {
+        db.get_playlist(playlist_id)
+            .ok()
+            .flatten()
+            .and_then(|p| p.custom_cover_uri)
+    } else {
+        None
+    };
+    let updated = db
+        .update_playlist_details(
+            playlist_id,
+            &new_name,
+            custom_cover_uri.as_deref(),
+            reset_cover,
+        )
+        .map_err(|e| e.to_string())?;
+    if updated && reset_cover {
+        let _ = delete_owned_cover(db.data_dir(), playlist_id, prev_cover.as_deref());
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -3431,7 +3483,7 @@ fn cancel_download(
         false
     };
     if cancelled {
-        let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+        let _ = db.delete_download(&video_id);
         emit_download_progress(
             &app,
             &video_id,
@@ -3603,6 +3655,26 @@ async fn start_download(
             .try_state::<AppSettingsState>()
             .and_then(|s| s.0.read().ok().and_then(|g| g.download_location.clone()));
         let downloads_dir = resolve_effective_downloads_dir(custom_dir.as_deref(), &db);
+        if let Err(err) = check_storage_headroom(&downloads_dir, 0) {
+            let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+            emit_download_progress(
+                &app,
+                &video_id,
+                0.0,
+                DownloadStatus::Failed,
+                None,
+                Some(err),
+            );
+            if let Ok(mut map) = app.state::<ActiveDownloads>().0.lock() {
+                if map
+                    .get(&video_id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+                {
+                    map.remove(&video_id);
+                }
+            }
+            return;
+        }
         let target: PathBuf =
             downloads_dir.join(format!("{}.{ext}", sanitize_filename(&video_id)));
         let part_path = target.with_extension("part");
@@ -3732,8 +3804,13 @@ async fn start_download(
                 );
             }
             Err(error) => {
-                dev_log!("offline download failed: video_id={video_id} error={error}");
-                let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+                if error.eq_ignore_ascii_case("Download cancelled") {
+                    dev_log!("offline download cancelled: video_id={video_id}");
+                    let _ = db.delete_download(&video_id);
+                } else {
+                    dev_log!("offline download failed: video_id={video_id} error={error}");
+                    let _ = db.update_download_progress(&video_id, 0.0, DownloadStatus::Failed, None);
+                }
                 emit_download_progress(
                     &app,
                     &video_id,
@@ -3748,6 +3825,93 @@ async fn start_download(
     Ok(())
 }
 
+
+const MIN_STORAGE_HEADROOM_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(windows)]
+fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_available = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Some(free_available)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn available_disk_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+fn check_storage_headroom(dir: &Path, expected_bytes: u64) -> Result<(), String> {
+    let required = MIN_STORAGE_HEADROOM_BYTES.saturating_add(expected_bytes);
+    if let Some(available) = available_disk_bytes(dir) {
+        if available < required {
+            return Err(format!(
+                "Insufficient disk space: {:.1} MB free, need at least {:.1} MB",
+                available as f64 / (1024.0 * 1024.0),
+                required as f64 / (1024.0 * 1024.0)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn install_panic_hook(data_dir: PathBuf) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic".to_owned()
+        };
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_default();
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_owned();
+        let report = serde_json::json!({
+            "timestampMs": timestamp_ms,
+            "message": message,
+            "location": location,
+            "thread": thread,
+        });
+        let crash_path = data_dir.join("last_crash.json");
+        let _ = std::fs::write(&crash_path, report.to_string());
+        prev(info);
+    }));
+}
 
 #[tauri::command]
 async fn test_webdav_library(url: String, username: String, password: String) -> Result<String, String> {
@@ -5767,6 +5931,7 @@ pub fn run() {
             app.manage(SleepTimerState::default());
             app.manage(obsidian_providers::NerdStatsState::default());
             let auth_file = auth_bridge::auth_state_path(db.data_dir());
+            install_panic_hook(db.data_dir().to_path_buf());
             app.manage(db);
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());

@@ -283,6 +283,14 @@ impl Database {
             return Ok(false);
         }
         let conn = self.lock()?;
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?1) AND id != ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0)",
+            rusqlite::params![trimmed, playlist_id],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Ok(false);
+        }
         let updated = conn.execute(
             "UPDATE playlists SET name = ?1 WHERE id = ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0",
             rusqlite::params![trimmed, playlist_id],
@@ -302,6 +310,14 @@ impl Database {
             return Ok(false);
         }
         let conn = self.lock()?;
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?1) AND id != ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0)",
+            params![trimmed, playlist_id],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Ok(false);
+        }
         let updated = if reset_cover {
             conn.execute(
                 "UPDATE playlists SET name = ?1, customCoverUri = NULL WHERE id = ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0",
