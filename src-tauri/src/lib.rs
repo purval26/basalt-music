@@ -15,8 +15,9 @@ use obsidian_audio::{
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
     save_checkpoint, save_progress, Database, DownloadRecord, DownloadStatus, HistoryEntry,
-    Playlist, PlaylistTrack, PreviousAction, QueueManager, QueueSourceType, RecommendationProfile,
-    RecommendationTrack, RepeatMode, SavedQueue, SavedQueueEntry, SearchHistoryEntry, TrackInput,
+    ListeningOutcome, Playlist, PlaylistTrack, PreviousAction, QueueManager, QueueSourceType,
+    RecommendationProfile, RecommendationTrack, RepeatMode, SavedQueue, SavedQueueEntry,
+    SearchHistoryEntry, TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
 use obsidian_providers::providers::{
@@ -3511,6 +3512,9 @@ async fn start_download(
         let dl_db = db.clone();
         let dl_vid = video_id.clone();
         let dl_cancel = Arc::clone(&cancel_flag);
+        let tag_title = candidate.title.clone();
+        let tag_artist = candidate.artist.clone();
+        let tag_album = candidate.album.clone();
         let download_result = tokio::task::spawn_blocking(move || {
             let mut last_reported = -1.0f32;
             download_remote_bounded_with(
@@ -3559,8 +3563,20 @@ async fn start_download(
                     }
                 }
                 std::fs::rename(&part_path, &target)
-                    .map(|_| bytes)
-                    .map_err(|e| format!("Unable to finalize download: {e}"))
+                    .map_err(|e| format!("Unable to finalize download: {e}"))?;
+                if matches!(ext, "flac" | "mp3") {
+                    let meta = obsidian_audio::AudioMetadata {
+                        title: tag_title,
+                        artist: tag_artist,
+                        album: tag_album,
+                        year: None,
+                        track_number: None,
+                    };
+                    if let Err(err) = obsidian_audio::write_audio_tags(&target, &meta) {
+                        dev_log!("offline download tag write skipped: video_id={dl_vid} err={err}");
+                    }
+                }
+                Ok(bytes)
             })
         })
         .await
@@ -3901,10 +3917,21 @@ fn seek(
     position_ms: u64,
     audio: State<'_, AudioEngine>,
     media: State<'_, MediaControls>,
+    queue: State<'_, QueueState>,
 ) -> Result<(), String> {
     dev_log!("IPC seek position_ms={position_ms}");
+    let prev_pos_ms = audio.snapshot().position_ms;
     audio.seek(position_ms)?;
     media.position(position_ms);
+    if prev_pos_ms <= 30_000 {
+        if let Ok(mut mgr) = queue.manager.write() {
+            if let Some(entry) = mgr.current_entry() {
+                let id = entry.id.clone();
+                let artist = entry.artist.clone();
+                mgr.record_listening_outcome(&id, &artist, prev_pos_ms, ListeningOutcome::EarlySeek);
+            }
+        }
+    }
     Ok(())
 }
 
