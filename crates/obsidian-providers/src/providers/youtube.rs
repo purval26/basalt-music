@@ -306,12 +306,89 @@ fn media_headers(client: &str) -> HashMap<String, String> {
     headers
 }
 
+const VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1000;
+const VISITOR_DATA_NEGATIVE_TTL_MS: u64 = 30 * 1000;
+const DEFAULT_CONSENT_COOKIE: &str = "SOCS=CAI";
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_bot_check_message(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("not a bot")
+        || lower.contains("recaptcha")
+        || lower.contains("human verification")
+        || lower.contains("unusual traffic")
+        || lower.contains("robot")
+}
+
+/// Rejects impossibly small stub payloads (< 12 kbps total, e.g. 127 KB for a 250s track).
+fn is_stub_content_length(duration_sec: Option<u64>, content_length: Option<u64>) -> bool {
+    let (Some(dur), Some(clen)) = (duration_sec, content_length) else {
+        return false;
+    };
+    dur >= 30 && clen > 0 && clen < dur.saturating_mul(1500)
+}
+
+#[derive(Default)]
+struct VisitorDataCache {
+    country: Option<String>,
+    value: Option<String>,
+    fetched_at_ms: u64,
+}
+
+impl VisitorDataCache {
+    fn get(&self, country: &str, now_ms: u64) -> Option<Option<String>> {
+        if self.country.as_deref() != Some(country) || self.fetched_at_ms == 0 {
+            return None;
+        }
+        let ttl = if self.value.is_some() {
+            VISITOR_DATA_TTL_MS
+        } else {
+            VISITOR_DATA_NEGATIVE_TTL_MS
+        };
+        let elapsed = now_ms.checked_sub(self.fetched_at_ms)?;
+        if elapsed < ttl {
+            Some(self.value.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store(&mut self, country: &str, value: Option<String>, now_ms: u64) {
+        self.country = Some(country.to_owned());
+        self.value = value.filter(|s| !s.trim().is_empty() && s != "null");
+        self.fetched_at_ms = now_ms;
+    }
+
+    #[allow(dead_code)]
+    fn invalidate(&mut self) {
+        self.country = None;
+        self.value = None;
+        self.fetched_at_ms = 0;
+    }
+}
+
+fn parse_json_u64(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+}
+
 #[derive(Clone)]
 pub struct YouTubeProvider {
     client: reqwest::Client,
     breaker: std::sync::Arc<GlobalBotBreaker>,
     prober: StreamHealthProber,
     decipher_client: std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<innertube_rs::Innertube>>>,
+    visitor_cache: std::sync::Arc<RwLock<VisitorDataCache>>,
 }
 impl YouTubeProvider {
     pub fn new(breaker: std::sync::Arc<GlobalBotBreaker>) -> Self {
@@ -320,8 +397,63 @@ impl YouTubeProvider {
             breaker,
             prober: StreamHealthProber::default(),
             decipher_client: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            visitor_cache: std::sync::Arc::new(RwLock::new(VisitorDataCache::default())),
         }
     }
+
+    async fn ensure_visitor_data(&self, country: &str) -> Option<String> {
+        if let Some(override_val) = visitor_data_override() {
+            return Some(override_val);
+        }
+        let now_ms = now_unix_ms();
+        if let Ok(cache) = self.visitor_cache.read() {
+            if let Some(cached) = cache.get(country, now_ms) {
+                return cached;
+            }
+        }
+        let fetched = self.fetch_visitor_data(country).await;
+        if let Ok(mut cache) = self.visitor_cache.write() {
+            cache.store(country, fetched.clone(), now_unix_ms());
+        }
+        fetched
+    }
+
+    async fn fetch_visitor_data(&self, country: &str) -> Option<String> {
+        let (client_name, client_version, client_id) = CLIENTS[0];
+        let mut client_obj = serde_json::json!({
+            "clientName": client_name,
+            "clientVersion": client_version,
+            "hl": "en",
+            "gl": country
+        });
+        if let Some(map) = client_obj.as_object_mut() {
+            map.extend(client_device_fields(client_name));
+        }
+        let body = serde_json::json!({ "context": { "client": client_obj } });
+        let headers = media_headers(client_name);
+        let resp = self
+            .client
+            .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+            .timeout(std::time::Duration::from_secs(3))
+            .header("User-Agent", &headers["User-Agent"])
+            .header("Cookie", DEFAULT_CONSENT_COOKIE)
+            .header("X-YouTube-Client-Name", client_id)
+            .header("X-YouTube-Client-Version", client_version)
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json: Value = resp.json().await.ok()?;
+        json["responseContext"]["visitorData"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "null")
+            .map(str::to_owned)
+    }
+
     async fn call(
         &self,
         endpoint: &str,
@@ -335,7 +467,7 @@ impl YouTubeProvider {
         if !body.is_object() {
             body = serde_json::json!({});
         }
-        let active_visitor = visitor_data_override();
+        let active_visitor = self.ensure_visitor_data("US").await;
         let active_cookie = cookie_override();
         let mut client_obj = serde_json::json!({
             "clientName": client,
@@ -1456,15 +1588,50 @@ impl MusicProvider for YouTubeProvider {
                     continue;
                 }
             };
-            if v["playabilityStatus"]["status"].as_str() == Some("LOGIN_REQUIRED") {
+            let status = v["playabilityStatus"]["status"].as_str();
+            let reason = v["playabilityStatus"]["reason"].as_str().unwrap_or("");
+            if status == Some("LOGIN_REQUIRED") || is_bot_check_message(reason) {
                 saw_bot_or_limit = true;
             }
+            if status != Some("OK") {
+                crate::dev_log!(
+                    "YouTube player unplayable: video_id={id} client={name} status={status:?} reason={reason}"
+                );
+                continue;
+            }
+            let duration_sec = parse_json_u64(&v["videoDetails"]["lengthSeconds"])
+                .filter(|&d| d > 0)
+                .or_else(|| {
+                    if c.duration_ms > 0 {
+                        Some((c.duration_ms / 1000) as u64)
+                    } else {
+                        None
+                    }
+                });
             if let Some(fmts) = v["streamingData"]["adaptiveFormats"].as_array() {
                 let mut candidates: Vec<&Value> = fmts
                     .iter()
                     .filter(|f| {
-                        f["url"].is_string()
-                            && f["mimeType"].as_str().is_some_and(is_supported_audio_mime)
+                        let Some(stream_url) = f["url"].as_str() else {
+                            return false;
+                        };
+                        if !f["mimeType"].as_str().is_some_and(is_supported_audio_mime) {
+                            return false;
+                        }
+                        let content_length = parse_json_u64(&f["contentLength"]).or_else(|| {
+                            url::Url::parse(stream_url).ok().and_then(|u| {
+                                u.query_pairs()
+                                    .find(|(k, _)| k == "clen")
+                                    .and_then(|(_, val)| val.parse::<u64>().ok())
+                            })
+                        });
+                        if is_stub_content_length(duration_sec, content_length) {
+                            crate::dev_log!(
+                                "YouTube skipped stub format: video_id={id} client={name} dur={duration_sec:?} clen={content_length:?}"
+                            );
+                            return false;
+                        }
+                        true
                     })
                     .collect();
                 candidates.sort_by_key(|f| std::cmp::Reverse(f["bitrate"].as_u64().unwrap_or(0)));
@@ -2392,5 +2559,51 @@ mod tests {
         assert_eq!(page.sections[0].title, "Quick picks");
         assert_eq!(page.sections[0].items.len(), 1);
         assert_eq!(page.sections[0].items[0].title, "Starboy");
+    }
+
+    #[test]
+    fn detects_bot_check_messages_case_insensitively() {
+        assert!(is_bot_check_message("Sign in to confirm you're not a bot"));
+        assert!(is_bot_check_message("Please complete reCAPTCHA"));
+        assert!(is_bot_check_message("Human verification required"));
+        assert!(is_bot_check_message("Unusual traffic from your computer"));
+        assert!(is_bot_check_message("Are you a robot?"));
+        assert!(!is_bot_check_message("Video unavailable"));
+        assert!(!is_bot_check_message("   "));
+    }
+
+    #[test]
+    fn rejects_stub_content_lengths_under_12_kbps() {
+        assert!(is_stub_content_length(Some(250), Some(127_000)));
+        assert!(!is_stub_content_length(Some(250), Some(250 * 1500)));
+        assert!(!is_stub_content_length(Some(29), Some(10_000)));
+        assert!(!is_stub_content_length(Some(250), Some(0)));
+        assert!(!is_stub_content_length(None, Some(10_000)));
+        assert!(!is_stub_content_length(Some(250), None));
+    }
+
+    #[test]
+    fn visitor_data_cache_respects_positive_negative_ttl_and_country() {
+        let mut cache = VisitorDataCache::default();
+        assert_eq!(cache.get("US", 1_000), None);
+
+        cache.store("US", Some("CgtTestVisitor".into()), 1_000);
+        assert_eq!(
+            cache.get("US", 1_000 + VISITOR_DATA_TTL_MS - 1),
+            Some(Some("CgtTestVisitor".into()))
+        );
+        assert_eq!(cache.get("US", 1_000 + VISITOR_DATA_TTL_MS), None);
+        assert_eq!(cache.get("IN", 2_000), None);
+
+        cache.store("US", None, 5_000);
+        assert_eq!(
+            cache.get("US", 5_000 + VISITOR_DATA_NEGATIVE_TTL_MS - 1),
+            Some(None)
+        );
+        assert_eq!(cache.get("US", 5_000 + VISITOR_DATA_NEGATIVE_TTL_MS), None);
+
+        cache.store("US", Some("CgtFresh".into()), 10_000);
+        cache.invalidate();
+        assert_eq!(cache.get("US", 10_500), None);
     }
 }
