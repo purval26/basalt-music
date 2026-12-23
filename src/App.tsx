@@ -1927,7 +1927,6 @@ export default function App() {
         isPlaying={snapshot.state === "playing"}
         isBuffering={providerBadge === "LOADING…"}
         title={effectiveCurrentTrack?.title || (snapshot.track ? "Local Audio Track" : "Now Playing")}
-        artist={effectiveCurrentTrack?.artist || undefined}
         artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
         videoId={effectiveCurrentTrack?.videoId}
         canvasUrl={canvasUrl}
@@ -1939,7 +1938,6 @@ export default function App() {
           else if (snapshot.track) void runCommand("resume");
           else play();
         }}
-        onPrev={() => void mutateQueue("skip_previous")}
         onNext={() => void mutateQueue("skip_next")}
         onVolumeDelta={(delta) => changeVolume(Math.max(0, Math.min(1, volume + delta)))}
         onExpandFullPlayer={() => setNowPlayingOpen(true)}

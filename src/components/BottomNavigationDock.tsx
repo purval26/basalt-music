@@ -37,7 +37,6 @@ export interface BottomNavigationDockProps {
   isPlaying: boolean;
   isBuffering?: boolean;
   title: string;
-  artist?: string;
   artworkUrl?: string;
   videoId?: string;
   canvasUrl?: string | null;
@@ -45,7 +44,6 @@ export interface BottomNavigationDockProps {
   positionMs: number;
   durationMs: number;
   onPlayPause: () => void;
-  onPrev?: () => void;
   onNext: () => void;
   onVolumeDelta?: (delta: number) => void;
   onExpandFullPlayer: () => void;
@@ -60,7 +58,6 @@ export function BottomNavigationDock({
   isPlaying,
   isBuffering = false,
   title,
-  artist,
   artworkUrl,
   videoId,
   canvasUrl,
@@ -68,7 +65,6 @@ export function BottomNavigationDock({
   positionMs,
   durationMs,
   onPlayPause,
-  onPrev,
   onNext,
   onVolumeDelta,
   onExpandFullPlayer,
@@ -80,7 +76,6 @@ export function BottomNavigationDock({
 
   const dockRowRef = useRef<HTMLDivElement | null>(null);
   const [dockWidth, setDockWidth] = useState(552);
-  const [prevPulse, setPrevPulse] = useState(0);
   const [nextPulse, setNextPulse] = useState(0);
 
   useEffect(() => {
@@ -244,7 +239,7 @@ export function BottomNavigationDock({
           aria-label={playerIsExpanded ? "Open full-screen Now Playing" : "Expand mini player"}
           title={
             playerIsExpanded
-              ? `${title || "Now Playing"}${artist ? ` — ${artist}` : ""} (scroll to adjust volume)`
+              ? `${title || "Now Playing"} (scroll to adjust volume)`
               : "Expand mini player"
           }
           onWheel={(e) => {
@@ -322,28 +317,12 @@ export function BottomNavigationDock({
             {isBuffering && !playerIsExpanded && <span className="dock-art-spinner" aria-hidden="true" />}
           </div>
 
-          {/* Expanded Player Title, Artist & Controls */}
+          {/* Expanded Player Title & Controls (matches BottomNavigationBar.kt) */}
           <div className={`dock-player-expanded-content${playerIsExpanded ? " is-visible" : ""}`}>
             <div className="dock-player-text">
               <span className="dock-player-title">{title || "Now Playing"}</span>
-              {artist && <span className="dock-player-artist">{artist}</span>}
             </div>
             <div className="dock-player-actions">
-              {onPrev && (
-                <button
-                  type="button"
-                  className="dock-circle-prev-btn"
-                  aria-label="Previous track"
-                  title="Previous track"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPrevPulse((n) => n + 1);
-                    onPrev();
-                  }}
-                >
-                  <ObsidianSkipIcon direction="prev" size={21} pulseKey={prevPulse} />
-                </button>
-              )}
               <button
                 type="button"
                 className={`dock-circle-play-btn${isBuffering ? " is-buffering" : ""}`}
