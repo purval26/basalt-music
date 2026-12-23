@@ -926,15 +926,70 @@ export const smooth = (a: number, b: number, v: number) => {
 export const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 export const rgbCss = (c: Rgb) => `rgb(${Math.round(c[0] * 255)} ${Math.round(c[1] * 255)} ${Math.round(c[2] * 255)})`
 
-const isVisibleColor = (c: string) => !!c && c !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(c) && !/\/\s*0\)$/.test(c)
+let surfaceProbe: CanvasRenderingContext2D | null | undefined
 
-/** The colour an element sits on: the first ancestor with a painted background. */
-export function surfaceColorOf(el: Element | null): string {
-  for (let a = el; a; a = a.parentElement) {
-    const c = getComputedStyle(a).backgroundColor
-    if (isVisibleColor(c)) return c
+const parseCssRgba = (c: string): [number, number, number, number] | null => {
+  if (!c || c === 'transparent') return null
+  const m = c.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i)
+  if (m) {
+    const r = Number(m[1])
+    const g = Number(m[2])
+    const b = Number(m[3])
+    const rawA = m[4]
+    const a = rawA === undefined ? 1 : rawA.endsWith('%') ? parseFloat(rawA) / 100 : Number(rawA)
+    return a <= 0.001 ? null : [r, g, b, Math.min(1, Math.max(0, a))]
   }
-  return getComputedStyle(document.documentElement).colorScheme.includes('dark') ? 'black' : 'white'
+  if (typeof document === 'undefined') return null
+  if (surfaceProbe === undefined) {
+    const cv = document.createElement('canvas')
+    cv.width = cv.height = 1
+    surfaceProbe = cv.getContext('2d', { willReadFrequently: true })
+  }
+  if (!surfaceProbe) return null
+  surfaceProbe.clearRect(0, 0, 1, 1)
+  surfaceProbe.fillStyle = 'rgba(0, 0, 0, 0)'
+  surfaceProbe.fillStyle = c
+  surfaceProbe.fillRect(0, 0, 1, 1)
+  const [r, g, b, a] = surfaceProbe.getImageData(0, 0, 1, 1).data
+  return a === 0 ? null : [r, g, b, a / 255]
+}
+
+const isDarkRoot = (): boolean => {
+  if (typeof document === 'undefined') return true
+  const root = document.documentElement
+  if (root.getAttribute('data-theme') === 'dark' || root.classList.contains('dark')) return true
+  if (root.getAttribute('data-theme') === 'light') return false
+  return getComputedStyle(root).colorScheme.includes('dark')
+}
+
+/**
+ * The colour an element sits on: composites semi-transparent ancestor backgrounds
+ * (such as `rgba(255, 255, 255, 0.04)` cards over a dark page) top-down until an
+ * opaque ancestor or the root theme colour is reached, so translucent dark-mode
+ * overlays are never mistaken for an opaque white surface.
+ */
+export function surfaceColorOf(el: Element | null): string {
+  let r = 0
+  let g = 0
+  let b = 0
+  let remain = 1
+  for (let a = el; a; a = a.parentElement) {
+    const rgba = parseCssRgba(getComputedStyle(a).backgroundColor)
+    if (!rgba) continue
+    const [cr, cg, cb, ca] = rgba
+    r += remain * ca * cr
+    g += remain * ca * cg
+    b += remain * ca * cb
+    remain *= 1 - ca
+    if (remain <= 0.01) break
+  }
+  if (remain > 0.01) {
+    const base = isDarkRoot() ? 0 : 255
+    r += remain * base
+    g += remain * base
+    b += remain * base
+  }
+  return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`
 }
 
 /** The lens is designed 120 units tall; every optic below is in those units. */

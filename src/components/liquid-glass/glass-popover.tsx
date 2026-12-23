@@ -105,7 +105,7 @@ export function GlassPopoverContent({ children, className = '', over = 'center',
       side={over === 'center' ? 'bottom' : side}
       align={align}
       sideOffset={sideOffset ?? 0}
-      className={`group/glass w-72 max-w-[calc(100vw-1rem)] rounded-[26px] p-4 text-[15px] text-neutral-900 outline-none data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900 ${sideOffset === undefined ? OVER[over] : ''} ${className}`}
+      className={`group/glass w-72 max-w-[calc(100vw-1rem)] rounded-[26px] p-4 text-[15px] text-neutral-900 dark:text-white outline-none data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900 ${sideOffset === undefined ? OVER[over] : ''} ${className}`}
       {...rest}
     >
       {popup && <GlassPopupSurface popup={popup} />}

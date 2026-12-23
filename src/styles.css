@@ -14,6 +14,7 @@
 }
 
 :root {
+  color-scheme: dark;
   font-family: Inter, "Segoe UI", sans-serif;
   color: #f2f0ec;
   background: #000000;

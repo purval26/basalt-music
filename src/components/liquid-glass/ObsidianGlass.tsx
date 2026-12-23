@@ -161,18 +161,23 @@ export function ObsidianGlassButton({
   "aria-label"?: string;
 }) {
   const mode = useGlassMode();
+  const resolvedMaterial = active ? "tinted" : variant;
+  const tintedDefault =
+    resolvedMaterial === "tinted" && !/(^|\s)!?bg-/.test(className)
+      ? "bg-white/15 border border-white/20 text-white"
+      : "";
   if (mode === "liquid_glass") {
     return (
       <GlassButton
         type={type}
         size={size}
-        material={active ? "tinted" : variant}
+        material={resolvedMaterial}
         disabled={disabled}
         title={title}
         aria-label={ariaLabel}
         data-active={active ? "true" : undefined}
         onClick={onClick}
-        className={className}
+        className={`${tintedDefault} ${className}`.trim()}
       >
         {children}
       </GlassButton>
