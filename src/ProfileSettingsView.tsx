@@ -670,6 +670,39 @@ function CategoryRow({
   );
 }
 
+type UpdateCheckSnapshot = {
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt: string;
+  updateAvailable: boolean;
+};
+
+type BridgeStatusLite = {
+  spotifySpDcSet: boolean;
+  spotifyTokenReady: boolean;
+  monochromeSessionReady: boolean;
+  youtubeLoggedIn: boolean;
+  youtubeNeedsRelogin: boolean;
+  youtubeAccountName: string | null;
+  youtubeAccountEmail: string | null;
+  youtubeAccountAvatarUrl: string | null;
+};
+
+const settingsSessionCache: {
+  authStatus: BridgeStatusLite | null;
+  updateResult: UpdateCheckSnapshot | null;
+  effectiveDownloadDir: string;
+  defaultDownloadDir: string;
+} = {
+  authStatus: null,
+  updateResult: null,
+  effectiveDownloadDir: "",
+  defaultDownloadDir: "",
+};
+
 export function ProfileSettingsView({
   spatialEnabled,
   onToggleSpatial,
@@ -699,9 +732,9 @@ export function ProfileSettingsView({
   const [spatialCaps, setSpatialCaps] = useState<SpatialCapabilities | null>(null);
   const [liveNerdText, setLiveNerdText] = useState<string | null>(null);
   const [flacCacheStats, setFlacCacheStats] = useState<FlacCacheStatsLite | null>(null);
-  const [effectiveDownloadDir, setEffectiveDownloadDir] = useState<string>("");
-  const [defaultDownloadDir, setDefaultDownloadDir] = useState<string>("");
-  const [downloadPathDraft, setDownloadPathDraft] = useState<string>("");
+  const [effectiveDownloadDir, setEffectiveDownloadDir] = useState<string>(() => settingsSessionCache.effectiveDownloadDir);
+  const [defaultDownloadDir, setDefaultDownloadDir] = useState<string>(() => settingsSessionCache.defaultDownloadDir);
+  const [downloadPathDraft, setDownloadPathDraft] = useState<string>(() => settings.downloadLocation || settingsSessionCache.effectiveDownloadDir);
   const [downloadPathSaving, setDownloadPathSaving] = useState(false);
 
   const [pendingLosslessTier, setPendingLosslessTier] = useState<null | "lossless" | "hi_res">(null);
@@ -733,20 +766,11 @@ export function ProfileSettingsView({
     outputChannels: number;
     formattedReport: string;
   };
-  type UpdateCheckSnapshot = {
-    currentVersion: string;
-    latestVersion: string;
-    releaseName: string;
-    releaseNotes: string;
-    releaseUrl: string;
-    publishedAt: string;
-    updateAvailable: boolean;
-  };
 
   const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsSnapshot | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckSnapshot | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckSnapshot | null>(() => settingsSessionCache.updateResult);
   const [updateLoading, setUpdateLoading] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [monochromeChallengeError, setMonochromeChallengeError] = useState<string | null>(null);
@@ -755,17 +779,7 @@ export function ProfileSettingsView({
   const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
-  type BridgeStatusLite = {
-    spotifySpDcSet: boolean;
-    spotifyTokenReady: boolean;
-    monochromeSessionReady: boolean;
-    youtubeLoggedIn: boolean;
-    youtubeNeedsRelogin: boolean;
-    youtubeAccountName: string | null;
-    youtubeAccountEmail: string | null;
-    youtubeAccountAvatarUrl: string | null;
-  };
-  const [authStatus, setAuthStatus] = useState<BridgeStatusLite | null>(null);
+  const [authStatus, setAuthStatus] = useState<BridgeStatusLite | null>(() => settingsSessionCache.authStatus);
   const [authBusy, setAuthBusy] = useState<
     null | "youtube" | "youtube_refresh" | "youtube_signout" | "monochrome" | "spotify"
   >(null);
@@ -779,7 +793,10 @@ export function ProfileSettingsView({
 
   const refreshAuthStatus = () => {
     void invoke<BridgeStatusLite>("get_auth_bridge_status")
-      .then(setAuthStatus)
+      .then((next) => {
+        settingsSessionCache.authStatus = next;
+        setAuthStatus(next);
+      })
       .catch(() => {});
   };
 
@@ -821,15 +838,22 @@ export function ProfileSettingsView({
   useEffect(() => {
     void hydrateObsidianSettingsFromBackend().then((res) => {
       if (!res) return;
+      settingsSessionCache.effectiveDownloadDir = res.effectiveDownloadDir;
+      settingsSessionCache.defaultDownloadDir = res.defaultDownloadDir;
       setSettings(res.settings);
       setEffectiveDownloadDir(res.effectiveDownloadDir);
       setDefaultDownloadDir(res.defaultDownloadDir);
       setDownloadPathDraft(res.settings.downloadLocation || res.effectiveDownloadDir);
     });
     // Quiet background update check for the hub's IMPORTANT banner
-    void invoke<UpdateCheckSnapshot>("check_github_update")
-      .then(setUpdateResult)
-      .catch(() => {});
+    if (!settingsSessionCache.updateResult) {
+      void invoke<UpdateCheckSnapshot>("check_github_update")
+        .then((next) => {
+          settingsSessionCache.updateResult = next;
+          setUpdateResult(next);
+        })
+        .catch(() => {});
+    }
   }, []);
 
   useEffect(() => {

@@ -210,6 +210,8 @@ function IconTrash({ size = 14 }: { size?: number }) {
   );
 }
 
+let localFoldersSessionCache: SavedLocalFolderSummary[] | null = null;
+
 export function LibraryScreen({
   activeSubTab,
   onSubTabChange,
@@ -257,7 +259,7 @@ export function LibraryScreen({
   const [folderFilter, setFolderFilter] = useState("");
 
   // Local folders persisted in <data_dir>/local_folders.json
-  const [localFolders, setLocalFolders] = useState<SavedLocalFolderSummary[]>([]);
+  const [localFolders, setLocalFolders] = useState<SavedLocalFolderSummary[]>(() => localFoldersSessionCache ?? []);
   const [localFoldersLoading, setLocalFoldersLoading] = useState(false);
 
   // Tag editor inside Local Folder detail
@@ -304,9 +306,10 @@ export function LibraryScreen({
   };
 
   const loadLocalFolders = async () => {
-    setLocalFoldersLoading(true);
+    if (localFoldersSessionCache === null) setLocalFoldersLoading(true);
     try {
       const list = await invoke<SavedLocalFolderSummary[]>("list_local_music_folders");
+      localFoldersSessionCache = list;
       setLocalFolders(list);
     } catch {
       // Ignore outside Tauri runtime
@@ -474,6 +477,7 @@ export function LibraryScreen({
       const updated = await invoke<SavedLocalFolderSummary[]>("add_local_music_folder", {
         folderPath: trimmed,
       });
+      localFoldersSessionCache = updated;
       setLocalFolders(updated);
       setShowAddFolderModal(false);
       setNewFolderPath("");
@@ -490,6 +494,7 @@ export function LibraryScreen({
       const updated = await invoke<SavedLocalFolderSummary[]>("add_local_music_folder", {
         folderPath,
       });
+      localFoldersSessionCache = updated;
       setLocalFolders(updated);
       if (openedFolder && openedFolder.path.toLowerCase() === folderPath.toLowerCase()) {
         const match = updated.find((f) => f.path.toLowerCase() === folderPath.toLowerCase());
@@ -506,6 +511,7 @@ export function LibraryScreen({
       const updated = await invoke<SavedLocalFolderSummary[]>("remove_local_music_folder", {
         folderPath,
       });
+      localFoldersSessionCache = updated;
       setLocalFolders(updated);
       if (openedFolder && openedFolder.path.toLowerCase() === folderPath.toLowerCase()) {
         setOpenedFolder(null);

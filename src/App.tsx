@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -212,6 +212,7 @@ export default function App() {
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("library");
   const [activeNav, setActiveNav] = useState<NavView>("home");
+  const mainStageRef = useRef<HTMLElement | null>(null);
   const [canvasEnabled, setCanvasEnabled] = useState(() => loadObsidianSettings().canvasEnabled !== false);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
   const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
@@ -409,14 +410,20 @@ export default function App() {
     void invoke("set_provider_config", { config: providerToggles });
   }, [providerToggles]);
 
+  useLayoutEffect(() => {
+    if (mainStageRef.current) {
+      mainStageRef.current.scrollTop = 0;
+    }
+  }, [activeNav]);
+
   useEffect(() => {
-    if (activeNav !== "search" || exploreSections.length > 0 || exploreLoading) return;
+    if (exploreSections.length > 0 || exploreLoading) return;
     setExploreLoading(true);
     void invoke<MoodGenreSection[]>("get_mood_and_genres")
       .then((sections) => setExploreSections(sections))
       .catch(() => {})
       .finally(() => setExploreLoading(false));
-  }, [activeNav, exploreSections.length, exploreLoading]);
+  }, [exploreSections.length, exploreLoading]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -1499,7 +1506,7 @@ export default function App() {
       </header>
 
       <div className="workspace-grid">
-        <main className="main-stage" onScroll={logContentScroll}>
+        <main ref={mainStageRef} className="main-stage" onScroll={logContentScroll}>
           {(commandError || snapshot.error) && (
             <div className="error-banner" role="alert">
               <span>{commandError || snapshot.error}</span>
