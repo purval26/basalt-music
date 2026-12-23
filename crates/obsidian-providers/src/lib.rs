@@ -1939,6 +1939,9 @@ pub use providers::youtube::{
     set_opus_streams_enabled as set_youtube_opus_enabled,
     set_page_id_override as set_youtube_page_id,
     set_po_token_override as set_youtube_po_token,
+    set_po_token_provider as set_youtube_po_token_provider,
     set_visitor_data_override as set_youtube_visitor_data,
     visitor_data_override as youtube_visitor_data,
+    PoTokenPair,
+    PoTokenProvider,
 };

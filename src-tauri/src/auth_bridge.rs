@@ -32,8 +32,9 @@ const SPOTIFY_UA: &str =
 const JNN_API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
 const JNN_REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
 const JNN_CREATE_URL: &str = "https://www.youtube.com/api/jnn/v1/Create";
-#[allow(dead_code)]
 const JNN_GENERATE_IT_URL: &str = "https://www.youtube.com/api/jnn/v1/GenerateIT";
+const BOTGUARD_MINT_TIMEOUT_SECS: u64 = 8;
+const JNN_EXPIRY_SAFETY_MARGIN_MS: u64 = 10 * 60_000;
 const BOTGUARD_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
@@ -302,7 +303,17 @@ pub struct AuthBridgeState {
     monochrome_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
     po_token_cache: Arc<RwLock<HashMap<String, PoTokenEntry>>>,
     manual_po_token: Arc<RwLock<Option<String>>>,
-    po_token_pending: Arc<Mutex<Option<oneshot::Sender<Result<String, String>>>>>,
+    botguard_session: Arc<Mutex<Option<BotGuardSessionState>>>,
+    botguard_ready_tx: Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>>,
+    botguard_mints: Arc<Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>>,
+    botguard_seq: Arc<std::sync::atomic::AtomicU64>,
+}
+
+struct BotGuardSessionState {
+    visitor_data: String,
+    session_po_token: String,
+    expires_at_ms: u64,
+    is_dead: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1163,27 +1174,23 @@ impl AuthBridgeState {
         }
     }
 
-    pub async fn mint_po_token(
+    async fn ensure_warm_botguard_session(
         &self,
         app: &AppHandle,
-        visitor_data: &str,
-    ) -> Result<String, String> {
-        let visitor = visitor_data.trim();
+        visitor: &str,
+    ) -> Result<(String, bool), String> {
         let now = now_ms();
-        if !visitor.is_empty() {
-            if let Ok(cache) = self.po_token_cache.read() {
-                if let Some(hit) = cache.get(visitor) {
-                    if now.saturating_sub(hit.minted_at_ms) < POTOKEN_TTL_MS {
-                        return Ok(hit.token.clone());
-                    }
+        {
+            let guard = self.botguard_session.lock().await;
+            if let Some(session) = guard.as_ref() {
+                if is_botguard_session_reusable(session, visitor, now)
+                    && app.get_webview_window(POTOKEN_WINDOW).is_some()
+                {
+                    return Ok((session.session_po_token.clone(), false));
                 }
             }
         }
-        if let Some(manual) = self.manual_po_token.read().ok().and_then(|g| g.clone()) {
-            return Ok(manual);
-        }
 
-        // Probe YouTube BotGuard JNN Create endpoint (mirrors ObsidianPoTokenBridge.kt).
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
             .build()
@@ -1191,81 +1198,136 @@ impl AuthBridgeState {
         let jnn_body = jnn_post(&client, JNN_CREATE_URL, &format!(r#"["{JNN_REQUEST_KEY}"]"#)).await?;
         let jnn_challenge_json = parse_jnn_challenge_payload(&jnn_body)?;
 
-        let (tx, rx) = oneshot::channel();
+        let (ready_tx, ready_rx) = oneshot::channel();
         {
-            let mut pending = self.po_token_pending.lock().await;
-            *pending = Some(tx);
+            let mut slot = self.botguard_ready_tx.lock().await;
+            *slot = Some(ready_tx);
         }
 
         if let Some(existing) = app.get_webview_window(POTOKEN_WINDOW) {
             let _ = existing.close();
         }
 
+        let harness_html = botguard_harness_html(&jnn_challenge_json);
         let init_script = format!(
-            r#"(function () {{
-  window.__obsidianJnnChallenge = {jnn_challenge_json};
-  if (window.__obsidianPoHook) return;
-  window.__obsidianPoHook = true;
-  var report = function (pot) {{
-    if (pot && String(pot).length > 20) {{
-      location.href = "https://{CALLBACK_HOST}/potoken?token=" + encodeURIComponent(String(pot));
-    }}
-  }};
-  var origFetch = window.fetch;
-  if (origFetch) {{
-    window.fetch = function (input) {{
-      var u = String((input && input.url) ? input.url : input || "");
-      try {{
-        var m = u.match(/[?&]pot=([^&]+)/);
-        if (m && m[1]) report(decodeURIComponent(m[1]));
-      }} catch (e) {{}}
-      return origFetch.apply(this, arguments);
-    }};
-  }}
-}})();"#
+            "document.open();document.write({});document.close();",
+            serde_json::to_string(&harness_html).map_err(|e| e.to_string())?
         );
 
         let state_cb = self.clone();
-        let visitor_owned = visitor.to_owned();
+        let app_cb = app.clone();
         let target_url: url::Url = "https://www.youtube.com/"
             .parse()
             .map_err(|e| format!("Invalid YouTube URL: {e}"))?;
 
-        let _win = WebviewWindowBuilder::new(app, POTOKEN_WINDOW, WebviewUrl::External(target_url))
+        let win = WebviewWindowBuilder::new(app, POTOKEN_WINDOW, WebviewUrl::External(target_url))
             .title("BotGuard PoToken Bridge")
             .inner_size(640.0, 480.0)
             .visible(false)
             .skip_taskbar(true)
             .initialization_script(&init_script)
             .on_navigation(move |nav_url| {
-                if nav_url.host_str() == Some(CALLBACK_HOST) && nav_url.path() == "/potoken" {
-                    if let Some((_, tok)) = nav_url.query_pairs().find(|(k, _)| k == "token") {
-                        let token_str = tok.into_owned();
-                        let st = state_cb.clone();
-                        let key = if visitor_owned.is_empty() {
-                            "default".to_owned()
-                        } else {
-                            visitor_owned.clone()
-                        };
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(mut cache) = st.po_token_cache.write() {
-                                if cache.len() >= POTOKEN_MAX_CACHE {
-                                    cache.clear();
+                if nav_url.host_str() != Some(CALLBACK_HOST) {
+                    return true;
+                }
+                let path = nav_url.path();
+                if path == "/botguard/snapshot" {
+                    let response_str = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "data")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let st = state_cb.clone();
+                    let app_inner = app_cb.clone();
+                    let http = client.clone();
+                    tauri::async_runtime::spawn(async move {
+                        match jnn_generate_it(&http, &response_str).await {
+                            Ok((u8_literal, ttl_sec)) => {
+                                let safe_ttl_ms = (ttl_sec.saturating_mul(1000))
+                                    .saturating_sub(JNN_EXPIRY_SAFETY_MARGIN_MS)
+                                    .max(60_000);
+                                if let Some(guard) = st.botguard_session.lock().await.as_mut() {
+                                    guard.expires_at_ms = now_ms().saturating_add(safe_ttl_ms);
                                 }
-                                cache.insert(
-                                    key.clone(),
-                                    PoTokenEntry {
-                                        token: token_str.clone(),
-                                        visitor_data: key,
-                                        minted_at_ms: now_ms(),
-                                    },
+                                let eval_js = format!(
+                                    r#"(function(){{try{{var tokenBytes={u8_literal};obsidianBuildMinter(window.__obsSignalOutput,tokenBytes).then(function(){{location.href="https://{CALLBACK_HOST}/botguard/ready";}}).catch(function(err){{location.href="https://{CALLBACK_HOST}/botguard/init-err?msg="+encodeURIComponent(String(err));}});}}catch(e){{location.href="https://{CALLBACK_HOST}/botguard/init-err?msg="+encodeURIComponent(String(e));}}}})();"#
                                 );
+                                if let Some(w) = app_inner.get_webview_window(POTOKEN_WINDOW) {
+                                    let _ = w.eval(&eval_js);
+                                }
                             }
-                            if let Some(tx) = st.po_token_pending.lock().await.take() {
-                                let _ = tx.send(Ok(token_str));
+                            Err(err) => {
+                                if let Some(tx) = st.botguard_ready_tx.lock().await.take() {
+                                    let _ = tx.send(Err(err));
+                                }
                             }
-                        });
-                    }
+                        }
+                    });
+                    return false;
+                }
+                if path == "/botguard/ready" {
+                    let st = state_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(tx) = st.botguard_ready_tx.lock().await.take() {
+                            let _ = tx.send(Ok(()));
+                        }
+                    });
+                    return false;
+                }
+                if path == "/botguard/init-err" {
+                    let msg = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "msg")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_else(|| "BotGuard init error".to_owned());
+                    let st = state_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(s) = st.botguard_session.lock().await.as_mut() {
+                            s.is_dead = true;
+                        }
+                        if let Some(tx) = st.botguard_ready_tx.lock().await.take() {
+                            let _ = tx.send(Err(msg));
+                        }
+                    });
+                    return false;
+                }
+                if path == "/botguard/mint-ok" {
+                    let key = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "key")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let raw = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "data")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let st = state_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let res = encode_po_token_bytes(&raw);
+                        if let Some(tx) = st.botguard_mints.lock().await.remove(&key) {
+                            let _ = tx.send(res);
+                        }
+                    });
+                    return false;
+                }
+                if path == "/botguard/mint-err" {
+                    let key = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "key")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let msg = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "msg")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_else(|| "BotGuard mint error".to_owned());
+                    let st = state_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(tx) = st.botguard_mints.lock().await.remove(&key) {
+                            let _ = tx.send(Err(msg));
+                        }
+                    });
                     return false;
                 }
                 true
@@ -1273,23 +1335,309 @@ impl AuthBridgeState {
             .build()
             .map_err(|e| format!("Failed to create PoToken WebView2 auth bridge: {e}"))?;
 
-        let result = tokio::time::timeout(Duration::from_secs(HARVEST_TIMEOUT_SECS), rx).await;
-        if let Some(w) = app.get_webview_window(POTOKEN_WINDOW) {
-            let _ = w.close();
+        {
+            let mut guard = self.botguard_session.lock().await;
+            *guard = Some(BotGuardSessionState {
+                visitor_data: visitor.to_owned(),
+                session_po_token: String::new(),
+                expires_at_ms: now_ms().saturating_add(POTOKEN_TTL_MS),
+                is_dead: false,
+            });
         }
-        match result {
-            Ok(Ok(Ok(tok))) => {
-                obsidian_providers::set_youtube_po_token(Some(tok.clone()));
-                Ok(tok)
+
+        match tokio::time::timeout(Duration::from_secs(HARVEST_TIMEOUT_SECS), ready_rx).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => {
+                let _ = win.close();
+                if let Some(s) = self.botguard_session.lock().await.as_mut() {
+                    s.is_dead = true;
+                }
+                return Err(e);
             }
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => Err("PoToken bridge channel closed".to_owned()),
+            Ok(Err(_)) => {
+                let _ = win.close();
+                return Err("BotGuard init channel closed".to_owned());
+            }
             Err(_) => {
-                let _ = self.po_token_pending.lock().await.take();
-                Err("PoToken mint timed out (you can also set a manual PoToken)".to_owned())
+                let _ = self.botguard_ready_tx.lock().await.take();
+                let _ = win.close();
+                if let Some(s) = self.botguard_session.lock().await.as_mut() {
+                    s.is_dead = true;
+                }
+                return Err("BotGuard session init timed out".to_owned());
+            }
+        }
+
+        let session_pot = match self.mint_token_on_warm_window(app, visitor).await {
+            Ok(tok) => tok,
+            Err(e) => {
+                let _ = win.close();
+                if let Some(s) = self.botguard_session.lock().await.as_mut() {
+                    s.is_dead = true;
+                }
+                return Err(e);
+            }
+        };
+        if let Some(s) = self.botguard_session.lock().await.as_mut() {
+            s.session_po_token = session_pot.clone();
+        }
+        Ok((session_pot, true))
+    }
+
+    async fn mint_token_on_warm_window(
+        &self,
+        app: &AppHandle,
+        identifier: &str,
+    ) -> Result<String, String> {
+        let win = app
+            .get_webview_window(POTOKEN_WINDOW)
+            .ok_or_else(|| "BotGuard session window is not open".to_owned())?;
+        let req_key = self
+            .botguard_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_string();
+        let (tx, rx) = oneshot::channel();
+        self.botguard_mints
+            .lock()
+            .await
+            .insert(req_key.clone(), tx);
+        let u8_id = to_js_uint8_array(identifier.as_bytes());
+        let eval_js = format!(
+            r#"(function(){{var key="{req_key}";try{{obsidianMintToken({u8_id}).then(function(u8){{location.href="https://{CALLBACK_HOST}/botguard/mint-ok?key="+encodeURIComponent(key)+"&data="+encodeURIComponent(u8.join(","));}}).catch(function(err){{location.href="https://{CALLBACK_HOST}/botguard/mint-err?key="+encodeURIComponent(key)+"&msg="+encodeURIComponent(String(err));}});}}catch(e){{location.href="https://{CALLBACK_HOST}/botguard/mint-err?key="+encodeURIComponent(key)+"&msg="+encodeURIComponent(String(e));}}}})();"#
+        );
+        win.eval(&eval_js)
+            .map_err(|e| format!("Failed to evaluate BotGuard minter JS: {e}"))?;
+        match tokio::time::timeout(Duration::from_secs(BOTGUARD_MINT_TIMEOUT_SECS), rx).await {
+            Ok(Ok(Ok(tok))) => Ok(tok),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("BotGuard mint channel closed".to_owned()),
+            Err(_) => {
+                self.botguard_mints.lock().await.remove(&req_key);
+                if let Some(s) = self.botguard_session.lock().await.as_mut() {
+                    s.is_dead = true;
+                }
+                Err("BotGuard mint timed out".to_owned())
             }
         }
     }
+
+    pub async fn mint_po_token_pair(
+        &self,
+        app: &AppHandle,
+        video_id: &str,
+        visitor_data: &str,
+    ) -> Result<obsidian_providers::PoTokenPair, String> {
+        let visitor = visitor_data.trim();
+        if visitor.is_empty() {
+            return Err("Missing visitorData for PoToken mint".to_owned());
+        }
+        let target_id = if video_id.trim().is_empty() {
+            visitor
+        } else {
+            video_id.trim()
+        };
+        if let Some(manual) = self.manual_po_token.read().ok().and_then(|g| g.clone()) {
+            return Ok(obsidian_providers::PoTokenPair {
+                visitor_data: visitor.to_owned(),
+                session_po_token: manual.clone(),
+                content_po_token: manual,
+            });
+        }
+        let cache_key = format!("{visitor}|{target_id}");
+        let now = now_ms();
+        if let Ok(cache) = self.po_token_cache.read() {
+            if let Some(hit) = cache.get(&cache_key) {
+                if now.saturating_sub(hit.minted_at_ms) < POTOKEN_TTL_MS {
+                    return Ok(obsidian_providers::PoTokenPair {
+                        visitor_data: visitor.to_owned(),
+                        session_po_token: hit.token.clone(),
+                        content_po_token: hit.token.clone(),
+                    });
+                }
+            }
+        }
+
+        let (session_pot, recreated) = self.ensure_warm_botguard_session(app, visitor).await?;
+        let content_pot = if target_id == visitor {
+            session_pot.clone()
+        } else {
+            match self.mint_token_on_warm_window(app, target_id).await {
+                Ok(tok) => tok,
+                Err(_) if !recreated => {
+                    if let Some(s) = self.botguard_session.lock().await.as_mut() {
+                        s.is_dead = true;
+                    }
+                    let (new_session_pot, _) =
+                        self.ensure_warm_botguard_session(app, visitor).await?;
+                    if target_id == visitor {
+                        new_session_pot
+                    } else {
+                        self.mint_token_on_warm_window(app, target_id).await?
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        };
+
+        if let Ok(mut cache) = self.po_token_cache.write() {
+            if cache.len() >= POTOKEN_MAX_CACHE {
+                cache.clear();
+            }
+            cache.insert(
+                cache_key,
+                PoTokenEntry {
+                    token: content_pot.clone(),
+                    visitor_data: visitor.to_owned(),
+                    minted_at_ms: now_ms(),
+                },
+            );
+        }
+        obsidian_providers::set_youtube_po_token(Some(session_pot.clone()));
+        Ok(obsidian_providers::PoTokenPair {
+            visitor_data: visitor.to_owned(),
+            session_po_token: session_pot,
+            content_po_token: content_pot,
+        })
+    }
+
+    pub async fn mint_po_token(
+        &self,
+        app: &AppHandle,
+        visitor_data: &str,
+    ) -> Result<String, String> {
+        let pair = self
+            .mint_po_token_pair(app, visitor_data, visitor_data)
+            .await?;
+        Ok(pair.session_po_token)
+    }
+}
+
+pub struct DesktopPoTokenProvider {
+    app: AppHandle,
+    auth: AuthBridgeState,
+}
+
+impl DesktopPoTokenProvider {
+    #[allow(dead_code)]
+    pub fn new(app: AppHandle, auth: AuthBridgeState) -> Self {
+        Self { app, auth }
+    }
+}
+
+impl obsidian_providers::PoTokenProvider for DesktopPoTokenProvider {
+    fn get_po_token<'a>(
+        &'a self,
+        video_id: &'a str,
+        visitor_data: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<obsidian_providers::PoTokenPair>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.auth
+                .mint_po_token_pair(&self.app, video_id, visitor_data)
+                .await
+                .ok()
+        })
+    }
+}
+
+fn is_botguard_session_reusable(
+    session: &BotGuardSessionState,
+    visitor: &str,
+    now_ms: u64,
+) -> bool {
+    !session.is_dead
+        && !session.session_po_token.is_empty()
+        && session.visitor_data == visitor
+        && now_ms < session.expires_at_ms
+}
+
+fn botguard_harness_html(challenge_json: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><script>
+var __obsMinterFn = null;
+var __obsChallenge = {challenge_json};
+
+function obsidianInitBotGuard(challenge) {{
+  var code = challenge && challenge.interpreter && challenge.interpreter.safeScript;
+  if (!code) {{
+    return Promise.reject(new Error("Missing BotGuard VM interpreter script"));
+  }}
+  new Function(code)();
+  var vm = window[challenge.globalName];
+  if (!vm || typeof vm.a !== "function") {{
+    return Promise.reject(new Error("BotGuard VM entry not found"));
+  }}
+  var signalOutput = [];
+  return new Promise(function(resolve, reject) {{
+    var snapshotFn = null;
+    try {{
+      vm.a(challenge.program, function(asyncSnapshot) {{
+        snapshotFn = asyncSnapshot;
+      }}, true, undefined, function() {{}}, [[], []]);
+    }} catch (e) {{
+      reject(e);
+      return;
+    }}
+    var ticks = 0;
+    var timer = setInterval(function() {{
+      if (snapshotFn) {{
+        clearInterval(timer);
+        try {{
+          snapshotFn(function(response) {{
+            resolve({{ signalOutput: signalOutput, botguardResponse: response }});
+          }}, [undefined, undefined, signalOutput, undefined]);
+        }} catch (err) {{
+          reject(err);
+        }}
+      }} else if (++ticks > 8000) {{
+        clearInterval(timer);
+        reject(new Error("Timed out waiting for BotGuard snapshot callback"));
+      }}
+    }}, 1);
+  }});
+}}
+
+async function obsidianBuildMinter(signalOutput, integrityBytes) {{
+  var factory = signalOutput && signalOutput[0];
+  if (typeof factory !== "function") {{
+    throw new Error("Missing PoToken minter factory");
+  }}
+  var res = factory(integrityBytes);
+  var minter = (res && typeof res.then === "function") ? await res : res;
+  if (typeof minter !== "function") {{
+    throw new Error("Invalid PoToken minter callback");
+  }}
+  __obsMinterFn = minter;
+}}
+
+async function obsidianMintToken(identifierBytes) {{
+  if (typeof __obsMinterFn !== "function") {{
+    throw new Error("PoToken minter is not initialized");
+  }}
+  var out = __obsMinterFn(identifierBytes);
+  var bytes = (out && typeof out.then === "function") ? await out : out;
+  if (!(bytes instanceof Uint8Array)) {{
+    throw new Error("PoToken minter returned non-Uint8Array");
+  }}
+  return bytes;
+}}
+
+window.addEventListener("DOMContentLoaded", function() {{
+  try {{
+    obsidianInitBotGuard(__obsChallenge).then(function(res) {{
+      window.__obsSignalOutput = res.signalOutput;
+      location.href = "https://{CALLBACK_HOST}/botguard/snapshot?data=" + encodeURIComponent(String(res.botguardResponse));
+    }}).catch(function(err) {{
+      location.href = "https://{CALLBACK_HOST}/botguard/init-err?msg=" + encodeURIComponent(String(err));
+    }});
+  }} catch (e) {{
+    location.href = "https://{CALLBACK_HOST}/botguard/init-err?msg=" + encodeURIComponent(String(e));
+  }}
+}});
+</script></head><body></body></html>"#
+    )
 }
 
 fn parse_spotify_payload(payload: &str) -> Result<CachedSpotifyToken, String> {

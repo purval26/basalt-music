@@ -18,6 +18,63 @@ pub fn po_token_override() -> Option<String> {
     po_token_slot().read().ok().and_then(|g| g.clone())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoTokenPair {
+    pub visitor_data: String,
+    pub session_po_token: String,
+    pub content_po_token: String,
+}
+
+pub trait PoTokenProvider: Send + Sync {
+    fn get_po_token<'a>(
+        &'a self,
+        video_id: &'a str,
+        visitor_data: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PoTokenPair>> + Send + 'a>>;
+}
+
+static PO_TOKEN_PROVIDER: OnceLock<RwLock<Option<std::sync::Arc<dyn PoTokenProvider>>>> =
+    OnceLock::new();
+
+fn po_token_provider_slot() -> &'static RwLock<Option<std::sync::Arc<dyn PoTokenProvider>>> {
+    PO_TOKEN_PROVIDER.get_or_init(|| RwLock::new(None))
+}
+
+/// Register or clear a dynamic PoToken provider (e.g. desktop BotGuard WebView2 minter).
+pub fn set_po_token_provider(provider: Option<std::sync::Arc<dyn PoTokenProvider>>) {
+    if let Ok(mut guard) = po_token_provider_slot().write() {
+        *guard = provider;
+    }
+}
+
+pub fn po_token_provider() -> Option<std::sync::Arc<dyn PoTokenProvider>> {
+    po_token_provider_slot().read().ok().and_then(|g| g.clone())
+}
+
+async fn resolve_active_po_token(
+    video_id: &str,
+    visitor_data: Option<&str>,
+    provider: Option<std::sync::Arc<dyn PoTokenProvider>>,
+) -> Option<String> {
+    if let Some(manual) = po_token_override() {
+        return Some(manual);
+    }
+    let (Some(prov), Some(visitor)) = (provider, visitor_data.filter(|v| !v.trim().is_empty()))
+    else {
+        return None;
+    };
+    if video_id.trim().is_empty() {
+        return None;
+    }
+    let pair = prov.get_po_token(video_id, visitor).await?;
+    let tok = if !pair.content_po_token.trim().is_empty() {
+        pair.content_po_token
+    } else {
+        pair.session_po_token
+    };
+    Some(tok).filter(|s| !s.trim().is_empty())
+}
+
 static OVERRIDE_YOUTUBE_COOKIE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static OVERRIDE_YOUTUBE_VISITOR_DATA: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static OVERRIDE_YOUTUBE_AUTH_USER: OnceLock<RwLock<Option<String>>> = OnceLock::new();
@@ -665,7 +722,8 @@ impl YouTubeProvider {
             body["racyCheckOk"] = Value::Bool(true);
         }
         if endpoint == "player" {
-            let active_po_token = po_token_override();
+            let active_po_token =
+                resolve_active_po_token(id, active_visitor.as_deref(), po_token_provider()).await;
             enrich_player_payload(&mut body, active_po_token.as_deref(), None);
         }
         let headers = media_headers(client);
@@ -1749,7 +1807,7 @@ impl MusicProvider for YouTubeProvider {
         }
         let now_ms = now_unix_ms();
         let has_session = cookie_override().is_some();
-        let po_token_available = po_token_override().is_some();
+        let po_token_available = po_token_override().is_some() || po_token_provider().is_some();
         let clients_to_try = if let Ok(health) = self.client_health.read() {
             if health.is_rate_limited(now_ms) {
                 return Err(ProviderError::Unavailable(
