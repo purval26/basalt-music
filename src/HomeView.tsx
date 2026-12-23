@@ -218,11 +218,16 @@ function deduplicateShelves(lists: HomeShelf[][]): HomeShelf[] {
   return out;
 }
 
-function classifyShelfLayout(shelf: HomeShelf, index: number, hasRemote: boolean): "quick_picks" | "hero" | "standard" {
+function classifyShelfLayout(shelf: HomeShelf): "quick_picks" | "hero" | "standard" {
   const titleLower = shelf.title.trim().toLowerCase();
   const idLower = shelf.id.trim().toLowerCase();
 
-  // Exact match to reference-android HomeScreen.kt:1011-1018
+  const isQuickPicks =
+    idLower === "shelf_quick_picks" ||
+    idLower === "quick_picks" ||
+    titleLower === "quick picks" ||
+    titleLower.includes("quick picks");
+
   const isHeroTitle =
     idLower === "recent" ||
     titleLower.includes("jump back in") ||
@@ -231,12 +236,6 @@ function classifyShelfLayout(shelf: HomeShelf, index: number, hasRemote: boolean
     titleLower.includes("today's hits") ||
     titleLower.includes("charts") ||
     titleLower.includes("trending");
-
-  const isQuickPicks =
-    idLower === "shelf_quick_picks" ||
-    titleLower === "quick picks" ||
-    titleLower.includes("quick picks") ||
-    (index === 0 && hasRemote && !isHeroTitle);
 
   if (isQuickPicks) return "quick_picks";
   if (isHeroTitle) return "hero";
@@ -808,14 +807,34 @@ export function HomeView({
     };
   }, [downloads, isOffline]);
 
-  // Deduplicated, non-repeating shelf list
+  // Keep Jump back in (#1) and Quick picks (#2) anchored on top, followed by On repeat & remote shelves
   const displayedShelves = useMemo(() => {
     if (filteredShelves !== null) return filteredShelves;
     const offlinePrefix = offlineDownloadsShelf ? [offlineDownloadsShelf] : [];
-    return deduplicateShelves([offlinePrefix, remoteShelves, shelves, extraShelves]);
-  }, [extraShelves, filteredShelves, offlineDownloadsShelf, remoteShelves, shelves]);
 
-  const hasRemote = remoteShelves.length > 0 || filteredShelves !== null;
+    const jumpBackInShelf = shelves.find(
+      (s) => s.id === "recent" || s.title.trim().toLowerCase().includes("jump back in"),
+    );
+    const remoteQuickPicks = remoteShelves.find(
+      (s) => s.id === "shelf_quick_picks" || s.title.trim().toLowerCase().includes("quick picks"),
+    );
+    const fallbackQuickPicks: HomeShelf | null =
+      !remoteQuickPicks && jumpBackInShelf && jumpBackInShelf.tracks.length > 0
+        ? {
+            id: "quick_picks",
+            title: "Quick picks",
+            subtitle: "Listen now",
+            tracks: jumpBackInShelf.tracks.slice(0, 12),
+          }
+        : null;
+
+    const pinnedTop: HomeShelf[] = [
+      ...(jumpBackInShelf ? [jumpBackInShelf] : []),
+      ...(remoteQuickPicks ? [remoteQuickPicks] : fallbackQuickPicks ? [fallbackQuickPicks] : []),
+    ];
+
+    return deduplicateShelves([offlinePrefix, pinnedTop, shelves, remoteShelves, extraShelves]);
+  }, [extraShelves, filteredShelves, offlineDownloadsShelf, remoteShelves, shelves]);
 
   return (
     <div className="home-ref">
@@ -1022,7 +1041,7 @@ export function HomeView({
 
       {/* Dynamic Shelves matching reference-android HomeScreen.kt */}
       {displayedShelves.map((shelf, shelfIndex) => {
-        const layout = classifyShelfLayout(shelf, shelfIndex, hasRemote);
+        const layout = classifyShelfLayout(shelf);
 
         if (layout === "quick_picks") {
           const columns = chunkIntoFours(shelf.tracks);
