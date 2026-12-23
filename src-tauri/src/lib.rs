@@ -4183,7 +4183,7 @@ struct DiagnosticsReport {
     download_count: usize,
     flac_cache: FlacCacheStats,
     output_sample_rate: u32,
-    output_channels: u16,
+    output_channels: usize,
     formatted_report: String,
 }
 
@@ -4206,7 +4206,7 @@ fn export_app_backup(
     profiles: State<'_, DspProfilesState>,
     audio: State<'_, AudioEngine>,
 ) -> Result<String, String> {
-    let playlists = db.get_playlists().map_err(|e| e.to_string())?;
+    let playlists = db.list_playlists().map_err(|e| e.to_string())?;
     let mut backup_playlists = Vec::with_capacity(playlists.len());
     for pl in playlists {
         let tracks = db.get_playlist_tracks(pl.id).unwrap_or_default();
@@ -4260,7 +4260,7 @@ fn import_app_backup(
 ) -> Result<AppBackupImportSummary, String> {
     let parsed: AppBackupPayload =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid backup JSON: {e}"))?;
-    let existing = db.get_playlists().unwrap_or_default();
+    let existing = db.list_playlists().unwrap_or_default();
     let mut playlists_restored = 0usize;
     let mut tracks_restored = 0usize;
     for pl in parsed.playlists {
@@ -4337,7 +4337,7 @@ fn get_diagnostics_report(
         }
     }
     let auth_status = auth.status(mono_ready);
-    let playlist_count = db.get_playlists().map(|v| v.len()).unwrap_or(0);
+    let playlist_count = db.list_playlists().map(|v| v.len()).unwrap_or(0);
     let history_count = db.get_recent_history(1000).map(|v| v.len()).unwrap_or(0);
     let download_count = db.list_downloads().map(|v| v.len()).unwrap_or(0);
     let flac_cache = cache.stats();
