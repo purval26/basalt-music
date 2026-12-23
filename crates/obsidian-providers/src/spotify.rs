@@ -775,6 +775,84 @@ mod tests {
         };
         assert!(select_best_youtube_match(&track, vec![wrong_artist]).is_none());
     }
+
+    #[test]
+    fn select_best_youtube_match_rejects_preview_wrong_script_and_remix_alone() {
+        use crate::{SourceKind, TrackCandidate};
+
+        let track = ScrapedTrack {
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            spotify_uri: None,
+            thumbnail_url: None,
+        };
+        let preview = TrackCandidate {
+            id: "prev1234567".into(),
+            title: "Blinding Lights (30s Preview)".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 30_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "prev1234567".into(),
+            video_id: Some("prev1234567".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        let wrong_script = TrackCandidate {
+            id: "cyr12345678".into(),
+            title: "Blinding Lights привет".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "cyr12345678".into(),
+            video_id: Some("cyr12345678".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        let remix = TrackCandidate {
+            id: "rmx12345678".into(),
+            title: "Blinding Lights (Remix)".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "rmx12345678".into(),
+            video_id: Some("rmx12345678".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+
+        assert!(select_best_youtube_match(&track, vec![preview]).is_none());
+        assert!(select_best_youtube_match(&track, vec![wrong_script]).is_none());
+        assert!(select_best_youtube_match(&track, vec![remix]).is_none());
+    }
+
+    #[test]
+    fn select_best_youtube_match_allows_genuinely_short_track() {
+        use crate::{SourceKind, TrackCandidate};
+
+        let short_track = ScrapedTrack {
+            title: "Interlude".into(),
+            artist: "Test Artist".into(),
+            duration_ms: 32_000,
+            spotify_uri: None,
+            thumbnail_url: None,
+        };
+        let short_candidate = TrackCandidate {
+            id: "short123456".into(),
+            title: "Interlude".into(),
+            artist: "Test Artist".into(),
+            duration_ms: 30_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "short123456".into(),
+            video_id: Some("short123456".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+
+        let picked = select_best_youtube_match(&short_track, vec![short_candidate])
+            .expect("should allow genuinely short track when target is <= 45s");
+        assert_eq!(picked.id, "short123456");
+    }
 }
 
 fn symmetric_token_overlap(a: &str, b: &str) -> f64 {

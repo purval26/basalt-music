@@ -640,19 +640,6 @@ fn fold_match_text(input: &str) -> String {
     out
 }
 
-fn titles_match(candidate_title: &str, expected_folded: &str) -> bool {
-    let item = fold_match_text(candidate_title);
-    if item == expected_folded {
-        return true;
-    }
-    if expected_folded.is_empty() {
-        return false;
-    }
-    item.starts_with(&format!("{expected_folded} "))
-        || item.ends_with(&format!(" {expected_folded}"))
-        || item.contains(&format!(" {expected_folded} "))
-}
-
 fn source_rank(kind: SourceKind) -> u8 {
     match kind {
         SourceKind::Addon => 0,
@@ -1825,11 +1812,24 @@ mod tests {
     }
     #[test]
     fn folds_diacritics_and_ranks_addon_first() {
-        let expected = fold_match_text("São Paulo");
-        assert!(titles_match("Sao Paulo", &expected));
-        assert!(titles_match("São Paulo (feat. Anitta)", &expected));
-        assert!(titles_match("The Weeknd - Sao Paulo (Official)", &expected));
-        assert!(!titles_match("Something Else", &expected));
+        let target = TrackCandidate {
+            title: "São Paulo".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            ..Default::default()
+        };
+        let make = |title: &str| TrackCandidate {
+            title: title.into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::Monochrome,
+            ..Default::default()
+        };
+        assert!(matcher::score_candidate(&make("Sao Paulo"), &target).is_some());
+        assert!(matcher::score_candidate(&make("São Paulo (feat. Anitta)"), &target).is_some());
+        assert!(matcher::score_candidate(&make("The Weeknd - Sao Paulo (Official)"), &target).is_some());
+        assert!(matcher::score_candidate(&make("Something Else"), &target).is_none());
         assert!(source_rank(SourceKind::Addon) < source_rank(SourceKind::Monochrome));
         assert!(source_rank(SourceKind::Monochrome) < source_rank(SourceKind::JioSaavn));
         assert!(source_rank(SourceKind::JioSaavn) < source_rank(SourceKind::YouTube));
