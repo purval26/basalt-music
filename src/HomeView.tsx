@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type WheelEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { TrackArt } from "./TrackArt";
-import { IconMusicNote, IconPlay, IconSearch, IconUser } from "./Icons";
+import { IconPlay, IconSearch, IconUser } from "./Icons";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
-  ObsidianGlassSearch,
-  ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
+import obsidianLogoAnimated from "./assets/logo_animated.webp";
 
 type HistoryTrack = {
   video_id: string;
@@ -220,9 +219,12 @@ export function HomeView({
   const [filteredShelves, setFilteredShelves] = useState<HomeShelf[] | null>(null);
   const [continuationToken, setContinuationToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [categoryLoading, setCategoryLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const [quickQuery, setQuickQuery] = useState("");
+  const categoryRequestId = useRef(0);
+  const chipsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [ytAccount, setYtAccount] = useState<{
     youtubeLoggedIn: boolean;
@@ -230,15 +232,21 @@ export function HomeView({
     youtubeAccountAvatarUrl: string | null;
   } | null>(null);
 
-  const loadInitialHome = () => {
-    setLoading(true);
+  const loadInitialHome = (isManualRefresh = false) => {
+    categoryRequestId.current += 1;
+    setCategoryLoading(false);
+    if (isManualRefresh) setRefreshing(true);
+    else setLoading(true);
     setFilteredShelves(null);
     setExtraShelves([]);
     setSelectedCategory("All");
     let settled = 0;
     const done = () => {
       settled += 1;
-      if (settled >= 2) setLoading(false);
+      if (settled >= 2) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     };
 
     invoke<HomeShelf[]>("get_home_shelves")
@@ -259,7 +267,7 @@ export function HomeView({
 
   useEffect(() => {
     let active = true;
-    loadInitialHome();
+    loadInitialHome(false);
     invoke<{
       youtubeLoggedIn: boolean;
       youtubeAccountName: string | null;
@@ -297,6 +305,104 @@ export function HomeView({
       .finally(() => setLoadingMore(false));
   };
 
+  const handleSelectCategory = (name: string) => {
+    const reqId = ++categoryRequestId.current;
+    if (name === selectedCategory && name !== "All") {
+      setSelectedCategory("All");
+      setFilteredShelves(null);
+      setCategoryLoading(false);
+      return;
+    }
+    setSelectedCategory(name);
+    if (name === "All") {
+      setFilteredShelves(null);
+      setCategoryLoading(false);
+      return;
+    }
+    const chip = remoteChips.find((c) => c.title === name);
+    if (chip?.params) {
+      setCategoryLoading(true);
+      void invoke<RemoteHomePage>("get_remote_home_page", {
+        params: chip.params,
+        continuation: null,
+      })
+        .then((page) => {
+          if (categoryRequestId.current !== reqId) return;
+          setFilteredShelves(mapRemoteSections(page));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (categoryRequestId.current === reqId) setCategoryLoading(false);
+        });
+      return;
+    }
+    const found = HOME_CATEGORIES.find((c) => c.name === name);
+    if (!found?.query) return;
+    setCategoryLoading(true);
+    void invoke<{
+      results: Array<{
+        id: string;
+        title: string;
+        artist: string;
+        source_kind: string;
+        provider_id: string;
+        video_id?: string | null;
+        thumbnail_url?: string | null;
+      }>;
+    }>("search_tracks", {
+      query: found.query,
+      filter: "songs",
+      continuationToken: null,
+    })
+      .then((page) => {
+        if (categoryRequestId.current !== reqId) return;
+        const tracks: HistoryTrack[] = (page.results ?? [])
+          .slice(0, 16)
+          .map((item) => ({
+            video_id: item.video_id || item.provider_id || item.id,
+            title: item.title,
+            uploader: item.artist,
+            thumbnail_url: item.thumbnail_url ?? "",
+            play_count: 1,
+            last_source: item.source_kind || "you_tube",
+            timestamp_ms: 0,
+          }));
+        setFilteredShelves(
+          tracks.length > 0
+            ? [
+                {
+                  id: `mood-${name.toLowerCase()}`,
+                  title: name,
+                  subtitle: "Mood mix",
+                  tracks,
+                },
+              ]
+            : [],
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (categoryRequestId.current === reqId) setCategoryLoading(false);
+      });
+  };
+
+  const handleChipsWheel = (e: WheelEvent<HTMLDivElement>) => {
+    const el = chipsScrollRef.current;
+    if (!el) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  };
+
+  const handleLogoClick = () => {
+    if (selectedCategory !== "All") {
+      handleSelectCategory("All");
+    }
+    const stage = document.querySelector(".main-stage");
+    if (stage) stage.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handlePlay = (track: HistoryTrack) => {
     if (track.last_source === "local") onPlayLocalFile(track.video_id);
     else onPlayTrack(track.video_id, track.title, track.uploader, track.last_source, track.thumbnail_url);
@@ -309,129 +415,123 @@ export function HomeView({
   const quickPickColumns = chunkIntoFours(recentTracks.slice(0, 12));
   const standardShelves = displayedShelves.slice(1);
   const appendedShelves = filteredShelves ? [] : extraShelves;
+  const categoryOptions =
+    remoteChips.length > 0
+      ? [{ title: "All", params: null }, ...remoteChips]
+      : HOME_CATEGORIES.map((c) => ({ title: c.name, params: null }));
 
   return (
     <div className="home-ref">
-      {/* Top Bar matching HomeScreen.kt: Dotted Obsidian Wordmark + Search + Refresh + Profile avatar */}
+      {/* Single-row sticky floating top bar matching HomeScreen.kt: Animated Logo + Inline Category Chips + Actions */}
       <header className="home-ref-topbar">
-        <div className="home-wordmark" aria-label="Obsidian">
-          <span className="home-wordmark-dot" />
-          <span className="home-wordmark-text">OBSIDIAN</span>
+        <button
+          type="button"
+          className="home-logo-btn"
+          onClick={handleLogoClick}
+          title="Obsidian Home"
+          aria-label="Obsidian Home"
+        >
+          <img
+            src={obsidianLogoAnimated}
+            alt="Obsidian"
+            className="home-logo-anim"
+            draggable={false}
+          />
+        </button>
+
+        <div className="home-chips-fog">
+          <div
+            ref={chipsScrollRef}
+            className="home-ref-chips"
+            role="tablist"
+            aria-label="Home categories"
+            onWheel={handleChipsWheel}
+          >
+            {categoryOptions.map((cat) => {
+              const isActive = selectedCategory === cat.title;
+              return (
+                <button
+                  key={cat.title}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`home-ref-chip${isActive ? " active" : ""}`}
+                  onClick={() => handleSelectCategory(cat.title)}
+                >
+                  {cat.title}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="home-ref-actions">
-          <ObsidianGlassSearch
-            label="Quick search"
-            placeholder="Search tracks, artists…"
-            className="w-72"
-            tempo="quick"
-            value={quickQuery}
-            onQueryChange={setQuickQuery}
-            onFallbackSubmit={(q) => { if (q) onGoSearch(q); }}
-            layers={[
-              {
-                value: "tracks",
-                label: "Tracks",
-                icon: <IconMusicNote size={15} />,
-                items: shelves.flatMap((s) => s.tracks).slice(0, 8).map((t) => ({
-                  value: t.video_id,
-                  label: t.title,
-                  description: t.uploader,
-                })),
-              },
-              {
-                value: "search",
-                label: "Search All",
-                icon: <IconSearch size={15} />,
-                items: [],
-              },
-            ]}
-            onAction={(item) => onGoSearch(item.label)}
-          />
           <ObsidianGlassButton
-            className="home-refresh-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0"
-            onClick={loadInitialHome}
-            title="Refresh Home"
+            className="home-header-icon-btn !h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0"
+            onClick={() => onGoSearch()}
+            title="Search (Ctrl+K)"
+            aria-label="Search"
+          >
+            <IconSearch size={16} />
+          </ObsidianGlassButton>
+          <ObsidianGlassButton
+            className="home-header-icon-btn home-refresh-btn !h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0"
+            onClick={() => loadInitialHome(true)}
+            disabled={refreshing}
+            title={refreshing ? "Refreshing Home…" : "Refresh Home"}
             aria-label="Refresh Home shelves"
           >
-            ↻
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={`home-refresh-icon${refreshing || categoryLoading ? " spinning" : ""}`}
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
           </ObsidianGlassButton>
-          <ObsidianGlassButton
-            className="home-avatar-btn !h-9 !w-9 !min-w-0 !rounded-full !p-0 overflow-hidden"
-            onClick={onGoProfile}
-            title={
-              ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName
-                ? `${ytAccount.youtubeAccountName} — Profile & Settings`
-                : "Profile & Settings"
-            }
-            aria-label="Open Profile and Settings"
-          >
-            {ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountAvatarUrl ? (
-              <img
-                src={ytAccount.youtubeAccountAvatarUrl}
-                alt={ytAccount.youtubeAccountName || "Profile"}
-                referrerPolicy="no-referrer"
-                style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%", display: "block" }}
-              />
-            ) : ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName ? (
-              <span style={{ fontWeight: 600, fontSize: 13 }}>
-                {ytAccount.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"}
-              </span>
-            ) : (
-              <IconUser size={16} />
+          <div className="home-avatar-wrap">
+            <ObsidianGlassButton
+              className="home-avatar-btn !h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0 overflow-hidden"
+              onClick={onGoProfile}
+              title={
+                ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName
+                  ? `${ytAccount.youtubeAccountName} — Profile & Settings`
+                  : "Sign in & Settings"
+              }
+              aria-label="Open Profile and Settings"
+            >
+              {ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountAvatarUrl ? (
+                <img
+                  src={ytAccount.youtubeAccountAvatarUrl}
+                  alt={ytAccount.youtubeAccountName || "Profile"}
+                  referrerPolicy="no-referrer"
+                  style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%", display: "block" }}
+                />
+              ) : ytAccount?.youtubeLoggedIn && ytAccount.youtubeAccountName ? (
+                <span style={{ fontWeight: 600, fontSize: 13 }}>
+                  {ytAccount.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"}
+                </span>
+              ) : (
+                <IconUser size={16} />
+              )}
+            </ObsidianGlassButton>
+            {ytAccount?.youtubeLoggedIn && (
+              <span className="home-avatar-status-dot" aria-hidden="true" />
             )}
-          </ObsidianGlassButton>
+          </div>
         </div>
       </header>
 
-      {/* HomeCategoryChips with Progressive Horizontal Edge Fog */}
-      <div className="home-chips-fog">
-        <div className="home-ref-chips" aria-label="Home categories">
-          <ObsidianGlassTabs<string>
-            aria-label="Home categories"
-            size="sm"
-            value={selectedCategory}
-            options={(remoteChips.length > 0
-              ? [{ title: "All", params: null }, ...remoteChips]
-              : HOME_CATEGORIES.map((c) => ({ title: c.name, params: null }))
-            ).map((cat) => ({
-              value: cat.title,
-              label: cat.title,
-            }))}
-            onValueChange={(name) => {
-              if (name === selectedCategory && name !== "All") {
-                setSelectedCategory("All");
-                setFilteredShelves(null);
-                return;
-              }
-              setSelectedCategory(name);
-              if (name === "All") {
-                setFilteredShelves(null);
-                return;
-              }
-              const chip = remoteChips.find((c) => c.title === name);
-              if (chip?.params) {
-                setLoading(true);
-                void invoke<RemoteHomePage>("get_remote_home_page", {
-                  params: chip.params,
-                  continuation: null,
-                })
-                  .then((page) => {
-                    setFilteredShelves(mapRemoteSections(page));
-                  })
-                  .catch(() => {})
-                  .finally(() => setLoading(false));
-                return;
-              }
-              const found = HOME_CATEGORIES.find((c) => c.name === name);
-              if (found?.query) onGoSearch(found.query);
-            }}
-          />
-        </div>
-      </div>
-
       {/* Loading Shimmer */}
-      {loading && displayedShelves.length === 0 && (
+      {(loading || (categoryLoading && displayedShelves.length === 0)) && (
         <LoadingShelfSkeleton />
       )}
 
