@@ -2306,6 +2306,19 @@ fn delete_playlist(playlist_id: i64, db: State<'_, Database>) -> Result<bool, St
 }
 
 #[tauri::command]
+fn rename_playlist(
+    playlist_id: i64,
+    new_name: String,
+    db: State<'_, Database>,
+) -> Result<bool, String> {
+    if new_name.trim().is_empty() {
+        return Err("Playlist name cannot be empty".to_owned());
+    }
+    db.rename_playlist(playlist_id, &new_name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn toggle_like(track: TrackInput, db: State<'_, Database>) -> Result<bool, String> {
     db.toggle_liked_song(&track).map_err(|e| e.to_string())
 }
@@ -2366,6 +2379,11 @@ fn remove_from_playlist(
 fn get_history(limit: Option<usize>, db: State<'_, Database>) -> Result<Vec<HistoryEntry>, String> {
     db.get_recent_history(limit.unwrap_or(50))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_history(db: State<'_, Database>) -> Result<usize, String> {
+    db.clear_history().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4575,11 +4593,13 @@ pub fn run() {
             get_playlists,
             create_playlist,
             delete_playlist,
+            rename_playlist,
             toggle_like,
             get_playlist_tracks,
             add_to_playlist,
             remove_from_playlist,
             get_history,
+            clear_history,
             add_search_history,
             get_search_history,
             remove_search_history,

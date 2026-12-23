@@ -17,6 +17,19 @@ import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView
 import { BottomNavigationDock } from "./components/BottomNavigationDock";
 import { EdgeBeatAura, type EdgeAuraMode } from "./components/EdgeBeatAura";
 import {
+  TrackContextMenu,
+  type ContextMenuTrack,
+  type TrackContextMenuState,
+} from "./components/TrackContextMenu";
+import {
+  PlaylistPickerDialog,
+  type PickerTrack,
+} from "./components/PlaylistPickerDialog";
+import {
+  HistoryDetailView,
+  PlaylistDetailView,
+} from "./components/LibraryViews";
+import {
   LiquidGlassDefs,
   useLiquidGlassPointer,
   type GlassMode,
@@ -68,7 +81,7 @@ type MoodGenre = { title: string; curatedTitle?: string; browseId: string; param
 type MoodGenreSection = { title: string; items: MoodGenre[] };
 type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
 type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
-type HistoryEntry = { video_id: string; title: string; uploader: string; play_count: number; last_source: string; timestamp_ms: number };
+type HistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url?: string; play_count: number; last_source: string; timestamp_ms: number };
 type SearchHistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url: string; timestamp_ms: number };
 type DownloadRecord = { video_id: string; title: string; artist: string; local_file_path: string | null; local_artwork_path: string | null; progress: number; status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED" };
 type SavedQueue = {
@@ -165,6 +178,8 @@ export default function App() {
   const suggestionRequestId = useRef(0);
   const lastSubmittedQuery = useRef("");
   const searchCache = useRef(new Map<string, SearchPage & { results: Candidate[] }>());
+  const [contextMenu, setContextMenu] = useState<TrackContextMenuState | null>(null);
+  const [pickerTrack, setPickerTrack] = useState<PickerTrack | null>(null);
   const [path, setPath] = useState("");
   const [nextPath, setNextPath] = useState("");
   const [crossfadeStyle, setCrossfadeStyle] = useState("equal_power");
@@ -245,7 +260,7 @@ export default function App() {
     try {
       const [pls, hist, sHist, dls] = await Promise.all([
         invoke<Playlist[]>("get_playlists"),
-        invoke<HistoryEntry[]>("get_history", { limit: 30 }),
+        invoke<HistoryEntry[]>("get_history", { limit: 200 }),
         invoke<SearchHistoryEntry[]>("get_search_history", { limit: 12 }),
         invoke<DownloadRecord[]>("list_downloads"),
       ]);
@@ -642,6 +657,174 @@ export default function App() {
     }
   }
 
+  async function shuffleEntityAll(detail: BrowseEntityDetail) {
+    if (detail.tracks.length === 0) return;
+    try {
+      const updated = await invoke<SavedQueue>("play_queue", {
+        candidates: detail.tracks,
+        startIndex: Math.floor(Math.random() * detail.tracks.length),
+        sourceType: detail.itemType.toUpperCase(),
+        sourceId: detail.browseId,
+        shuffle: true,
+        selectedRow: true,
+      });
+      setQueueSnapshot(updated);
+      setEntityError(null);
+    } catch (e) {
+      setEntityError(String(e));
+    }
+  }
+
+  async function saveEntityAsPlaylist(detail: BrowseEntityDetail) {
+    if (detail.tracks.length === 0) return;
+    setCommandError(null);
+    try {
+      const created = await invoke<Playlist>("create_playlist", { name: detail.title.trim() || "Saved Playlist" });
+      for (const track of detail.tracks) {
+        await invoke("add_to_playlist", { playlistId: created.id, track: toTrackInput(track) });
+      }
+      await refreshLibrary(created.id);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  }
+
+  async function downloadEntityAll(detail: BrowseEntityDetail) {
+    setCommandError(null);
+    try {
+      for (const track of detail.tracks.slice(0, 50)) {
+        await invoke("start_download", { candidate: track });
+      }
+      setLibraryTab("downloads");
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  }
+
+  const openContextMenuForTrack = (track: ContextMenuTrack, x: number, y: number) => {
+    setContextMenu({ track, x, y });
+  };
+
+  const addTrackToPlaylistById = async (playlistId: number, track: PickerTrack) => {
+    setCommandError(null);
+    const candidate: Candidate = {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album ?? "",
+      duration_ms: 0,
+      source_kind: track.source_kind,
+      provider_id: track.provider_id,
+      video_id: track.video_id,
+      thumbnail_url: track.thumbnail_url ?? null,
+    };
+    await invoke("add_to_playlist", { playlistId, track: toTrackInput(candidate) });
+    await refreshLibrary(playlistId);
+  };
+
+  const createPlaylistAndAddTrack = async (name: string, track: PickerTrack) => {
+    setCommandError(null);
+    const created = await invoke<Playlist>("create_playlist", { name });
+    await addTrackToPlaylistById(created.id, track);
+  };
+
+  const renamePlaylist = async (playlistId: number, newName: string) => {
+    setCommandError(null);
+    try {
+      await invoke("rename_playlist", { playlistId, newName });
+      await refreshLibrary(playlistId);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const clearHistory = async () => {
+    setCommandError(null);
+    try {
+      await invoke("clear_history");
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const shufflePlaylistTracks = async () => {
+    const selected = playlists.find((playlist) => playlist.id === selectedPlaylistId);
+    const candidates = playlistTracks.map((track) =>
+      candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url)
+    );
+    if (candidates.length === 0) return;
+    setCommandError(null);
+    try {
+      setQueueSnapshot(
+        await invoke<SavedQueue>("play_queue", {
+          candidates,
+          startIndex: Math.floor(Math.random() * candidates.length),
+          sourceType: selected?.is_liked_songs ? "liked_songs" : "playlist",
+          sourceId: selectedPlaylistId?.toString() ?? null,
+          shuffle: true,
+          selectedRow: true,
+        })
+      );
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const downloadPlaylistAll = async () => {
+    setCommandError(null);
+    try {
+      for (const track of playlistTracks.slice(0, 50)) {
+        const candidate = candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url);
+        await invoke("start_download", { candidate });
+      }
+      setLibraryTab("downloads");
+      await refreshLibrary();
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const goToArtistFromTrack = (track: ContextMenuTrack) => {
+    if (track.artist_id) {
+      setActiveNav("search");
+      void openEntityDetail({
+        ...track,
+        id: track.artist_id,
+        provider_id: track.artist_id,
+        title: track.artist || track.title,
+        item_type: "artist",
+      });
+      return;
+    }
+    if (track.artist?.trim()) {
+      setActiveNav("search");
+      setQuery(track.artist);
+      void search(track.artist, "ARTISTS");
+    }
+  };
+
+  const goToAlbumFromTrack = (track: ContextMenuTrack) => {
+    if (track.album_id) {
+      setActiveNav("search");
+      void openEntityDetail({
+        ...track,
+        id: track.album_id,
+        provider_id: track.album_id,
+        title: track.album || track.title,
+        item_type: "album",
+      });
+      return;
+    }
+    const q = track.album?.trim() || `${track.title} ${track.artist}`.trim();
+    if (q) {
+      setActiveNav("search");
+      setQuery(q);
+      void search(q, "ALBUMS");
+    }
+  };
+
   const playCandidate = async (candidate: Candidate) => {
     logUi(`result-selected:source=${candidate.source_kind} title=${candidate.title}`);
     const vid = candidate.video_id || candidate.provider_id || candidate.id;
@@ -719,16 +902,7 @@ export default function App() {
     }
   };
 
-  const addCandidateToSelectedPlaylist = async (candidate: Candidate) => {
-    if (selectedPlaylistId === null) return;
-    setCommandError(null);
-    try {
-      await invoke("add_to_playlist", { playlistId: selectedPlaylistId, track: toTrackInput(candidate) });
-      await refreshLibrary(selectedPlaylistId);
-    } catch (error) {
-      setCommandError(String(error));
-    }
-  };
+
 
   const startDownloadCandidate = async (candidate: Candidate) => {
     setCommandError(null);
@@ -1339,6 +1513,13 @@ export default function App() {
                 setActiveNav("library");
                 void refreshLibrary();
               }}
+              onTrackContextMenu={(track, x, y) =>
+                openContextMenuForTrack(
+                  candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url),
+                  x,
+                  y
+                )
+              }
             />
           )}
 
@@ -1518,7 +1699,15 @@ export default function App() {
 
                   {searchActive && (results.length > 0 || topMatch) && (() => {
                     const renderCandidateRow = (candidate: Candidate, index: number, keyPrefix: string) => (
-                      <div className="search-result-row" key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}>
+                      <div
+                        className="search-result-row"
+                        key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}
+                        onContextMenu={(e) => {
+                          if (isBrowseEntity(candidate)) return;
+                          e.preventDefault();
+                          openContextMenuForTrack(candidate, e.clientX, e.clientY);
+                        }}
+                      >
                         <button
                           className="result-play"
                           onClick={() => {
@@ -1544,11 +1733,21 @@ export default function App() {
                           <>
                             <button className="result-queue icon-only" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}><IconHeart size={15} /></button>
                             <button className="result-queue icon-only" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}><IconDownload size={15} /></button>
-                            <button className="result-queue icon-only" title={`Add ${candidate.title} to selected playlist`} onClick={() => void addCandidateToSelectedPlaylist(candidate)}><IconPlus size={15} /></button>
+                            <button className="result-queue icon-only" title={`Add ${candidate.title} to playlist`} onClick={() => setPickerTrack(candidate)}><IconPlus size={15} /></button>
                             <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
                             <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
                             <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
                             <button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button>
+                            <button
+                              className="result-queue"
+                              title={`More actions for ${candidate.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openContextMenuForTrack(candidate, e.clientX, e.clientY);
+                              }}
+                            >
+                              ⋯
+                            </button>
                           </>
                         )}
                       </div>
@@ -1654,7 +1853,12 @@ export default function App() {
                       onLikeTrack={(track) => void toggleLikeCandidate(track)}
                       onDownloadTrack={(track) => void startDownloadCandidate(track)}
                       onPlayAll={(detail) => void playEntityAll(detail)}
+                      onShuffleAll={(detail) => void shuffleEntityAll(detail)}
                       onQueueAll={(detail) => void queueEntityAll(detail)}
+                      onSaveAsPlaylist={saveEntityAsPlaylist}
+                      onDownloadAll={(detail) => void downloadEntityAll(detail)}
+                      onStartRadio={(track) => void startRadio(track)}
+                      onTrackContextMenu={(track, x, y) => openContextMenuForTrack(track, x, y)}
                     />
                   )}
                 </div>
@@ -1707,31 +1911,32 @@ export default function App() {
                           {pl.is_liked_songs ? "♥ " : ""}{pl.name} ({pl.track_count})
                         </button>
                       ))}
-                      {(() => {
-                        const selected = playlists.find((p) => p.id === selectedPlaylistId);
-                        return selected && !selected.is_liked_songs ? (
-                          <button className="secondary-button" onClick={() => void deletePlaylist(selected.id)}>Delete Playlist</button>
-                        ) : null;
-                      })()}
                     </div>
-                    {playlistTracks.length === 0 ? (
-                      <p className="library-empty">No tracks in this playlist yet.</p>
-                    ) : (
-                      <div className="library-list">
-                        {playlistTracks.map((t) => (
-                          <div className="library-row library-row-actions" key={t.id}>
-                            <button className="result-play" onClick={() => void playPlaylistFrom(playlistTracks.findIndex((track) => track.id === t.id))}>
-                              <span className="row-with-art">
-                                <TrackArt src={t.thumbnail_url} videoId={t.video_id} source={t.source} title={t.title} />
-                                <span className="row-text"><strong>{t.title}</strong><small>{t.artist} · {t.source.replace("_", " ")}</small></span>
-                              </span>
-                              <span>PLAY →</span>
-                            </button>
-                            <button className="result-queue" title={`Remove ${t.title}`} onClick={() => void removeTrackFromSelectedPlaylist(t.video_id)}>×</button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    {(() => {
+                      const selected = playlists.find((p) => p.id === selectedPlaylistId);
+                      if (!selected) {
+                        return <p className="library-empty">Select or create a playlist to view its tracks.</p>;
+                      }
+                      return (
+                        <PlaylistDetailView
+                          playlist={selected}
+                          tracks={playlistTracks}
+                          onPlayFrom={(idx) => void playPlaylistFrom(idx)}
+                          onShufflePlay={() => void shufflePlaylistTracks()}
+                          onDownloadAll={() => void downloadPlaylistAll()}
+                          onRenamePlaylist={renamePlaylist}
+                          onDeletePlaylist={deletePlaylist}
+                          onRemoveTrack={removeTrackFromSelectedPlaylist}
+                          onTrackContextMenu={(t, x, y) =>
+                            openContextMenuForTrack(
+                              candidateFromStored(t.video_id, t.title, t.artist, t.source, t.thumbnail_url),
+                              x,
+                              y
+                            )
+                          }
+                        />
+                      );
+                    })()}
                     {ytPlaylists.length > 0 && (
                       <div className="yt-playlists-section" style={{ marginTop: 20 }}>
                         <div className="ps-section-title" style={{ marginBottom: 8 }}>YOUTUBE MUSIC PLAYLISTS</div>
@@ -1764,30 +1969,22 @@ export default function App() {
 
                 {libraryTab === "history" && (
                   <div className="library-body">
-                    {history.length === 0 ? (
-                      <p className="library-empty">No plays recorded yet.</p>
-                    ) : (
-                      <div className="library-list">
-                        {history.map((h) => (
-                          <div className="library-row" key={h.video_id}>
-                            <button
-                              className="result-play"
-                              onClick={() =>
-                                h.last_source === "local"
-                                  ? void runCommand("play_file", { path: h.video_id })
-                                  : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source)
-                              }
-                            >
-                              <span className="row-with-art">
-                                <TrackArt videoId={h.video_id} source={h.last_source} title={h.title} />
-                                <span className="row-text"><strong>{h.title}</strong><small>{h.uploader} · {h.last_source} · {h.play_count}×</small></span>
-                              </span>
-                              <span>PLAY →</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <HistoryDetailView
+                      history={history}
+                      onPlayEntry={(h) =>
+                        h.last_source === "local"
+                          ? void runCommand("play_file", { path: h.video_id })
+                          : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url)
+                      }
+                      onClearHistory={clearHistory}
+                      onTrackContextMenu={(h, x, y) =>
+                        openContextMenuForTrack(
+                          candidateFromStored(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url),
+                          x,
+                          y
+                        )
+                      }
+                    />
                   </div>
                 )}
 
@@ -2357,6 +2554,26 @@ export default function App() {
               }
             : undefined
         }
+      />
+      <TrackContextMenu
+        state={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onPlayNow={(track) => void playCandidate(track)}
+        onPlayNext={(track) => void mutateQueue("add_to_queue_next", { candidate: track })}
+        onAddToQueue={(track) => void mutateQueue("add_to_queue", { candidate: track })}
+        onAddToPlaylist={(track) => setPickerTrack(track)}
+        onStartRadio={(track) => void startRadio(track)}
+        onGoToArtist={goToArtistFromTrack}
+        onGoToAlbum={goToAlbumFromTrack}
+        onToggleLike={(track) => void toggleLikeCandidate(track)}
+        onDownload={(track) => void startDownloadCandidate(track)}
+      />
+      <PlaylistPickerDialog
+        track={pickerTrack}
+        playlists={playlists}
+        onClose={() => setPickerTrack(null)}
+        onAddToPlaylist={addTrackToPlaylistById}
+        onCreateAndAdd={createPlaylistAndAddTrack}
       />
       </div>
     </GlassModeProvider>

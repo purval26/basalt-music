@@ -199,6 +199,12 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn clear_history(&self) -> DbResult<usize> {
+        let conn = self.lock()?;
+        let deleted = conn.execute("DELETE FROM history", [])?;
+        Ok(deleted)
+    }
+
     pub fn add_search_history(
         &self,
         video_id: &str,
@@ -263,6 +269,19 @@ impl Database {
         drop(conn);
         self.get_playlist(id)?
             .ok_or_else(|| crate::DbError::NotFound(format!("playlist {id} missing after insert")))
+    }
+
+    pub fn rename_playlist(&self, playlist_id: i64, new_name: &str) -> DbResult<bool> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE playlists SET name = ?1 WHERE id = ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0",
+            rusqlite::params![trimmed, playlist_id],
+        )?;
+        Ok(updated > 0)
     }
 
     pub fn delete_playlist(&self, playlist_id: i64) -> DbResult<bool> {

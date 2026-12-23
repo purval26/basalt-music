@@ -59,6 +59,11 @@ type Props = {
   onGoSearch: (initialQuery?: string) => void;
   onGoLibrary: () => void;
   onGoProfile: () => void;
+  onTrackContextMenu?: (
+    track: { video_id: string; title: string; artist: string; source: string; thumbnail_url?: string },
+    x: number,
+    y: number
+  ) => void;
 };
 
 // Exact 11 default categories from reference-android HomeViewModel.kt:65-77
@@ -206,6 +211,7 @@ export function HomeView({
   onGoSearch,
   onGoLibrary,
   onGoProfile,
+  onTrackContextMenu,
 }: Props) {
   const [shelves, setShelves] = useState<HomeShelf[]>([]);
   const [remoteShelves, setRemoteShelves] = useState<HomeShelf[]>([]);
@@ -462,6 +468,11 @@ export function HomeView({
                   key={`hero-${track.video_id}`}
                   className="home-hero-card"
                   onClick={() => handlePlay(track)}
+                  onContextMenu={(e) => {
+                    if (!onTrackContextMenu || track.last_source === "local") return;
+                    e.preventDefault();
+                    onTrackContextMenu({ video_id: track.video_id, title: track.title, artist: track.uploader, source: track.last_source, thumbnail_url: track.thumbnail_url }, e.clientX, e.clientY);
+                  }}
                 >
                   <TrackArt
                     src={track.thumbnail_url}
@@ -504,6 +515,11 @@ export function HomeView({
                       key={`qp-${track.video_id}`}
                       className={`home-compact-row${isCurrent ? " current" : ""}`}
                       onClick={() => handlePlay(track)}
+                      onContextMenu={(e) => {
+                        if (!onTrackContextMenu || track.last_source === "local") return;
+                        e.preventDefault();
+                        onTrackContextMenu({ video_id: track.video_id, title: track.title, artist: track.uploader, source: track.last_source, thumbnail_url: track.thumbnail_url }, e.clientX, e.clientY);
+                      }}
                     >
                       <div className="home-compact-art">
                         <TrackArt
@@ -551,6 +567,11 @@ export function HomeView({
                   key={`${shelf.id}-${track.video_id}`}
                   className="home-std-card"
                   onClick={() => handlePlay(track)}
+                  onContextMenu={(e) => {
+                    if (!onTrackContextMenu || track.last_source === "local") return;
+                    e.preventDefault();
+                    onTrackContextMenu({ video_id: track.video_id, title: track.title, artist: track.uploader, source: track.last_source, thumbnail_url: track.thumbnail_url }, e.clientX, e.clientY);
+                  }}
                 >
                   <div className="home-std-art">
                     <TrackArt
