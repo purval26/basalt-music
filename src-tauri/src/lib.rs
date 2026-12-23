@@ -2491,6 +2491,35 @@ fn rename_playlist(
 }
 
 #[tauri::command]
+fn update_playlist_details(
+    playlist_id: i64,
+    new_name: String,
+    custom_cover_uri: Option<String>,
+    reset_cover: bool,
+    db: State<'_, Database>,
+) -> Result<bool, String> {
+    if new_name.trim().is_empty() {
+        return Err("Playlist name cannot be empty".to_owned());
+    }
+    db.update_playlist_details(
+        playlist_id,
+        &new_name,
+        custom_cover_uri.as_deref(),
+        reset_cover,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn touch_playlist_played(
+    playlist_id: i64,
+    db: State<'_, Database>,
+) -> Result<(), String> {
+    db.touch_playlist_played(playlist_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn toggle_like(track: TrackInput, db: State<'_, Database>) -> Result<bool, String> {
     db.toggle_liked_song(&track).map_err(|e| e.to_string())
 }
@@ -4253,6 +4282,197 @@ fn open_downloads_folder(
     Ok(dir.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+fn open_folder_in_explorer(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty".to_owned());
+    }
+    let target = PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err(format!("Path does not exist: {trimmed}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", target.display()));
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+    }
+    Ok(())
+}
+
+struct LocalFoldersState(RwLock<Vec<String>>);
+
+fn local_folders_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("local_folders.json")
+}
+
+fn load_local_folders(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_local_folders(path: &Path, folders: &[String]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(folders)
+        .map_err(|e| format!("Failed to serialize local folders: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write local folders tmp: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit local folders: {e}"))
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedLocalFolderSummary {
+    path: String,
+    name: String,
+    track_count: usize,
+    total_bytes: u64,
+    exists: bool,
+    is_saved: bool,
+}
+
+fn default_windows_music_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Music"))
+        .filter(|p| p.is_dir())
+}
+
+fn collect_local_folder_summaries(saved: Vec<String>) -> Vec<SavedLocalFolderSummary> {
+    let mut out = Vec::new();
+    let mut seen_lower = std::collections::HashSet::new();
+
+    for raw in saved {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if !seen_lower.insert(key) {
+            continue;
+        }
+        let pb = PathBuf::from(trimmed);
+        let name = pb
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+            .to_owned();
+        let exists = pb.is_dir();
+        let (track_count, total_bytes) = if exists {
+            let entries = obsidian_audio::scan_local_folder(&pb, 2_000);
+            let bytes = entries.iter().map(|e| e.file_size_bytes).sum();
+            (entries.len(), bytes)
+        } else {
+            (0, 0)
+        };
+        out.push(SavedLocalFolderSummary {
+            path: trimmed.to_owned(),
+            name,
+            track_count,
+            total_bytes,
+            exists,
+            is_saved: true,
+        });
+    }
+
+    if let Some(music_dir) = default_windows_music_dir() {
+        let music_str = music_dir.to_string_lossy().into_owned();
+        if seen_lower.insert(music_str.to_ascii_lowercase()) {
+            let entries = obsidian_audio::scan_local_folder(&music_dir, 2_000);
+            let bytes = entries.iter().map(|e| e.file_size_bytes).sum();
+            out.push(SavedLocalFolderSummary {
+                path: music_str,
+                name: "Music (Windows Default)".to_owned(),
+                track_count: entries.len(),
+                total_bytes: bytes,
+                exists: true,
+                is_saved: false,
+            });
+        }
+    }
+
+    out
+}
+
+#[tauri::command]
+async fn list_local_music_folders(
+    state: State<'_, LocalFoldersState>,
+) -> Result<Vec<SavedLocalFolderSummary>, String> {
+    let saved = state
+        .0
+        .read()
+        .map_err(|_| "local folders state unavailable".to_owned())?
+        .clone();
+    tokio::task::spawn_blocking(move || collect_local_folder_summaries(saved))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_local_music_folder(
+    folder_path: String,
+    state: State<'_, LocalFoldersState>,
+    db: State<'_, Database>,
+) -> Result<Vec<SavedLocalFolderSummary>, String> {
+    let trimmed = folder_path.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Folder path cannot be empty".to_owned());
+    }
+    let pb = PathBuf::from(&trimmed);
+    if !pb.is_dir() {
+        return Err(format!("Folder not found: {trimmed}"));
+    }
+    let canonical = pb.to_string_lossy().into_owned();
+    let updated = {
+        let mut guard = state
+            .0
+            .write()
+            .map_err(|_| "local folders state unavailable".to_owned())?;
+        if !guard
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&canonical))
+        {
+            guard.push(canonical);
+        }
+        guard.clone()
+    };
+    save_local_folders(&local_folders_path(db.data_dir()), &updated)?;
+    tokio::task::spawn_blocking(move || collect_local_folder_summaries(updated))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_local_music_folder(
+    folder_path: String,
+    state: State<'_, LocalFoldersState>,
+    db: State<'_, Database>,
+) -> Result<Vec<SavedLocalFolderSummary>, String> {
+    let trimmed = folder_path.trim();
+    let updated = {
+        let mut guard = state
+            .0
+            .write()
+            .map_err(|_| "local folders state unavailable".to_owned())?;
+        guard.retain(|existing| !existing.eq_ignore_ascii_case(trimmed));
+        guard.clone()
+    };
+    save_local_folders(&local_folders_path(db.data_dir()), &updated)?;
+    tokio::task::spawn_blocking(move || collect_local_folder_summaries(updated))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 struct DspProfilesState(RwLock<DspBackup>);
 
 fn dsp_profiles_path(data_dir: &Path) -> PathBuf {
@@ -5266,6 +5486,10 @@ pub fn run() {
             get_app_settings,
             save_app_settings,
             open_downloads_folder,
+            open_folder_in_explorer,
+            list_local_music_folders,
+            add_local_music_folder,
+            remove_local_music_folder,
             get_dsp_profiles,
             save_dsp_session_state,
             set_dsp_device_profile,
@@ -5323,6 +5547,8 @@ pub fn run() {
             create_playlist,
             delete_playlist,
             rename_playlist,
+            update_playlist_details,
+            touch_playlist_played,
             toggle_like,
             get_playlist_tracks,
             add_to_playlist,
@@ -5416,6 +5642,8 @@ pub fn run() {
                 persisted_settings.spatial_enabled
             );
             app.manage(AppSettingsState(RwLock::new(persisted_settings)));
+            let saved_local_folders = load_local_folders(&local_folders_path(db.data_dir()));
+            app.manage(LocalFoldersState(RwLock::new(saved_local_folders)));
             app.manage(SleepTimerState::default());
             app.manage(obsidian_providers::NerdStatsState::default());
             let auth_file = auth_bridge::auth_state_path(db.data_dir());

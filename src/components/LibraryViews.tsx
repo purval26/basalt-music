@@ -11,6 +11,12 @@ export type LibraryPlaylist = {
   name: string;
   is_liked_songs: boolean;
   track_count: number;
+  cover_art_url?: string | null;
+  custom_cover_uri?: string | null;
+  last_played_timestamp?: number;
+  sync_state?: string;
+  sync_progress?: number;
+  sync_total?: number;
 };
 
 export type LibraryPlaylistTrack = {
@@ -41,6 +47,7 @@ type PlaylistDetailProps = {
   onShufflePlay: () => void;
   onDownloadAll: () => void;
   onRenamePlaylist: (playlistId: number, newName: string) => Promise<void>;
+  onEditPlaylist?: (playlist: LibraryPlaylist) => void;
   onDeletePlaylist: (playlistId: number) => Promise<void>;
   onRemoveTrack: (videoId: string) => Promise<void>;
   onTrackContextMenu: (track: LibraryPlaylistTrack, x: number, y: number) => void;
@@ -53,6 +60,7 @@ export function PlaylistDetailView({
   onShufflePlay,
   onDownloadAll,
   onRenamePlaylist,
+  onEditPlaylist,
   onDeletePlaylist,
   onRemoveTrack,
   onTrackContextMenu,
@@ -94,7 +102,9 @@ export function PlaylistDetailView({
           name={playlist.name}
           isLikedSongs={playlist.is_liked_songs}
           tracks={tracks}
-          size={104}
+          coverArtUrl={playlist.cover_art_url}
+          customCoverUri={playlist.custom_cover_uri}
+          size={112}
         />
         <div className="obs-playlist-hero-meta">
           <span className="obs-picker-eyebrow">
@@ -135,14 +145,20 @@ export function PlaylistDetailView({
             )}
             {!playlist.is_liked_songs && !renaming && (
               <>
-                <ObsidianGlassButton
-                  onClick={() => {
-                    setRenameDraft(playlist.name);
-                    setRenaming(true);
-                  }}
-                >
-                  Rename
-                </ObsidianGlassButton>
+                {onEditPlaylist ? (
+                  <ObsidianGlassButton onClick={() => onEditPlaylist(playlist)}>
+                    Edit
+                  </ObsidianGlassButton>
+                ) : (
+                  <ObsidianGlassButton
+                    onClick={() => {
+                      setRenameDraft(playlist.name);
+                      setRenaming(true);
+                    }}
+                  >
+                    Rename
+                  </ObsidianGlassButton>
+                )}
                 <ObsidianGlassButton onClick={() => void onDeletePlaylist(playlist.id)}>
                   Delete
                 </ObsidianGlassButton>

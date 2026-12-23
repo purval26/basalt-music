@@ -9,7 +9,7 @@ import { SourcesPanel } from "./SourcesPanel";
 import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel";
 import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
-import { LocalLibraryPanel } from "./LocalLibraryPanel";
+import { LibraryScreen } from "./LibraryScreen";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
@@ -30,10 +30,7 @@ import {
   PlaylistPickerDialog,
   type PickerTrack,
 } from "./components/PlaylistPickerDialog";
-import {
-  HistoryDetailView,
-  PlaylistDetailView,
-} from "./components/LibraryViews";
+
 import {
   LiquidGlassDefs,
   useLiquidGlassPointer,
@@ -83,11 +80,11 @@ type SearchPage = { results: Candidate[]; topMatch?: Candidate | null; continuat
 type SearchSuggestionsData = { queries: string[]; entities: Candidate[] };
 type MoodGenre = { title: string; curatedTitle?: string; browseId: string; params?: string | null; stripeColor?: number | null; gradientColors?: [number, number]; thumbnailUrl?: string | null };
 type MoodGenreSection = { title: string; items: MoodGenre[] };
-type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number };
+type Playlist = { id: number; name: string; is_liked_songs: boolean; track_count: number; cover_art_url?: string | null; custom_cover_uri?: string | null; last_played_timestamp?: number; sync_state?: string; sync_progress?: number; sync_total?: number };
 type PlaylistTrack = { id: number; playlist_id: number; video_id: string; title: string; artist: string; thumbnail_url: string; timestamp: number; source: string };
 type HistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url?: string; play_count: number; last_source: string; timestamp_ms: number };
 type SearchHistoryEntry = { video_id: string; title: string; uploader: string; thumbnail_url: string; timestamp_ms: number };
-type DownloadRecord = { video_id: string; title: string; artist: string; local_file_path: string | null; local_artwork_path: string | null; progress: number; status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED" };
+type DownloadRecord = { video_id: string; title: string; artist: string; thumbnail_url?: string; local_file_path: string | null; local_artwork_path: string | null; progress: number; status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED"; added_at?: number };
 type SavedQueue = {
   type: string;
   sourceId?: string | null;
@@ -113,7 +110,7 @@ type SavedQueue = {
   repeatMode?: number;
 };
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
-type LibraryTab = "playlists" | "history" | "downloads" | "local";
+type LibraryTab = "library" | "downloads" | "history";
 type NavView = "home" | "search" | "library" | "profile" | "audio" | "sources";
 type RightPanel = "now_playing" | "lyrics" | "queue" | null;
 type CanvasFetchResponse = { url: string | null; needsAuth: boolean; reason: string | null };
@@ -169,12 +166,6 @@ type FlacVerifyReport = {
   error: string | null;
 };
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 export default function App() {
   const scrollLogTimer = useRef<number | null>(null);
@@ -218,7 +209,8 @@ export default function App() {
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
-  const [libraryTab, setLibraryTab] = useState<LibraryTab>("playlists");
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>("library");
+  const [railOpenPlaylistId, setRailOpenPlaylistId] = useState<number | null>(null);
   const [activeNav, setActiveNav] = useState<NavView>("home");
   const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
   const [canvasEnabled, setCanvasEnabled] = useState(() => loadObsidianSettings().canvasEnabled !== false);
@@ -234,7 +226,6 @@ export default function App() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
-  const [newPlaylistName, setNewPlaylistName] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
@@ -753,6 +744,26 @@ export default function App() {
     }
   };
 
+  const updatePlaylistDetails = async (
+    playlistId: number,
+    newName: string,
+    customCoverUri: string | null,
+    resetCover: boolean
+  ) => {
+    setCommandError(null);
+    try {
+      await invoke("update_playlist_details", {
+        playlistId,
+        newName,
+        customCoverUri,
+        resetCover,
+      });
+      await refreshLibrary(playlistId);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
   const clearHistory = async () => {
     setCommandError(null);
     try {
@@ -786,10 +797,14 @@ export default function App() {
     }
   };
 
-  const downloadPlaylistAll = async () => {
+  const downloadPlaylistAll = async (targetPlaylistId?: number) => {
     setCommandError(null);
     try {
-      for (const track of playlistTracks.slice(0, 50)) {
+      const tracksToDownload =
+        targetPlaylistId != null && targetPlaylistId !== selectedPlaylistId
+          ? await invoke<PlaylistTrack[]>("get_playlist_tracks", { playlistId: targetPlaylistId })
+          : playlistTracks;
+      for (const track of tracksToDownload.slice(0, 50)) {
         const candidate = candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url);
         await invoke("start_download", { candidate });
       }
@@ -929,13 +944,12 @@ export default function App() {
     }
   };
 
-  const handleCreatePlaylist = async () => {
-    const trimmed = newPlaylistName.trim();
+  const createPlaylistByName = async (name: string) => {
+    const trimmed = name.trim();
     if (!trimmed) return;
     setCommandError(null);
     try {
       const created = await invoke<Playlist>("create_playlist", { name: trimmed });
-      setNewPlaylistName("");
       await refreshLibrary(created.id);
     } catch (error) {
       setCommandError(String(error));
@@ -1453,7 +1467,7 @@ export default function App() {
               title="Manage playlists"
               onClick={() => {
                 setActiveNav("library");
-                setLibraryTab("playlists");
+                setLibraryTab("library");
                 void refreshLibrary();
               }}
             >
@@ -1467,10 +1481,11 @@ export default function App() {
               playlists.map((pl) => (
                 <button
                   key={pl.id}
-                  className={`rail-playlist-item${activeNav === "library" && libraryTab === "playlists" && selectedPlaylistId === pl.id ? " active" : ""}`}
+                  className={`rail-playlist-item${activeNav === "library" && libraryTab === "library" && selectedPlaylistId === pl.id ? " active" : ""}`}
                   onClick={() => {
                     setActiveNav("library");
-                    setLibraryTab("playlists");
+                    setLibraryTab("library");
+                    setRailOpenPlaylistId(pl.id);
                     void selectPlaylist(pl.id);
                   }}
                 >
@@ -1867,211 +1882,64 @@ export default function App() {
           )}
 
           {activeNav === "library" && (
-            <section className="stage-section">
-              <div className="stage-header">
-                <div>
-                  <div className="eyebrow">PERSONAL COLLECTION</div>
-                  <h1>Library</h1>
-                </div>
-                <ObsidianGlassTabs<"playlists" | "history" | "downloads" | "local">
-                  aria-label="Library sections"
-                  value={libraryTab}
-                  size="sm"
-                  options={[
-                    { value: "playlists", label: "Playlists" },
-                    { value: "history", label: "History" },
-                    { value: "downloads", label: `Downloads (${downloads.length})` },
-                    { value: "local", label: "Local Files" },
-                  ]}
-                  onValueChange={(tab) => {
-                    setLibraryTab(tab);
-                    if (tab !== "local") void refreshLibrary();
-                  }}
-                />
-              </div>
-
-              <ObsidianGlassCard className="p-4">
-                <div className="library-panel" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
-                {libraryTab === "playlists" && (
-                  <div className="library-body">
-                    <div className="path-row">
-                      <ObsidianGlassInput
-                        className="flex-1"
-                        aria-label="New playlist name"
-                        value={newPlaylistName}
-                        onValueChange={setNewPlaylistName}
-                        onKeyDown={(e) => { if (e.key === "Enter") void handleCreatePlaylist(); }}
-                        placeholder="New playlist name"
-                      />
-                      <ObsidianGlassButton onClick={() => void handleCreatePlaylist()} disabled={!newPlaylistName.trim()}>Create</ObsidianGlassButton>
-                    </div>
-                    <div className="playlist-pills">
-                      {playlists.map((pl) => (
-                        <button key={pl.id} className={`secondary-button${selectedPlaylistId === pl.id ? " active" : ""}`} onClick={() => void selectPlaylist(pl.id)}>
-                          {pl.is_liked_songs ? "♥ " : ""}{pl.name} ({pl.track_count})
-                        </button>
-                      ))}
-                    </div>
-                    {(() => {
-                      const selected = playlists.find((p) => p.id === selectedPlaylistId);
-                      if (!selected) {
-                        return <p className="library-empty">Select or create a playlist to view its tracks.</p>;
-                      }
-                      return (
-                        <PlaylistDetailView
-                          playlist={selected}
-                          tracks={playlistTracks}
-                          onPlayFrom={(idx) => void playPlaylistFrom(idx)}
-                          onShufflePlay={() => void shufflePlaylistTracks()}
-                          onDownloadAll={() => void downloadPlaylistAll()}
-                          onRenamePlaylist={renamePlaylist}
-                          onDeletePlaylist={deletePlaylist}
-                          onRemoveTrack={removeTrackFromSelectedPlaylist}
-                          onTrackContextMenu={(t, x, y) =>
-                            openContextMenuForTrack(
-                              candidateFromStored(t.video_id, t.title, t.artist, t.source, t.thumbnail_url),
-                              x,
-                              y
-                            )
-                          }
-                        />
-                      );
-                    })()}
-                    {ytPlaylists.length > 0 && (
-                      <div className="yt-playlists-section" style={{ marginTop: 20 }}>
-                        <div className="ps-section-title" style={{ marginBottom: 8 }}>YOUTUBE MUSIC PLAYLISTS</div>
-                        <div className="library-list">
-                          {ytPlaylists.map((pl) => (
-                            <div className="library-row" key={pl.provider_id || pl.id}>
-                              <button
-                                className="result-play"
-                                onClick={() => {
-                                  setActiveNav("search");
-                                  void openEntityDetail({ ...pl, item_type: "playlist" });
-                                }}
-                              >
-                                <span className="row-with-art">
-                                  <TrackArt src={pl.thumbnail_url} source={pl.source_kind} title={pl.title} />
-                                  <span className="row-text">
-                                    <strong>{pl.title}</strong>
-                                    <small>{pl.artist || "YouTube Music Playlist"}</small>
-                                  </span>
-                                </span>
-                                <span>OPEN →</span>
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {libraryTab === "history" && (
-                  <div className="library-body">
-                    <HistoryDetailView
-                      history={history}
-                      onPlayEntry={(h) =>
-                        h.last_source === "local"
-                          ? void runCommand("play_file", { path: h.video_id })
-                          : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url)
-                      }
-                      onClearHistory={clearHistory}
-                      onTrackContextMenu={(h, x, y) =>
-                        openContextMenuForTrack(
-                          candidateFromStored(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url),
-                          x,
-                          y
-                        )
-                      }
-                    />
-                  </div>
-                )}
-
-                {libraryTab === "downloads" && (
-                  <div className="library-body">
-                    <div className="flac-cache-bar">
-                      <div className="flac-cache-meta">
-                        <strong>FLAC Lossless Cache</strong>
-                        <small>
-                          {flacCache
-                            ? `${flacCache.entryCount} files · ${formatBytes(flacCache.totalBytes)} / ${formatBytes(flacCache.maxBytes)} · v${flacCache.formatVersion}`
-                            : "Loading cache stats…"}
-                        </small>
-                      </div>
-                      <div className="flac-cache-actions">
-                        <button className="secondary-button" onClick={() => void handleTrimFlacCache()}>Trim</button>
-                        <button className="secondary-button" onClick={() => void handleClearFlacCache()} disabled={!flacCache || flacCache.entryCount === 0}>Clear</button>
-                      </div>
-                    </div>
-                    {downloads.length === 0 ? (
-                      <p className="library-empty">No offline downloads yet. Click ↓ on any search result.</p>
-                    ) : (
-                      <div className="library-list">
-                        {downloads.map((d) => (
-                          <div className="download-row" key={d.video_id}>
-                            <div className="download-meta">
-                              <strong>{d.title}</strong>
-                              <small>{d.artist} · {d.status} · {Math.round(d.progress * 100)}%</small>
-                              <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.round(d.progress * 100)}%` }} /></div>
-                              {flacChecks[d.video_id] && (
-                                <small className={flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"}>{flacChecks[d.video_id].label}</small>
-                              )}
-                            </div>
-                            <div className="download-actions">
-                              {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
-                                <button className="secondary-button" onClick={() => void cancelDownloadItem(d.video_id)}>Cancel</button>
-                              )}
-                              {d.status === "COMPLETED" && d.local_file_path && d.local_file_path.toLowerCase().endsWith(".flac") && (
-                                <button
-                                  className="secondary-button"
-                                  disabled={flacChecks[d.video_id]?.busy}
-                                  onClick={() => d.local_file_path && void handleVerifyFlac(d.video_id, d.local_file_path)}
-                                >
-                                  {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
-                                </button>
-                              )}
-                              {d.status === "COMPLETED" && d.local_file_path && !d.local_file_path.toLowerCase().endsWith(".flac") && (
-                                <button
-                                  className="secondary-button"
-                                  disabled={flacChecks[d.video_id]?.busy}
-                                  onClick={() => d.local_file_path && void handleTranscodeToFlac(d.video_id, d.local_file_path)}
-                                >
-                                  {flacChecks[d.video_id]?.busy ? "Transcoding…" : "→ FLAC"}
-                                </button>
-                              )}
-                              <button className="secondary-button" disabled={d.status !== "COMPLETED" || !d.local_file_path} onClick={() => d.local_file_path && void runCommand("play_file", { path: d.local_file_path })}>Play</button>
-                              <button className="secondary-button" onClick={() => void deleteDownloadItem(d.video_id)}>Delete</button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {libraryTab === "local" && (
-                  <div className="library-body">
-                    <div className="track-picker">
-                      <label htmlFor="audio-path">Direct audio file path</label>
-                      <div className="path-row">
-                        <input
-                          id="audio-path"
-                          value={path}
-                          onChange={(event) => setPath(event.target.value)}
-                          onKeyDown={(event) => { if (event.key === "Enter") play(); }}
-                          placeholder="C:\Music\track.flac"
-                          spellCheck={false}
-                        />
-                        <button className="primary-button" onClick={play} disabled={!path.trim()}>Load & Play</button>
-                      </div>
-                    </div>
-                    <LocalLibraryPanel onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })} />
-                  </div>
-                )}
-                </div>
-              </ObsidianGlassCard>
-            </section>
+            <LibraryScreen
+              activeSubTab={libraryTab}
+              onSubTabChange={setLibraryTab}
+              externalOpenPlaylistId={railOpenPlaylistId}
+              onExternalOpenConsumed={() => setRailOpenPlaylistId(null)}
+              playlists={playlists}
+              selectedPlaylistId={selectedPlaylistId}
+              playlistTracks={playlistTracks}
+              ytPlaylists={ytPlaylists}
+              history={history}
+              downloads={downloads}
+              flacCache={flacCache}
+              flacChecks={flacChecks}
+              directAudioPath={path}
+              onDirectAudioPathChange={setPath}
+              onPlayDirectAudioPath={play}
+              onSelectPlaylist={selectPlaylist}
+              onCreatePlaylist={createPlaylistByName}
+              onRenamePlaylist={renamePlaylist}
+              onUpdatePlaylistDetails={updatePlaylistDetails}
+              onDeletePlaylist={deletePlaylist}
+              onRemoveTrack={removeTrackFromSelectedPlaylist}
+              onPlayPlaylistFrom={(idx) => void playPlaylistFrom(idx)}
+              onShufflePlaylist={() => void shufflePlaylistTracks()}
+              onDownloadPlaylistAll={downloadPlaylistAll}
+              onPlaylistTrackContextMenu={(t, x, y) =>
+                openContextMenuForTrack(
+                  candidateFromStored(t.video_id, t.title, t.artist, t.source, t.thumbnail_url),
+                  x,
+                  y
+                )
+              }
+              onOpenYtPlaylist={(pl) => {
+                setActiveNav("search");
+                void openEntityDetail({ ...pl, source_kind: pl.source_kind as Candidate["source_kind"], item_type: "playlist" });
+              }}
+              onPlayHistoryEntry={(h) =>
+                h.last_source === "local"
+                  ? void runCommand("play_file", { path: h.video_id })
+                  : void playStoredTrack(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url)
+              }
+              onClearHistory={clearHistory}
+              onHistoryContextMenu={(h, x, y) =>
+                openContextMenuForTrack(
+                  candidateFromStored(h.video_id, h.title, h.uploader, h.last_source, h.thumbnail_url),
+                  x,
+                  y
+                )
+              }
+              onCancelDownload={cancelDownloadItem}
+              onVerifyFlac={handleVerifyFlac}
+              onTranscodeToFlac={handleTranscodeToFlac}
+              onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })}
+              onDeleteDownload={deleteDownloadItem}
+              onTrimFlacCache={handleTrimFlacCache}
+              onClearFlacCache={handleClearFlacCache}
+              onRefreshLibrary={refreshLibrary}
+            />
           )}
 
           {activeNav === "profile" && (

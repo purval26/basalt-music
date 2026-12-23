@@ -284,6 +284,45 @@ impl Database {
         Ok(updated > 0)
     }
 
+    pub fn update_playlist_details(
+        &self,
+        playlist_id: i64,
+        new_name: &str,
+        custom_cover_uri: Option<&str>,
+        reset_cover: bool,
+    ) -> DbResult<bool> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock()?;
+        let updated = if reset_cover {
+            conn.execute(
+                "UPDATE playlists SET name = ?1, customCoverUri = NULL WHERE id = ?2 AND isLikedSongs = 0 AND isDownloadFolder = 0",
+                params![trimmed, playlist_id],
+            )?
+        } else {
+            let cover = custom_cover_uri
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            conn.execute(
+                "UPDATE playlists SET name = ?1, customCoverUri = ?2 WHERE id = ?3 AND isLikedSongs = 0 AND isDownloadFolder = 0",
+                params![trimmed, cover, playlist_id],
+            )?
+        };
+        Ok(updated > 0)
+    }
+
+    pub fn touch_playlist_played(&self, playlist_id: i64) -> DbResult<()> {
+        let ts = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE playlists SET lastPlayedTimestamp = ?1 WHERE id = ?2",
+            params![ts, playlist_id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_playlist(&self, playlist_id: i64) -> DbResult<bool> {
         let conn = self.lock()?;
         let deleted = conn.execute(
@@ -324,7 +363,20 @@ impl Database {
             "#,
         )?;
         let rows = stmt.query_map([], map_playlist)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut playlists = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        for pl in &mut playlists {
+            if pl.track_count > 0 && pl.cover_art_url.is_none() {
+                if let Ok(Some(urls)) = fetch_playlist_cover_urls(&conn, pl.id) {
+                    let _ = conn.execute(
+                        "UPDATE playlists SET coverArtUrl = ?1 WHERE id = ?2",
+                        params![&urls, pl.id],
+                    );
+                    pl.cover_art_url = Some(urls);
+                }
+            }
+        }
+        Ok(playlists)
     }
 
     pub fn add_track_to_playlist(&self, playlist_id: i64, track: &TrackInput) -> DbResult<()> {
@@ -654,14 +706,43 @@ fn map_download(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
     })
 }
 
+fn fetch_playlist_cover_urls(conn: &rusqlite::Connection, playlist_id: i64) -> DbResult<Option<String>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT thumbnailUrl
+        FROM playlist_tracks
+        WHERE playlistId = ?1 AND thumbnailUrl != ''
+        ORDER BY sourcePosition ASC, timestamp ASC, id ASC
+        "#,
+    )?;
+    let mut unique = Vec::new();
+    let rows = stmt.query_map([playlist_id], |row| row.get::<_, String>(0))?;
+    for url in rows.flatten() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() && !unique.iter().any(|u: &String| u == trimmed) {
+            unique.push(trimmed.to_owned());
+            if unique.len() >= 4 {
+                break;
+            }
+        }
+    }
+    if unique.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(unique.join(",")))
+    }
+}
+
 fn refresh_playlist_track_count(conn: &rusqlite::Connection, playlist_id: i64) -> DbResult<()> {
+    let cover_art_url = fetch_playlist_cover_urls(conn, playlist_id)?;
     conn.execute(
         r#"
         UPDATE playlists
-        SET trackCount = (SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = ?1)
+        SET trackCount = (SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = ?1),
+            coverArtUrl = ?2
         WHERE id = ?1
         "#,
-        [playlist_id],
+        params![playlist_id, cover_art_url],
     )?;
     Ok(())
 }

@@ -10,23 +10,38 @@ type CoverTrack = {
 type Props = {
   name: string;
   isLikedSongs?: boolean;
-  tracks: CoverTrack[];
+  tracks?: CoverTrack[];
+  coverArtUrl?: string | null;
+  customCoverUri?: string | null;
   size?: number;
   className?: string;
 };
 
 /**
  * Port of reference-android CompositePlaylistCover.kt:
- * Renders a 2x2 mosaic of up to 4 unique track artworks, falling back
- * to a single cover or monochrome Obsidian glass monogram.
+ * Renders a custom cover image, a 2x2 mosaic of up to 4 unique track artworks,
+ * or falls back to a single cover / monochrome Obsidian glass monogram.
  */
 export function CompositePlaylistCover({
   name,
   isLikedSongs = false,
-  tracks,
+  tracks = [],
+  coverArtUrl = null,
+  customCoverUri = null,
   size = 112,
   className = "",
 }: Props) {
+  const style = { width: `${size}px`, height: `${size}px` };
+
+  const customCover = customCoverUri?.trim();
+  if (customCover) {
+    return (
+      <div className={`obs-composite-cover is-single ${className}`} style={style} aria-hidden="true">
+        <TrackArt src={customCover} title={name} className="obs-composite-tile" />
+      </div>
+    );
+  }
+
   const uniqueCovers: CoverTrack[] = [];
   const seen = new Set<string>();
   for (const t of tracks) {
@@ -37,7 +52,21 @@ export function CompositePlaylistCover({
     if (uniqueCovers.length >= 4) break;
   }
 
-  const style = { width: `${size}px`, height: `${size}px` };
+  if (uniqueCovers.length === 0 && coverArtUrl) {
+    const urls = coverArtUrl
+      .split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    for (let i = 0; i < urls.length && uniqueCovers.length < 4; i += 1) {
+      if (seen.has(urls[i])) continue;
+      seen.add(urls[i]);
+      uniqueCovers.push({
+        video_id: `cover-${i}`,
+        title: name,
+        thumbnail_url: urls[i],
+      });
+    }
+  }
 
   if (isLikedSongs && uniqueCovers.length === 0) {
     return (
