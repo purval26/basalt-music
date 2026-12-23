@@ -5,6 +5,14 @@ import {
 } from "./liquid-glass/ObsidianGlass";
 import { CompositePlaylistCover } from "./CompositePlaylistCover";
 import { TrackArt } from "../TrackArt";
+import {
+  IconClose,
+  IconDownload,
+  IconHeart,
+  IconMoreVertical,
+  IconPlay,
+  IconShuffle,
+} from "../Icons";
 
 export type LibraryPlaylist = {
   id: number;
@@ -125,22 +133,26 @@ export function PlaylistDetailView({
               <ObsidianGlassButton onClick={() => setRenaming(false)}>Cancel</ObsidianGlassButton>
             </div>
           ) : (
-            <h3>
-              {playlist.is_liked_songs ? "♥ " : ""}
-              {playlist.name}
+            <h3 className="obs-playlist-hero-title">
+              {playlist.is_liked_songs && <IconHeart filled size={18} />}
+              <span>{playlist.name}</span>
             </h3>
           )}
-          <small>
+          <small className="obs-playlist-hero-sub">
             {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
           </small>
           <div className="obs-playlist-hero-actions">
             {tracks.length > 0 && (
               <>
                 <ObsidianGlassButton variant="tinted" active onClick={() => onPlayFrom(0)}>
-                  ▶ Play All
+                  <IconPlay size={13} /> Play All
                 </ObsidianGlassButton>
-                <ObsidianGlassButton onClick={onShufflePlay}>⇄ Shuffle</ObsidianGlassButton>
-                <ObsidianGlassButton onClick={onDownloadAll}>↓ Download All</ObsidianGlassButton>
+                <ObsidianGlassButton onClick={onShufflePlay}>
+                  <IconShuffle size={14} /> Shuffle
+                </ObsidianGlassButton>
+                <ObsidianGlassButton onClick={onDownloadAll}>
+                  <IconDownload size={14} /> Download All
+                </ObsidianGlassButton>
               </>
             )}
             {!playlist.is_liked_songs && !renaming && (
@@ -186,49 +198,54 @@ export function PlaylistDetailView({
             : "No tracks match your filter."}
         </p>
       ) : (
-        <div className="library-list">
+        <div className="obs-track-list">
           {visibleTracks.map((t) => {
             const origIndex = tracks.findIndex((item) => item.id === t.id);
             return (
               <div
-                className="library-row library-row-actions"
+                className="obs-track-row"
                 key={t.id}
                 onContextMenu={(e) => openMenu(e, t)}
               >
                 <button
-                  className="result-play"
+                  type="button"
+                  className="obs-track-row-main"
                   onClick={() => onPlayFrom(origIndex >= 0 ? origIndex : 0)}
                 >
-                  <span className="row-with-art">
-                    <TrackArt
-                      src={t.thumbnail_url}
-                      videoId={t.video_id}
-                      source={t.source}
-                      title={t.title}
-                    />
-                    <span className="row-text">
-                      <strong>{t.title}</strong>
-                      <small>
-                        {t.artist} · {t.source.replace("_", " ")}
-                      </small>
-                    </span>
+                  <TrackArt
+                    src={t.thumbnail_url}
+                    videoId={t.video_id}
+                    source={t.source}
+                    title={t.title}
+                    className="obs-track-row-art"
+                  />
+                  <span className="obs-track-row-text">
+                    <strong>{t.title}</strong>
+                    <small>
+                      {t.artist} · {t.source.replace("_", " ")}
+                    </small>
                   </span>
-                  <span>PLAY →</span>
                 </button>
-                <button
-                  className="result-queue"
-                  title={`More actions for ${t.title}`}
-                  onClick={(e) => openMenu(e, t)}
-                >
-                  ⋯
-                </button>
-                <button
-                  className="result-queue"
-                  title={`Remove ${t.title}`}
-                  onClick={() => void onRemoveTrack(t.video_id)}
-                >
-                  ×
-                </button>
+                <div className="obs-track-row-actions">
+                  <button
+                    type="button"
+                    className="obs-track-icon-btn"
+                    title={`More actions for ${t.title}`}
+                    aria-label={`More actions for ${t.title}`}
+                    onClick={(e) => openMenu(e, t)}
+                  >
+                    <IconMoreVertical size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="obs-track-icon-btn"
+                    title={`Remove ${t.title}`}
+                    aria-label={`Remove ${t.title}`}
+                    onClick={() => void onRemoveTrack(t.video_id)}
+                  >
+                    <IconClose size={14} />
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -391,39 +408,45 @@ export function HistoryDetailView({
         grouped.map((group) => (
           <div className="obs-history-group" key={group.label}>
             <div className="obs-history-group-title">{group.label}</div>
-            <div className="library-list">
+            <div className="obs-track-list">
               {group.items.map((h) => (
                 <div
-                  className="library-row library-row-actions"
+                  className="obs-track-row"
                   key={`${group.label}-${h.video_id}`}
                   onContextMenu={(e) => openMenu(e, h)}
                 >
-                  <button className="result-play" onClick={() => onPlayEntry(h)}>
-                    <span className="row-with-art">
-                      <TrackArt
-                        src={h.thumbnail_url}
-                        videoId={h.video_id}
-                        source={h.last_source}
-                        title={h.title}
-                      />
-                      <span className="row-text">
-                        <strong>{h.title}</strong>
-                        <small>
-                          {h.uploader} · {h.last_source} · {h.play_count}×
-                          {h.timestamp_ms ? ` · ${formatRelativeTime(h.timestamp_ms)}` : ""}
-                        </small>
-                      </span>
+                  <button
+                    type="button"
+                    className="obs-track-row-main"
+                    onClick={() => onPlayEntry(h)}
+                  >
+                    <TrackArt
+                      src={h.thumbnail_url}
+                      videoId={h.video_id}
+                      source={h.last_source}
+                      title={h.title}
+                      className="obs-track-row-art"
+                    />
+                    <span className="obs-track-row-text">
+                      <strong>{h.title}</strong>
+                      <small>
+                        {h.uploader} · {h.last_source} · {h.play_count}×
+                        {h.timestamp_ms ? ` · ${formatRelativeTime(h.timestamp_ms)}` : ""}
+                      </small>
                     </span>
-                    <span>PLAY →</span>
                   </button>
                   {h.last_source !== "local" && (
-                    <button
-                      className="result-queue"
-                      title={`More actions for ${h.title}`}
-                      onClick={(e) => openMenu(e, h)}
-                    >
-                      ⋯
-                    </button>
+                    <div className="obs-track-row-actions">
+                      <button
+                        type="button"
+                        className="obs-track-icon-btn"
+                        title={`More actions for ${h.title}`}
+                        aria-label={`More actions for ${h.title}`}
+                        onClick={(e) => openMenu(e, h)}
+                      >
+                        <IconMoreVertical size={16} />
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}

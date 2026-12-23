@@ -172,8 +172,9 @@ footer { min-height: 36px; flex: 0 0 36px; padding: 0 20px 14px; color: #555; fo
 .playlist-pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .library-list { display: grid; grid-template-columns: minmax(0, 1fr); max-height: 480px; overflow-y: auto; overflow-x: hidden; }
 .library-row { border-top: 1px solid #171717; }
-.library-row-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
-.library-row-actions .result-queue { width: auto; padding: 0 10px; color: rgba(255, 255, 255, 0.6); font-size: 13px; }
+.library-row-actions { display: flex; align-items: center; gap: 4px; }
+.library-row-actions .result-play { flex: 1; min-width: 0; }
+.library-row-actions .result-queue { width: auto; padding: 0 10px; color: rgba(255, 255, 255, 0.6); font-size: 13px; flex-shrink: 0; }
 .search-history-pills { margin-top: 10px; }
 .search-history-pill { display: inline-flex; align-items: center; }
 .search-history-pill .secondary-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -181,7 +182,7 @@ footer { min-height: 36px; flex: 0 0 36px; padding: 0 20px 14px; color: #555; fo
 .remove-history-button:hover { color: #d7a8a0; }
 .library-row button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 4px; border: 0; background: transparent; color: rgba(255, 255, 255, 0.82); text-align: left; cursor: pointer; }
 .library-row button:hover { color: #ffffff; }
-.library-row button > span:first-child { display: grid; gap: 3px; min-width: 0; }
+.library-row button > span:first-child:not(.row-with-art) { display: grid; gap: 3px; min-width: 0; }
 .library-row button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-row small, .download-meta small { color: #777; font-size: 10px; }
 .library-row button > span:last-child { color: rgba(255, 255, 255, 0.56); font-size: 9px; letter-spacing: .12em; }
@@ -8383,11 +8384,9 @@ input:focus-visible {
 .obs-playlist-hero {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 14px;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  gap: 18px;
+  padding: 4px 4px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .obs-playlist-hero-meta {
@@ -8398,11 +8397,15 @@ input:focus-visible {
   flex: 1;
 }
 
-.obs-playlist-hero-meta h2 {
+.obs-playlist-hero-meta h2,
+.obs-playlist-hero-title {
   margin: 0;
   font-size: 22px;
   font-weight: 700;
   color: #f4f2ee;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .obs-playlist-hero-sub {
@@ -8411,9 +8414,11 @@ input:focus-visible {
   color: rgba(255, 255, 255, 0.56);
 }
 
-.obs-playlist-actions {
+.obs-playlist-actions,
+.obs-playlist-hero-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 4px;
 }
@@ -8422,6 +8427,99 @@ input:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.obs-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.obs-track-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  transition: background 140ms ease;
+}
+
+.obs-track-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.obs-track-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #f4f2ee;
+  text-align: left;
+  cursor: pointer;
+}
+
+.obs-track-row-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  flex: 0 0 44px;
+}
+
+.obs-track-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.obs-track-row-text strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.94);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.obs-track-row-text small {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.54);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.obs-track-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.obs-track-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.54);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.obs-track-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
 }
 
 .obs-playlist-filter {
