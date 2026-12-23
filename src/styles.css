@@ -2680,7 +2680,15 @@ body {
 
 .np-glass-menu-content {
   z-index: 120 !important;
-  min-width: 260px !important;
+  min-width: 248px !important;
+}
+
+.np-glass-menu-content [data-glass-list] {
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
 
 .np-menu-item-text {
@@ -2702,9 +2710,10 @@ body {
 .np-glass-menu-content [role="menuitem"],
 .np-glass-menu-content [role="menuitemcheckbox"] {
   height: auto !important;
-  min-height: 42px;
-  padding-top: 7px;
-  padding-bottom: 7px;
+  min-height: 36px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 13.5px;
 }
 
 .np-alert-banner {
