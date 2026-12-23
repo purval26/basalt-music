@@ -9,6 +9,7 @@ use crate::{AudioQualityTier, ResolvedStream, SourceKind};
 const MAX_UPGRADE_CACHE: usize = 64;
 const MAX_TRACKED_ID_CACHE: usize = 128;
 const SCAN_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const FAILED_SCAN_RETRY_TTL: Duration = Duration::from_secs(30);
 
 /// Stream bitrate / source ceiling on playback.
 /// Mirrors `core/settings/AudioQuality.kt`.
@@ -162,9 +163,10 @@ impl DownloadQuality {
 /// Mirrors `core/sources/QualityUpgrade.kt`.
 pub struct QualityUpgrade {
     forced: Mutex<VecDeque<(String, ResolvedStream)>>,
-    scanned_verdicts: Mutex<VecDeque<(String, Instant)>>,
+    scanned_verdicts: Mutex<VecDeque<(String, Instant, Duration)>>,
     in_flight: Mutex<HashSet<String>>,
     refused: Mutex<HashSet<String>>,
+    hand_asked: Mutex<HashSet<String>>,
 }
 
 impl Default for QualityUpgrade {
@@ -180,6 +182,7 @@ impl QualityUpgrade {
             scanned_verdicts: Mutex::new(VecDeque::with_capacity(MAX_TRACKED_ID_CACHE)),
             in_flight: Mutex::new(HashSet::new()),
             refused: Mutex::new(HashSet::new()),
+            hand_asked: Mutex::new(HashSet::new()),
         }
     }
 
@@ -190,10 +193,24 @@ impl QualityUpgrade {
         if let Ok(mut r) = self.refused.lock() {
             r.clear();
         }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            h.clear();
+        }
     }
 
     pub fn trim_memory(&self) {
         self.on_settings_changed();
+    }
+
+    fn record_verdict(&self, id: &str, ttl: Duration) {
+        if let Ok(mut verdicts) = self.scanned_verdicts.lock() {
+            if let Some(pos) = verdicts.iter().position(|(k, _, _)| k == id) {
+                verdicts.remove(pos);
+            } else if verdicts.len() >= MAX_TRACKED_ID_CACHE {
+                verdicts.pop_front();
+            }
+            verdicts.push_back((id.to_owned(), Instant::now(), ttl));
+        }
     }
 
     pub fn forced_stream(&self, media_id: &str) -> Option<ResolvedStream> {
@@ -214,11 +231,19 @@ impl QualityUpgrade {
         if id.is_empty() {
             return false;
         }
+        if self
+            .hand_asked
+            .lock()
+            .map(|h| h.contains(id))
+            .unwrap_or(false)
+        {
+            return false;
+        }
         let Ok(mut guard) = self.scanned_verdicts.lock() else {
             return false;
         };
-        if let Some(pos) = guard.iter().position(|(k, _)| k == id) {
-            if guard[pos].1.elapsed() < SCAN_CACHE_TTL {
+        if let Some(pos) = guard.iter().position(|(k, _, _)| k == id) {
+            if guard[pos].1.elapsed() < guard[pos].2 {
                 return true;
             }
             guard.remove(pos);
@@ -277,23 +302,135 @@ impl QualityUpgrade {
         if let Ok(mut s) = self.in_flight.lock() {
             s.remove(id);
         }
-        if let Ok(mut verdicts) = self.scanned_verdicts.lock() {
-            if let Some(pos) = verdicts.iter().position(|(k, _)| k == id) {
-                verdicts.remove(pos);
-            } else if verdicts.len() >= MAX_TRACKED_ID_CACHE {
-                verdicts.pop_front();
-            }
-            verdicts.push_back((id.to_owned(), Instant::now()));
-        }
-        if let Some(stream) = upgraded {
-            if let Ok(mut forced) = self.forced.lock() {
-                if let Some(pos) = forced.iter().position(|(k, _)| k == id) {
-                    forced.remove(pos);
-                } else if forced.len() >= MAX_UPGRADE_CACHE {
-                    forced.pop_front();
+        match upgraded {
+            Some(stream) => {
+                if let Ok(mut forced) = self.forced.lock() {
+                    if let Some(pos) = forced.iter().position(|(k, _)| k == id) {
+                        forced.remove(pos);
+                    } else if forced.len() >= MAX_UPGRADE_CACHE {
+                        forced.pop_front();
+                    }
+                    forced.push_back((id.to_owned(), stream));
                 }
-                forced.push_back((id.to_owned(), stream));
             }
+            None => {
+                // Failed scans retry after 30s instead of locking out for 10m.
+                self.record_verdict(id, FAILED_SCAN_RETRY_TTL);
+            }
+        }
+    }
+
+    /// Marks an upgrade as actually applied to active playback so transient or
+    /// unapplied lookups never lock `media_id` out from follow-up scans.
+    pub fn confirm_upgrade_applied(
+        &self,
+        media_id: &str,
+        tier: AudioQualityTier,
+        target: AudioQuality,
+    ) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            h.remove(id);
+        }
+        let needs_lossless_follow_up = target.is_lossless() && tier < AudioQualityTier::Lossless;
+        if needs_lossless_follow_up {
+            return;
+        }
+        self.record_verdict(id, SCAN_CACHE_TTL);
+    }
+
+    /// Clears transient retry/scan lockouts on fresh playback or repeat when no
+    /// upgraded stream is currently locked in `forced`.
+    pub fn prepare_fresh_playback_attempt(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if self.forced_stream(id).is_some() {
+            return;
+        }
+        if let Ok(mut r) = self.refused.lock() {
+            r.remove(id);
+        }
+        if let Ok(mut v) = self.scanned_verdicts.lock() {
+            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+                v.remove(pos);
+            }
+        }
+    }
+
+    /// Marks a track for a manual upgrade scan, bypassing recent verdicts and refusals.
+    pub fn ask_by_hand(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            if h.len() >= MAX_TRACKED_ID_CACHE {
+                h.clear();
+            }
+            h.insert(id.to_owned());
+        }
+        if let Ok(mut r) = self.refused.lock() {
+            r.remove(id);
+        }
+        if let Ok(mut v) = self.scanned_verdicts.lock() {
+            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+                v.remove(pos);
+            }
+        }
+    }
+
+    pub fn clear_unapplied_upgrade(&self, media_id: &str, stream_url: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        let mut cleared = false;
+        if let Ok(mut forced) = self.forced.lock() {
+            if let Some(pos) = forced
+                .iter()
+                .position(|(k, s)| k == id && s.url == stream_url)
+            {
+                forced.remove(pos);
+                cleared = true;
+            }
+        }
+        if cleared {
+            if let Ok(mut v) = self.scanned_verdicts.lock() {
+                if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+                    v.remove(pos);
+                }
+            }
+        }
+    }
+
+    pub fn forget(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut forced) = self.forced.lock() {
+            if let Some(pos) = forced.iter().position(|(k, _)| k == id) {
+                forced.remove(pos);
+            }
+        }
+        if let Ok(mut v) = self.scanned_verdicts.lock() {
+            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+                v.remove(pos);
+            }
+        }
+        if let Ok(mut s) = self.in_flight.lock() {
+            s.remove(id);
+        }
+        if let Ok(mut r) = self.refused.lock() {
+            r.remove(id);
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            h.remove(id);
         }
     }
 
@@ -301,6 +438,9 @@ impl QualityUpgrade {
         let id = media_id.trim();
         if id.is_empty() {
             return;
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            h.remove(id);
         }
         if let Ok(mut r) = self.refused.lock() {
             if r.len() >= MAX_TRACKED_ID_CACHE {
@@ -379,9 +519,69 @@ mod tests {
             up.forced_stream("vid1").map(|s| s.quality),
             Some(AudioQualityTier::Lossless)
         );
+        // Unconfirmed upgrade does not lock the 10m verdict yet.
+        assert!(up.should_probe_upgrade("vid1", &yt, AudioQuality::MonochromeLossless));
+
+        // Intermediate lossy/high upgrade does not lock a lossless target either.
+        up.confirm_upgrade_applied("vid1", AudioQualityTier::High, AudioQuality::MonochromeLossless);
+        assert!(up.should_probe_upgrade("vid1", &yt, AudioQuality::MonochromeLossless));
+
+        // Confirmed lossless upgrade locks the 10m verdict until settings change.
+        up.confirm_upgrade_applied("vid1", AudioQualityTier::Lossless, AudioQuality::MonochromeLossless);
         assert!(!up.should_probe_upgrade("vid1", &yt, AudioQuality::MonochromeLossless));
 
         up.on_settings_changed();
         assert!(up.should_probe_upgrade("vid1", &yt, AudioQuality::MonochromeLossless));
+    }
+
+    #[test]
+    fn failed_scan_uses_30s_ttl_and_fresh_attempt_clears_lockouts() {
+        let up = QualityUpgrade::new();
+        let yt = dummy_stream(AudioQualityTier::Standard, SourceKind::YouTube);
+
+        assert!(up.begin_probe("vid2"));
+        up.finish_probe("vid2", None);
+        assert!(!up.should_probe_upgrade("vid2", &yt, AudioQuality::MonochromeLossless));
+        {
+            let verdicts = up.scanned_verdicts.lock().unwrap();
+            let entry = verdicts.iter().find(|(k, _, _)| k == "vid2").unwrap();
+            assert_eq!(entry.2, FAILED_SCAN_RETRY_TTL);
+        }
+
+        // Fresh playback attempt clears failed scan verdict when no forced stream exists.
+        up.prepare_fresh_playback_attempt("vid2");
+        assert!(up.should_probe_upgrade("vid2", &yt, AudioQuality::MonochromeLossless));
+
+        // Refused track stays skipped until ask_by_hand or prepare_fresh_playback_attempt.
+        up.refuse("vid2");
+        assert!(!up.should_probe_upgrade("vid2", &yt, AudioQuality::MonochromeLossless));
+        up.ask_by_hand("vid2");
+        assert!(up.should_probe_upgrade("vid2", &yt, AudioQuality::MonochromeLossless));
+    }
+
+    #[test]
+    fn clear_unapplied_upgrade_and_forget_remove_entries() {
+        let up = QualityUpgrade::new();
+        let mut flac = dummy_stream(AudioQualityTier::Lossless, SourceKind::Monochrome);
+        flac.url = "stream://flac-1".to_owned();
+
+        up.finish_probe("vid3", Some(flac));
+        up.confirm_upgrade_applied("vid3", AudioQualityTier::Lossless, AudioQuality::MonochromeLossless);
+        assert!(up.forced_stream("vid3").is_some());
+        assert!(up.has_recent_verdict("vid3"));
+
+        // Wrong URL leaves forced entry intact.
+        up.clear_unapplied_upgrade("vid3", "stream://other");
+        assert!(up.forced_stream("vid3").is_some());
+
+        // Matching URL clears forced entry and scan verdict.
+        up.clear_unapplied_upgrade("vid3", "stream://flac-1");
+        assert!(up.forced_stream("vid3").is_none());
+        assert!(!up.has_recent_verdict("vid3"));
+
+        up.refuse("vid4");
+        up.ask_by_hand("vid4");
+        up.forget("vid4");
+        assert!(!up.has_recent_verdict("vid4"));
     }
 }
