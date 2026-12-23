@@ -1558,6 +1558,48 @@ export default function App() {
                 setEntityDetail(null);
                 setEntityError(null);
               }}
+              onRetryEntity={() => {
+                if (selectedEntity) void openEntityDetail(selectedEntity);
+              }}
+              onOpenEntityArtist={(artistName, artistId) => {
+                if (artistId) {
+                  void openEntityDetail({
+                    id: artistId,
+                    title: artistName,
+                    artist: "Artist",
+                    album: "",
+                    duration_ms: 0,
+                    source_kind: "you_tube",
+                    provider_id: artistId,
+                    video_id: null,
+                    thumbnail_url: null,
+                    item_type: "artist",
+                    artist_id: artistId,
+                  });
+                } else {
+                  setActiveNav("search");
+                  void search(artistName, "ARTISTS");
+                }
+              }}
+              onOpenEntityAlbum={(albumName, albumId, fallbackTrack) => {
+                if (albumId) {
+                  void openEntityDetail({
+                    id: albumId,
+                    title: albumName,
+                    artist: selectedEntity?.title || "",
+                    album: albumName,
+                    duration_ms: 0,
+                    source_kind: "you_tube",
+                    provider_id: albumId,
+                    video_id: null,
+                    thumbnail_url: (fallbackTrack as Candidate | undefined)?.thumbnail_url ?? null,
+                    item_type: "album",
+                    album_id: albumId,
+                  });
+                } else if (fallbackTrack) {
+                  void playCandidate(fallbackTrack as Candidate);
+                }
+              }}
               onPlayEntityCandidate={(c) => void playCandidate(c as Candidate)}
               onQueueEntityCandidate={(c) => void mutateQueue("add_to_queue", { candidate: c as Candidate })}
               onLikeEntityCandidate={(c) => void toggleLikeCandidate(c as Candidate)}
@@ -1623,6 +1665,47 @@ export default function App() {
                 setSelectedEntity(null);
                 setEntityDetail(null);
                 setEntityError(null);
+              }}
+              onRetryEntity={() => {
+                if (selectedEntity) void openEntityDetail(selectedEntity);
+              }}
+              onOpenEntityArtist={(artistName, artistId) => {
+                if (artistId) {
+                  void openEntityDetail({
+                    id: artistId,
+                    title: artistName,
+                    artist: "Artist",
+                    album: "",
+                    duration_ms: 0,
+                    source_kind: "you_tube",
+                    provider_id: artistId,
+                    video_id: null,
+                    thumbnail_url: null,
+                    item_type: "artist",
+                    artist_id: artistId,
+                  });
+                } else {
+                  void search(artistName, "ARTISTS");
+                }
+              }}
+              onOpenEntityAlbum={(albumName, albumId, fallbackTrack) => {
+                if (albumId) {
+                  void openEntityDetail({
+                    id: albumId,
+                    title: albumName,
+                    artist: selectedEntity?.title || "",
+                    album: albumName,
+                    duration_ms: 0,
+                    source_kind: "you_tube",
+                    provider_id: albumId,
+                    video_id: null,
+                    thumbnail_url: (fallbackTrack as Candidate | undefined)?.thumbnail_url ?? null,
+                    item_type: "album",
+                    album_id: albumId,
+                  });
+                } else if (fallbackTrack) {
+                  void playCandidate(fallbackTrack as Candidate);
+                }
               }}
               onPlayEntityAll={(detail) => void playEntityAll(detail)}
               onShuffleEntityAll={(detail) => void shuffleEntityAll(detail)}

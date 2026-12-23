@@ -105,6 +105,9 @@ type Props = {
   entityLoading: boolean;
   entityError: string | null;
   onCloseEntity: () => void;
+  onRetryEntity?: () => void;
+  onOpenEntityArtist?: (artistName: string, artistId?: string | null) => void;
+  onOpenEntityAlbum?: (albumName: string, albumId?: string | null, fallbackTrack?: unknown) => void;
   onPlayEntityAll: (detail: BrowseEntityDetail) => void;
   onShuffleEntityAll: (detail: BrowseEntityDetail) => void;
   onQueueEntityAll: (detail: BrowseEntityDetail) => void;
@@ -189,6 +192,9 @@ export function SearchScreen({
   entityLoading,
   entityError,
   onCloseEntity,
+  onRetryEntity,
+  onOpenEntityArtist,
+  onOpenEntityAlbum,
   onPlayEntityAll,
   onShuffleEntityAll,
   onQueueEntityAll,
@@ -928,31 +934,35 @@ export function SearchScreen({
 
       {/* Entity / Category Detail Panel */}
       {selectedEntity && (
-        <ObsidianGlassCard className="p-4">
-          <EntityDetailPanel
-            fallbackTitle={selectedEntity.title}
-            fallbackSubtitle={selectedEntity.artist}
-            fallbackType={selectedEntity.item_type ?? "playlist"}
-            fallbackThumbnail={selectedEntity.thumbnail_url}
-            detail={entityDetail}
-            loading={entityLoading}
-            error={entityError}
-            onClose={onCloseEntity}
-            onPlayTrack={(track) => onPlayCandidate(track as SearchCandidate)}
-            onQueueTrack={(track) => onQueueTrack(track as SearchCandidate)}
-            onLikeTrack={(track) => onToggleLike(track as SearchCandidate)}
-            onDownloadTrack={(track) => onStartDownload(track as SearchCandidate)}
-            onPlayAll={onPlayEntityAll}
-            onShuffleAll={onShuffleEntityAll}
-            onQueueAll={onQueueEntityAll}
-            onSaveAsPlaylist={onSaveEntityAsPlaylist}
-            onDownloadAll={onDownloadEntityAll}
-            onStartRadio={(track) => onStartRadio(track as SearchCandidate)}
-            onTrackContextMenu={(track, x, y) =>
-              onOpenContextMenu(track as SearchCandidate, x, y)
-            }
-          />
-        </ObsidianGlassCard>
+        <EntityDetailPanel
+          fallbackTitle={selectedEntity.title}
+          fallbackSubtitle={selectedEntity.artist}
+          fallbackType={selectedEntity.item_type ?? "playlist"}
+          fallbackThumbnail={selectedEntity.thumbnail_url}
+          detail={entityDetail}
+          loading={entityLoading}
+          error={entityError}
+          currentTrackId={currentPlayingId}
+          isPlaying={isPlaying}
+          likedIds={likedIds}
+          onClose={onCloseEntity}
+          onRetry={onRetryEntity}
+          onOpenArtist={onOpenEntityArtist}
+          onOpenAlbum={onOpenEntityAlbum}
+          onPlayTrack={(track) => onPlayCandidate(track as SearchCandidate)}
+          onQueueTrack={(track) => onQueueTrack(track as SearchCandidate)}
+          onLikeTrack={(track) => onToggleLike(track as SearchCandidate)}
+          onDownloadTrack={(track) => onStartDownload(track as SearchCandidate)}
+          onPlayAll={onPlayEntityAll}
+          onShuffleAll={onShuffleEntityAll}
+          onQueueAll={onQueueEntityAll}
+          onSaveAsPlaylist={onSaveEntityAsPlaylist}
+          onDownloadAll={onDownloadEntityAll}
+          onStartRadio={(track) => onStartRadio(track as SearchCandidate)}
+          onTrackContextMenu={(track, x, y) =>
+            onOpenContextMenu(track as SearchCandidate, x, y)
+          }
+        />
       )}
     </section>
   );

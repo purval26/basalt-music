@@ -96,6 +96,9 @@ type Props = {
   entityLoading?: boolean;
   entityError?: string | null;
   onCloseEntity?: () => void;
+  onRetryEntity?: () => void;
+  onOpenEntityArtist?: (artistName: string, artistId?: string | null) => void;
+  onOpenEntityAlbum?: (albumName: string, albumId?: string | null, fallbackTrack?: unknown) => void;
   onPlayEntityCandidate?: (track: unknown) => void;
   onQueueEntityCandidate?: (track: unknown) => void;
   onLikeEntityCandidate?: (track: unknown) => void;
@@ -419,6 +422,9 @@ export function HomeView({
   entityLoading = false,
   entityError = null,
   onCloseEntity,
+  onRetryEntity,
+  onOpenEntityArtist,
+  onOpenEntityAlbum,
   onPlayEntityCandidate,
   onQueueEntityCandidate,
   onLikeEntityCandidate,
@@ -961,29 +967,33 @@ export function HomeView({
 
       {/* Inline Entity Detail Panel when clicking an Artist / Album / Playlist from Home */}
       {selectedEntity && onCloseEntity && onPlayEntityCandidate && onQueueEntityCandidate && onLikeEntityCandidate && onDownloadEntityCandidate && onPlayEntityAll && onShuffleEntityAll && onQueueEntityAll && onSaveEntityAsPlaylist && onDownloadEntityAll && onStartRadioCandidate && (
-        <ObsidianGlassCard className="p-4">
-          <EntityDetailPanel
-            fallbackTitle={selectedEntity.title}
-            fallbackSubtitle={selectedEntity.artist}
-            fallbackType={selectedEntity.item_type ?? "playlist"}
-            fallbackThumbnail={selectedEntity.thumbnail_url}
-            detail={entityDetail ?? null}
-            loading={entityLoading}
-            error={entityError}
-            onClose={onCloseEntity}
-            onPlayTrack={onPlayEntityCandidate}
-            onQueueTrack={onQueueEntityCandidate}
-            onLikeTrack={onLikeEntityCandidate}
-            onDownloadTrack={onDownloadEntityCandidate}
-            onPlayAll={onPlayEntityAll}
-            onShuffleAll={onShuffleEntityAll}
-            onQueueAll={onQueueEntityAll}
-            onSaveAsPlaylist={onSaveEntityAsPlaylist}
-            onDownloadAll={onDownloadEntityAll}
-            onStartRadio={onStartRadioCandidate}
-            onTrackContextMenu={onEntityTrackContextMenu}
-          />
-        </ObsidianGlassCard>
+        <EntityDetailPanel
+          fallbackTitle={selectedEntity.title}
+          fallbackSubtitle={selectedEntity.artist}
+          fallbackType={selectedEntity.item_type ?? "playlist"}
+          fallbackThumbnail={selectedEntity.thumbnail_url}
+          detail={entityDetail ?? null}
+          loading={entityLoading}
+          error={entityError}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          likedIds={likedIds}
+          onClose={onCloseEntity}
+          onRetry={onRetryEntity}
+          onOpenArtist={onOpenEntityArtist}
+          onOpenAlbum={onOpenEntityAlbum}
+          onPlayTrack={onPlayEntityCandidate}
+          onQueueTrack={onQueueEntityCandidate}
+          onLikeTrack={onLikeEntityCandidate}
+          onDownloadTrack={onDownloadEntityCandidate}
+          onPlayAll={onPlayEntityAll}
+          onShuffleAll={onShuffleEntityAll}
+          onQueueAll={onQueueEntityAll}
+          onSaveAsPlaylist={onSaveEntityAsPlaylist}
+          onDownloadAll={onDownloadEntityAll}
+          onStartRadio={onStartRadioCandidate}
+          onTrackContextMenu={onEntityTrackContextMenu}
+        />
       )}
 
       {/* Initial / Category Shimmer Skeleton */}

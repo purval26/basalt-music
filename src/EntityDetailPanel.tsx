@@ -1,9 +1,21 @@
-import { useMemo, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
   ObsidianGlassInput,
 } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  IconClose,
+  IconDownload,
+  IconHeart,
+  IconMoreVertical,
+  IconPlayerPlay,
+  IconPlayerQueue,
+  IconPlayerShuffle,
+  IconPlus,
+  IconSparkle,
+  IconWaveform,
+} from "./Icons";
 import { TrackArt } from "./TrackArt";
 
 export type EntityTrack = {
@@ -40,7 +52,13 @@ type Props = {
   detail: BrowseEntityDetail | null;
   loading: boolean;
   error: string | null;
+  currentTrackId?: string | null;
+  isPlaying?: boolean;
+  likedIds?: Set<string>;
   onClose: () => void;
+  onRetry?: () => void;
+  onOpenArtist?: (artistName: string, artistId?: string | null) => void;
+  onOpenAlbum?: (albumName: string, albumId?: string | null, fallbackTrack?: EntityTrack) => void;
   onPlayTrack: (track: EntityTrack) => void;
   onQueueTrack: (track: EntityTrack) => void;
   onLikeTrack: (track: EntityTrack) => void;
@@ -80,7 +98,13 @@ export function EntityDetailPanel({
   detail,
   loading,
   error,
+  currentTrackId,
+  isPlaying = false,
+  likedIds,
   onClose,
+  onRetry,
+  onOpenArtist,
+  onOpenAlbum,
   onPlayTrack,
   onQueueTrack,
   onLikeTrack,
@@ -98,6 +122,24 @@ export function EntityDetailPanel({
   const [savingPlaylist, setSavingPlaylist] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    setFilterText("");
+    setBioExpanded(false);
+    setSavedNotice(null);
+  }, [detail?.browseId, fallbackTitle]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const title = detail?.title || fallbackTitle;
   const subtitle = detail?.subtitle || fallbackSubtitle;
   const rawType = (detail?.itemType || fallbackType || "playlist").toLowerCase();
@@ -108,6 +150,10 @@ export function EntityDetailPanel({
   const tracks = detail?.tracks ?? [];
   const monogram = (title.trim()[0] || "O").toUpperCase();
   const runtime = useMemo(() => formatTotalRuntime(tracks), [tracks]);
+  const primaryArtistId = useMemo(
+    () => tracks.find((t) => t.artist_id)?.artist_id ?? null,
+    [tracks],
+  );
 
   const visibleTracks = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -116,14 +162,17 @@ export function EntityDetailPanel({
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q)
+        t.album.toLowerCase().includes(q),
     );
   }, [tracks, filterText]);
 
   // Group album/single appearances for Artist view when tracks have distinct album names
   const artistAlbums = useMemo(() => {
     if (!isArtist || tracks.length === 0) return [];
-    const seen = new Map<string, { album: string; thumb: string | null; count: number; firstTrack: EntityTrack }>();
+    const seen = new Map<
+      string,
+      { album: string; albumId: string | null; thumb: string | null; count: number; firstTrack: EntityTrack }
+    >();
     for (const t of tracks) {
       const name = t.album?.trim();
       if (!name || name.toLowerCase() === title.toLowerCase()) continue;
@@ -131,11 +180,18 @@ export function EntityDetailPanel({
       const existing = seen.get(key);
       if (existing) {
         existing.count += 1;
+        if (!existing.albumId && t.album_id) existing.albumId = t.album_id;
       } else {
-        seen.set(key, { album: name, thumb: t.thumbnail_url ?? null, count: 1, firstTrack: t });
+        seen.set(key, {
+          album: name,
+          albumId: t.album_id ?? null,
+          thumb: t.thumbnail_url ?? null,
+          count: 1,
+          firstTrack: t,
+        });
       }
     }
-    return Array.from(seen.values()).slice(0, 10);
+    return Array.from(seen.values()).slice(0, 12);
   }, [isArtist, tracks, title]);
 
   const handleSave = async () => {
@@ -144,7 +200,7 @@ export function EntityDetailPanel({
     setSavedNotice(null);
     try {
       await onSaveAsPlaylist(detail);
-      setSavedNotice("Saved to Library ✓");
+      setSavedNotice("Saved to Library");
     } catch {
       setSavedNotice("Save failed");
     } finally {
@@ -159,8 +215,17 @@ export function EntityDetailPanel({
     onTrackContextMenu(track, e.clientX, e.clientY);
   };
 
+  const canClickArtistSubtitle = !isArtist && Boolean(subtitle?.trim()) && Boolean(onOpenArtist);
+
   return (
-    <ObsidianGlassCard className="p-4">
+    <ObsidianGlassCard className="p-4 entity-detail-card">
+      {thumb && (
+        <div
+          className="entity-detail-ambient"
+          aria-hidden="true"
+          style={{ backgroundImage: `url(${thumb})` }}
+        />
+      )}
       <section
         className={`entity-detail-panel${isArtist ? " is-artist" : isAlbum ? " is-album" : " is-playlist"}`}
         aria-label={`${itemType} details`}
@@ -184,9 +249,30 @@ export function EntityDetailPanel({
                 </span>
               )}
               {savedNotice && <span className="entity-saved-badge">{savedNotice}</span>}
+              <button
+                type="button"
+                className="entity-close-icon-btn"
+                onClick={onClose}
+                title="Close (Esc)"
+                aria-label="Close details"
+              >
+                <IconClose size={16} />
+              </button>
             </div>
             <h3>{title}</h3>
-            {subtitle && <p className="entity-detail-subtitle">{subtitle}</p>}
+            {subtitle &&
+              (canClickArtistSubtitle ? (
+                <button
+                  type="button"
+                  className="entity-detail-subtitle entity-detail-subtitle-btn"
+                  onClick={() => onOpenArtist?.(subtitle, primaryArtistId)}
+                  title={`Open artist: ${subtitle}`}
+                >
+                  {subtitle}
+                </button>
+              ) : (
+                <p className="entity-detail-subtitle">{subtitle}</p>
+              ))}
             {detail?.description && (
               <div className="entity-detail-desc-wrap">
                 <p className={`entity-detail-desc${bioExpanded ? " is-expanded" : ""}`}>
@@ -207,133 +293,179 @@ export function EntityDetailPanel({
               {detail && tracks.length > 0 && (
                 <>
                   <ObsidianGlassButton variant="tinted" active onClick={() => onPlayAll(detail)}>
-                    ▶ {isArtist ? "Play Top Songs" : "Play All"}
+                    <IconPlayerPlay size={14} />
+                    <span>{isArtist ? "Play Top Songs" : "Play All"}</span>
                   </ObsidianGlassButton>
                   {onShuffleAll && (
                     <ObsidianGlassButton onClick={() => onShuffleAll(detail)}>
-                      ⇄ Shuffle
+                      <IconPlayerShuffle size={15} />
+                      <span>Shuffle</span>
                     </ObsidianGlassButton>
                   )}
                   {onStartRadio && tracks[0] && (
                     <ObsidianGlassButton onClick={() => onStartRadio(tracks[0])}>
-                      ◎ Radio
+                      <IconSparkle size={14} />
+                      <span>Radio</span>
                     </ObsidianGlassButton>
                   )}
                   {onSaveAsPlaylist && !isArtist && (
-                    <ObsidianGlassButton
-                      disabled={savingPlaylist}
-                      onClick={() => void handleSave()}
-                    >
-                      {savingPlaylist ? "Saving…" : "+ Save to Library"}
+                    <ObsidianGlassButton disabled={savingPlaylist} onClick={() => void handleSave()}>
+                      <IconPlus size={14} />
+                      <span>{savingPlaylist ? "Saving…" : "Save to Library"}</span>
                     </ObsidianGlassButton>
                   )}
                   {onDownloadAll && (
                     <ObsidianGlassButton onClick={() => onDownloadAll(detail)}>
-                      ↓ Download All
+                      <IconDownload size={14} />
+                      <span>Download All</span>
                     </ObsidianGlassButton>
                   )}
                   <ObsidianGlassButton onClick={() => onQueueAll(detail)}>
-                    Queue All
+                    <IconPlayerQueue size={14} />
+                    <span>Queue All</span>
                   </ObsidianGlassButton>
                 </>
               )}
-              <ObsidianGlassButton onClick={onClose}>Close</ObsidianGlassButton>
             </div>
           </div>
         </div>
 
         {loading && (
-          <div className="entity-detail-status">Loading {itemType.toLowerCase()} details…</div>
+          <div className="entity-skeleton-list" aria-label="Loading tracks">
+            {[0, 1, 2, 3, 4].map((n) => (
+              <div key={n} className="entity-skeleton-row">
+                <span className="entity-skeleton-box is-thumb" />
+                <span className="entity-skeleton-lines">
+                  <span className="entity-skeleton-box is-title" />
+                  <span className="entity-skeleton-box is-sub" />
+                </span>
+                <span className="entity-skeleton-box is-dur" />
+              </div>
+            ))}
+          </div>
         )}
         {error && !loading && (
-          <div className="entity-detail-status error">Could not load details: {error}</div>
+          <div className="entity-detail-status error">
+            <span>Could not load details: {error}</span>
+            {onRetry && (
+              <ObsidianGlassButton size="sm" onClick={onRetry}>
+                Retry
+              </ObsidianGlassButton>
+            )}
+          </div>
         )}
         {!loading && !error && tracks.length === 0 && (
           <div className="entity-detail-status">No playable tracks found.</div>
         )}
 
-        {!loading && tracks.length > 8 && (
-          <div className="entity-filter-bar">
-            <ObsidianGlassInput
-              aria-label={`Filter tracks in ${title}`}
-              value={filterText}
-              onValueChange={setFilterText}
-              placeholder={`Filter ${tracks.length} tracks…`}
-            />
+        {!loading && tracks.length > 6 && (
+          <div className="entity-filter-row">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <ObsidianGlassInput
+                aria-label={`Filter tracks in ${title}`}
+                value={filterText}
+                onValueChange={setFilterText}
+                placeholder={`Filter ${tracks.length} tracks…`}
+              />
+            </div>
+            {filterText.trim() && (
+              <span className="entity-filter-count">
+                {visibleTracks.length} / {tracks.length}
+              </span>
+            )}
           </div>
         )}
 
         {!loading && visibleTracks.length > 0 && (
           <div className="entity-section-wrap">
             {isArtist && <div className="entity-section-heading">TOP SONGS</div>}
-            <div
-              className="entity-track-list"
-              style={{ "--entity-max-h": "380px" } as CSSProperties}
-            >
-              {visibleTracks.map((track, idx) => (
-                <div
-                  className="entity-track-row"
-                  key={`${track.provider_id}:${idx}`}
-                  onContextMenu={(e) => openMenu(e, track)}
-                >
-                  <button
-                    className="entity-track-play"
-                    onClick={() => onPlayTrack(track)}
-                    title={`Play ${track.title}`}
+            <div className="entity-track-list" style={{ "--entity-max-h": "380px" } as CSSProperties}>
+              {visibleTracks.map((track, idx) => {
+                const trackKey = track.video_id || track.provider_id || track.id;
+                const isCurrent = Boolean(currentTrackId && trackKey && currentTrackId === trackKey);
+                const isLiked = Boolean(likedIds && trackKey && likedIds.has(trackKey));
+                return (
+                  <div
+                    className={`entity-track-row${isCurrent ? " is-playing" : ""}`}
+                    key={`${track.provider_id}:${idx}`}
+                    onContextMenu={(e) => openMenu(e, track)}
                   >
-                    <span className="entity-track-index">{idx + 1}</span>
-                    {!isAlbum && (
-                      <TrackArt
-                        src={track.thumbnail_url}
-                        videoId={track.video_id || track.provider_id}
-                        source={track.source_kind}
-                        title={track.title}
-                        className="entity-track-thumb"
-                      />
-                    )}
-                    <span className="entity-track-info">
-                      <strong>{track.title}</strong>
-                      <small>
-                        {track.artist}
-                        {track.album && track.album !== title ? ` · ${track.album}` : ""}
-                      </small>
-                    </span>
-                    <span className="entity-track-duration">
-                      {formatDuration(track.duration_ms)}
-                    </span>
-                  </button>
-                  <button
-                    className="result-queue"
-                    title={`Like ${track.title}`}
-                    onClick={() => onLikeTrack(track)}
-                  >
-                    ♥
-                  </button>
-                  <button
-                    className="result-queue"
-                    title={`Download ${track.title}`}
-                    onClick={() => onDownloadTrack(track)}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    className="result-queue"
-                    title={`Add ${track.title} to queue`}
-                    onClick={() => onQueueTrack(track)}
-                  >
-                    +
-                  </button>
-                  {onTrackContextMenu && (
                     <button
-                      className="result-queue"
-                      title={`More actions for ${track.title}`}
-                      onClick={(e) => openMenu(e, track)}
+                      className="entity-track-play"
+                      onClick={() => onPlayTrack(track)}
+                      title={`Play ${track.title}`}
                     >
-                      ⋯
+                      <span className="entity-track-index">
+                        {isCurrent ? (
+                          <IconWaveform
+                            size={14}
+                            className={isPlaying ? "entity-eq-active" : undefined}
+                          />
+                        ) : (
+                          idx + 1
+                        )}
+                      </span>
+                      {!isAlbum && (
+                        <TrackArt
+                          src={track.thumbnail_url}
+                          videoId={track.video_id || track.provider_id}
+                          source={track.source_kind}
+                          title={track.title}
+                          className="entity-track-thumb"
+                        />
+                      )}
+                      <span className="entity-track-info">
+                        <strong>{track.title}</strong>
+                        <small>
+                          {track.artist}
+                          {track.album && track.album !== title ? ` · ${track.album}` : ""}
+                        </small>
+                      </span>
+                      <span className="entity-track-duration">
+                        {formatDuration(track.duration_ms)}
+                      </span>
                     </button>
-                  )}
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      className={`result-queue${isLiked ? " is-liked" : ""}`}
+                      title={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                      aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                      onClick={() => onLikeTrack(track)}
+                    >
+                      <IconHeart size={14} filled={isLiked} />
+                    </button>
+                    <button
+                      type="button"
+                      className="result-queue"
+                      title={`Download ${track.title}`}
+                      aria-label={`Download ${track.title}`}
+                      onClick={() => onDownloadTrack(track)}
+                    >
+                      <IconDownload size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="result-queue"
+                      title={`Add ${track.title} to queue`}
+                      aria-label={`Add ${track.title} to queue`}
+                      onClick={() => onQueueTrack(track)}
+                    >
+                      <IconPlus size={14} />
+                    </button>
+                    {onTrackContextMenu && (
+                      <button
+                        type="button"
+                        className="result-queue"
+                        title={`More actions for ${track.title}`}
+                        aria-label={`More actions for ${track.title}`}
+                        onClick={(e) => openMenu(e, track)}
+                      >
+                        <IconMoreVertical size={14} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -347,8 +479,14 @@ export function EntityDetailPanel({
                   key={a.album}
                   type="button"
                   className="entity-album-card"
-                  onClick={() => onPlayTrack(a.firstTrack)}
-                  title={`Play from ${a.album}`}
+                  onClick={() => {
+                    if (onOpenAlbum) {
+                      onOpenAlbum(a.album, a.albumId, a.firstTrack);
+                    } else {
+                      onPlayTrack(a.firstTrack);
+                    }
+                  }}
+                  title={onOpenAlbum ? `Open album: ${a.album}` : `Play from ${a.album}`}
                 >
                   <TrackArt
                     src={a.thumb}
