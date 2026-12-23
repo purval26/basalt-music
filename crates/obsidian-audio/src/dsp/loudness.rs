@@ -13,6 +13,8 @@ pub struct LoudnessProcessor {
     release_coeff: f32,
     target_gain: f32,
     headroom_trim: f32,
+    threshold_linear: f32,
+    post_gain_linear: f32,
     gain: f32,
     trim: f32,
     peak_gain: f32,
@@ -29,6 +31,8 @@ impl Default for LoudnessProcessor {
             release_coeff: 1.0 - (-1.0 / (sample_rate * RELEASE_SECONDS)).exp(),
             target_gain: 1.0,
             headroom_trim: 1.0,
+            threshold_linear: LIMIT,
+            post_gain_linear: 1.0,
             gain: 1.0,
             trim: 1.0,
             peak_gain: 1.0,
@@ -38,11 +42,32 @@ impl Default for LoudnessProcessor {
 }
 
 impl LoudnessProcessor {
+    /// Base limiter threshold (dBFS) corresponding to `LIMIT` (`0.985`, ~`-0.131 dBFS`).
+    pub fn base_limiter_threshold_db() -> f32 {
+        20.0 * LIMIT.log10()
+    }
     pub fn set_normalization_gain(&mut self, gain: f32) {
         self.target_gain = gain.clamp(0.0, 8.0);
     }
     pub fn set_headroom_trim(&mut self, trim: f32) {
         self.headroom_trim = trim.clamp(MIN_TRIM, 1.0);
+    }
+    /// Applies live limiter staging from [`super::headroom::update_headroom`].
+    /// Peaks are detected against `threshold_db`, then scaled by `post_gain_db`
+    /// with a final hard safety clamp at `[-LIMIT, LIMIT]`.
+    pub fn set_limiter_staging(&mut self, threshold_db: f32, post_gain_db: f32) {
+        let thresh = if threshold_db.is_finite() {
+            10.0f32.powf(threshold_db / 20.0).clamp(0.1, LIMIT)
+        } else {
+            LIMIT
+        };
+        let post = if post_gain_db.is_finite() {
+            10.0f32.powf(post_gain_db / 20.0).clamp(0.251_188_64, 4.0)
+        } else {
+            1.0
+        };
+        self.threshold_linear = thresh;
+        self.post_gain_linear = post;
     }
     pub fn set_crossfade_gains(&mut self, g_out: f32, g_in: f32) {
         let sum = g_out.max(0.0) + g_in.max(0.0);
@@ -55,6 +80,12 @@ impl LoudnessProcessor {
     }
     pub fn peak_gain(&self) -> f32 {
         self.peak_gain
+    }
+    pub fn threshold_linear(&self) -> f32 {
+        self.threshold_linear
+    }
+    pub fn post_gain_linear(&self) -> f32 {
+        self.post_gain_linear
     }
 }
 
@@ -72,18 +103,22 @@ impl FloatAudioProcessor for LoudnessProcessor {
         }
         let target_gain = self.target_gain;
         let target_trim = self.headroom_trim;
+        let threshold = self.threshold_linear;
+        let post_gain = self.post_gain_linear;
         if self.snap {
             self.gain = target_gain;
             self.trim = target_trim;
             self.snap = false;
         }
-        // Parked fast-path: bit-exact pass-through when neutral and no peak exceeds LIMIT.
+        // Parked fast-path: bit-exact pass-through when neutral and no peak exceeds threshold.
         if (target_gain - 1.0).abs() < f32::EPSILON
             && target_trim >= 1.0
+            && (threshold - LIMIT).abs() < SETTLED
+            && (post_gain - 1.0).abs() < SETTLED
             && (self.gain - 1.0).abs() < SETTLED
             && self.trim >= 1.0 - SETTLED
             && self.peak_gain >= 1.0 - SETTLED
-            && samples.iter().all(|s| s.abs() <= LIMIT)
+            && samples.iter().all(|s| s.abs() <= threshold)
         {
             self.gain = 1.0;
             self.trim = 1.0;
@@ -101,13 +136,17 @@ impl FloatAudioProcessor for LoudnessProcessor {
                 .iter()
                 .fold(0.0f32, |acc, sample| acc.max(sample.abs()))
                 * scale;
-            let needed = if peak > LIMIT { LIMIT / peak } else { 1.0 };
+            let needed = if peak > threshold {
+                threshold / peak
+            } else {
+                1.0
+            };
             if needed < self.peak_gain {
                 self.peak_gain = needed;
             } else {
                 self.peak_gain += (needed - self.peak_gain) * release;
             }
-            let applied = scale * self.peak_gain;
+            let applied = scale * self.peak_gain * post_gain;
             for sample in frame {
                 *sample = (*sample * applied).clamp(-LIMIT, LIMIT);
             }

@@ -1,4 +1,5 @@
 mod eq;
+mod headroom;
 mod jadoo;
 mod loudness;
 pub mod profiles;
@@ -6,6 +7,11 @@ mod spatial;
 mod transition;
 
 pub use eq::{EqBandConfig, EqFilterType, ParametricEq16};
+pub use headroom::{
+    calculate_gain_budget, compute_safe_post_gain_db, db_to_linear, effective_headroom_makeup_db,
+    split_gain_budget, update_headroom, GainBudgetInputs, HeadroomState, MAX_AUTO_TRIM_DB,
+    MAX_HEADROOM_DB, MAX_SAFE_OUTPUT_DBFS,
+};
 pub use profiles::{
     decode_dsp_backup, decode_peq_bands, default_peq_band, encode_dsp_backup,
     encode_peq_bands, sanitize_band_gains, DspBackup, DspDeviceType, DspSessionState,
@@ -173,6 +179,8 @@ pub struct DspChain {
     jadoo: JadooDspProcessor,
     eq: ParametricEq16,
     loudness: LoudnessProcessor,
+    headroom: HeadroomState,
+    last_jadoo_settings: JadooDspSettings,
     last_jadoo_version: u64,
     bypass: bool,
 }
@@ -184,21 +192,35 @@ impl Default for DspChain {
             jadoo: JadooDspProcessor::default(),
             eq: ParametricEq16::default(),
             loudness: LoudnessProcessor::default(),
+            headroom: HeadroomState {
+                active_threshold_db: LoudnessProcessor::base_limiter_threshold_db(),
+                ..HeadroomState::default()
+            },
+            last_jadoo_settings: JadooDspSettings::default(),
             last_jadoo_version: 0,
             bypass: false,
         }
     }
 }
 impl DspChain {
+    pub fn headroom_state(&self) -> HeadroomState {
+        self.headroom
+    }
     pub fn set_transition(&mut self, mode: DjFilterMode, progress: f32, incoming: bool) {
         self.transition.configure(mode, progress, incoming);
     }
     pub fn sync_parameters(&mut self, params: &DspParameters) {
+        let base_threshold_db = LoudnessProcessor::base_limiter_threshold_db();
         self.bypass = params.is_bypassed();
         if self.bypass {
             self.spatial.set_mode(SurroundMode::Off);
             self.eq.set_enabled(false);
             self.loudness.set_normalization_gain(1.0);
+            self.loudness.set_limiter_staging(base_threshold_db, 0.0);
+            self.headroom = HeadroomState {
+                active_threshold_db: base_threshold_db,
+                ..HeadroomState::default()
+            };
             return;
         }
         let jadoo_ver = params.jadoo_version.load(Ordering::Acquire);
@@ -207,16 +229,48 @@ impl DspChain {
                 let settings = *guard;
                 self.spatial.set_mode(settings.surround_mode);
                 self.jadoo.update_settings(settings);
+                self.last_jadoo_settings = settings;
                 self.last_jadoo_version = jadoo_ver;
             }
         } else if !params.spatial.load(Ordering::Acquire) {
             self.spatial.set_mode(SurroundMode::Off);
+            self.last_jadoo_settings.surround_mode = SurroundMode::Off;
         }
-        self.eq
-            .set_enabled(params.eq_enabled.load(Ordering::Acquire));
+        let eq_enabled = params.eq_enabled.load(Ordering::Acquire);
+        self.eq.set_enabled(eq_enabled);
+        let mut pre_eq_bass_peak_db = 0.0f32;
+        let mut pre_eq_treble_peak_db = 0.0f32;
         for (index, band) in params.bands.iter().enumerate() {
-            let _ = self.eq.set_band(index, band.load());
+            let cfg = band.load();
+            if eq_enabled && cfg.enabled && cfg.gain_db.is_finite() && cfg.gain_db > 0.0 {
+                if cfg.frequency_hz <= 250.0 {
+                    pre_eq_bass_peak_db = pre_eq_bass_peak_db.max(cfg.gain_db);
+                } else if cfg.frequency_hz >= 2_500.0 {
+                    pre_eq_treble_peak_db = pre_eq_treble_peak_db.max(cfg.gain_db);
+                }
+            }
+            let _ = self.eq.set_band(index, cfg);
         }
+        let settings = self.last_jadoo_settings;
+        let tube_active = settings.analog_bass_enabled && settings.tube_drive > 0.01;
+        let inputs = GainBudgetInputs {
+            dbfb_mode: settings.dbfb_mode,
+            analog_bass_enabled: settings.analog_bass_enabled,
+            tube_warmth_enabled: tube_active,
+            tube_warmth_intensity: if tube_active {
+                settings.tube_warmth
+            } else {
+                0.0
+            },
+            surround_mode: settings.surround_mode,
+            pre_eq_bass_peak_db,
+            pre_eq_treble_peak_db,
+            ..GainBudgetInputs::default()
+        };
+        let headroom = update_headroom(&inputs, base_threshold_db, 0.0, 0.0, true, true);
+        self.headroom = headroom;
+        self.loudness
+            .set_limiter_staging(headroom.active_threshold_db, headroom.safe_post_gain_db);
         self.loudness
             .set_normalization_gain(params.normalization_gain());
     }
