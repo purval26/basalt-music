@@ -7,8 +7,8 @@ pub use quality::{AudioQuality, DownloadQuality, QualityUpgrade};
 pub mod spotify;
 pub use spotify::{
     extract_canvas_url_from_json, fetch_spotify_canvas_url, parse_spotify_embed_html,
-    parse_spotify_target, parse_youtube_playlist_id, scrape_spotify, ImportReconciliation,
-    ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
+    parse_spotify_target, parse_youtube_playlist_id, scrape_spotify, select_best_youtube_match,
+    ImportReconciliation, ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
 };
 pub use nerd_stats::{ClaimedStreamFormat, NerdStatsSnapshot, NerdStatsState};
 use std::{

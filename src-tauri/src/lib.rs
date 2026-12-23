@@ -24,6 +24,7 @@ use obsidian_providers::providers::{
 };
 use obsidian_providers::{
     fetch_spotify_canvas_url, parse_spotify_target, parse_youtube_playlist_id, scrape_spotify,
+    select_best_youtube_match,
     BrowseEntityDetail, ImportReconciliation, ScrapedSpotifyResult,
 };
 use obsidian_providers::{
@@ -1781,11 +1782,7 @@ async fn import_spotify_playlist(
             format!("{} {}", track.title, track.artist)
         };
         let page = resolver.search_page(&query, Some("SONGS"), None).await;
-        let matched = page.results.into_iter().find(|c| {
-            c.item_type.as_deref() != Some("album")
-                && c.item_type.as_deref() != Some("artist")
-                && c.item_type.as_deref() != Some("playlist")
-        });
+        let matched = select_best_youtube_match(track, page.results);
         let Some(candidate) = matched else {
             rec.unresolved += 1;
             continue;

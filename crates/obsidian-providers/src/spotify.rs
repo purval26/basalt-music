@@ -684,4 +684,309 @@ mod tests {
         assert!(line.contains("unaccounted=0"));
         assert!(line.contains("final=4"));
     }
+
+    #[test]
+    fn select_best_youtube_match_filters_bad_candidates_and_prefers_exact_song() {
+        use crate::{SourceKind, TrackCandidate};
+
+        let track = ScrapedTrack {
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            spotify_uri: None,
+            thumbnail_url: None,
+        };
+        let bad_preview = TrackCandidate {
+            id: "preview1234".into(),
+            title: "Blinding Lights (30s Preview)".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 30_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "preview1234".into(),
+            video_id: Some("preview1234".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        let bad_remix = TrackCandidate {
+            id: "remix123456".into(),
+            title: "Blinding Lights (Slowed + Reverb)".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "remix123456".into(),
+            video_id: Some("remix123456".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        let bad_cjk = TrackCandidate {
+            id: "cjk12345678".into(),
+            title: "Blinding Lights 光".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "cjk12345678".into(),
+            video_id: Some("cjk12345678".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        let good_video = TrackCandidate {
+            id: "4NRXx6U8ABQ".into(),
+            title: "The Weeknd - Blinding Lights (Official Video)".into(),
+            artist: "The Weeknd".into(),
+            duration_ms: 222_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "4NRXx6U8ABQ".into(),
+            video_id: Some("4NRXx6U8ABQ".into()),
+            item_type: Some("video".into()),
+            views: 500_000_000,
+            ..Default::default()
+        };
+        let best_song = TrackCandidate {
+            id: "fHI8X4OXluQ".into(),
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd - Topic".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "fHI8X4OXluQ".into(),
+            video_id: Some("fHI8X4OXluQ".into()),
+            item_type: Some("song".into()),
+            views: 100_000_000,
+            ..Default::default()
+        };
+
+        let picked = select_best_youtube_match(
+            &track,
+            vec![bad_preview, bad_remix, bad_cjk, good_video, best_song],
+        )
+        .expect("should pick exact song match");
+        assert_eq!(picked.id, "fHI8X4OXluQ");
+
+        // All-bad list must return None instead of picking first unrelated item
+        let wrong_artist = TrackCandidate {
+            id: "wrong123456".into(),
+            title: "Blinding Lights".into(),
+            artist: "Random Karaoke Band".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "wrong123456".into(),
+            video_id: Some("wrong123456".into()),
+            item_type: Some("song".into()),
+            ..Default::default()
+        };
+        assert!(select_best_youtube_match(&track, vec![wrong_artist]).is_none());
+    }
+}
+
+fn symmetric_token_overlap(a: &str, b: &str) -> f64 {
+    let at: std::collections::HashSet<&str> = a.split_whitespace().collect();
+    let bt: std::collections::HashSet<&str> = b.split_whitespace().collect();
+    if at.is_empty() || bt.is_empty() {
+        return 0.0;
+    }
+    let overlap = at.intersection(&bt).count();
+    let max_len = at.len().max(bt.len());
+    overlap as f64 / max_len as f64
+}
+
+/// Scores and selects the best playable YouTube match for a scraped Spotify track.
+/// Mirrors `SpotifyRepository.selectBestYouTubeMatch` on fields available from scraping.
+pub fn select_best_youtube_match(
+    track: &ScrapedTrack,
+    results: Vec<crate::TrackCandidate>,
+) -> Option<crate::TrackCandidate> {
+    use crate::matcher;
+
+    let raw_target_title = matcher::normalize_text(&track.title);
+    let clean_target_str = matcher::clean_title(&track.title, &track.artist);
+    let clean_target_title = matcher::normalize_text(&clean_target_str);
+    if raw_target_title.is_empty() && clean_target_title.is_empty() {
+        return None;
+    }
+    let target_artists = matcher::artist_names(&track.artist);
+    if target_artists.is_empty() {
+        return None;
+    }
+
+    let target_altered = matcher::extract_altered_versions(&track.title);
+    let target_has_cjk = matcher::has_cjk(&track.title) || matcher::has_cjk(&track.artist);
+    let target_has_cyr =
+        matcher::has_cyrillic(&track.title) || matcher::has_cyrillic(&track.artist);
+    let target_title_words: std::collections::HashSet<String> = raw_target_title
+        .split_whitespace()
+        .chain(clean_target_title.split_whitespace())
+        .map(str::to_owned)
+        .collect();
+    let target_sec = track.duration_ms / 1000;
+
+    let mut target_keys = Vec::with_capacity(2);
+    if !raw_target_title.is_empty() {
+        target_keys.push(raw_target_title.as_str());
+    }
+    if !clean_target_title.is_empty() && clean_target_title != raw_target_title {
+        target_keys.push(clean_target_title.as_str());
+    }
+
+    let mut eligible: Vec<(crate::TrackCandidate, i32, bool, u64)> = Vec::new();
+    for candidate in results {
+        let item_type = candidate.item_type.as_deref().unwrap_or("song");
+        if !matches!(item_type, "song" | "video") {
+            continue;
+        }
+        let pid = candidate
+            .video_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if candidate.provider_id.is_empty() {
+                candidate.id.as_str()
+            } else {
+                candidate.provider_id.as_str()
+            });
+        if !crate::is_valid_yt_video_id(pid) {
+            continue;
+        }
+        if matcher::is_preview_snippet(&candidate.title) || matcher::is_preview_snippet(pid) {
+            continue;
+        }
+
+        let cand_has_cjk =
+            matcher::has_cjk(&candidate.title) || matcher::has_cjk(&candidate.artist);
+        if target_has_cjk != cand_has_cjk {
+            continue;
+        }
+        let cand_has_cyr =
+            matcher::has_cyrillic(&candidate.title) || matcher::has_cyrillic(&candidate.artist);
+        if target_has_cyr != cand_has_cyr {
+            continue;
+        }
+
+        if matcher::extract_altered_versions(&candidate.title) != target_altered {
+            continue;
+        }
+
+        let raw_cand_title = matcher::normalize_text(&candidate.title);
+        let clean_cand_title =
+            matcher::normalize_text(&matcher::clean_title(&candidate.title, &candidate.artist));
+        let clean_cand_with_target =
+            matcher::normalize_text(&matcher::clean_title(&candidate.title, &track.artist));
+        if raw_cand_title.is_empty() && clean_cand_title.is_empty() {
+            continue;
+        }
+
+        let cand_keys = [
+            raw_cand_title.as_str(),
+            clean_cand_title.as_str(),
+            clean_cand_with_target.as_str(),
+        ];
+        let exact_raw = !raw_target_title.is_empty() && raw_target_title == raw_cand_title;
+        let exact_clean = target_keys
+            .iter()
+            .any(|tk| cand_keys.iter().any(|ck| !ck.is_empty() && ck == tk));
+        let overlap = if exact_clean {
+            1.0
+        } else {
+            target_keys
+                .iter()
+                .flat_map(|tk| {
+                    cand_keys
+                        .iter()
+                        .filter(|ck| !ck.is_empty())
+                        .map(move |ck| symmetric_token_overlap(tk, ck))
+                })
+                .fold(0.0_f64, f64::max)
+        };
+        let title_score = if exact_raw {
+            500
+        } else if exact_clean {
+            440
+        } else if overlap >= 0.80 {
+            300
+        } else {
+            continue;
+        };
+
+        let cand_artists = matcher::artist_names(&candidate.artist);
+        let overlap_count = target_artists
+            .iter()
+            .filter(|tw| cand_artists.iter().any(|ca| matcher::same_artist(tw, ca)))
+            .count();
+        let cand_title_key = matcher::normalize_text(&candidate.title);
+        let artist_in_cand_title = target_artists.iter().any(|tw| {
+            tw.len() >= 3 && !target_title_words.contains(tw.as_str()) && cand_title_key.contains(tw.as_str())
+        });
+        let is_distributor = matcher::is_distributor_label(&candidate.artist)
+            || candidate.artist.trim().is_empty()
+            || candidate.artist.trim().eq_ignore_ascii_case("various artists");
+        let title_delimited = candidate.title.contains('-')
+            || candidate.title.contains('|')
+            || candidate.title.contains('•');
+        let has_artist_evidence =
+            overlap_count > 0 || (artist_in_cand_title && (is_distributor || title_delimited));
+        if !has_artist_evidence {
+            continue;
+        }
+
+        let is_video = item_type == "video";
+        let cand_sec = candidate.duration_ms / 1000;
+        if cand_sec > 0
+            && cand_sec <= matcher::MIN_FULL_TRACK_SEC
+            && (target_sec == 0 || target_sec > matcher::MIN_FULL_TRACK_SEC)
+        {
+            continue;
+        }
+        let timed = target_sec > 0 && cand_sec > 0;
+        let diff = if timed {
+            target_sec.abs_diff(cand_sec)
+        } else {
+            u64::MAX
+        };
+        let max_allowed = if is_video { 45 } else { 15 };
+        if timed && diff > max_allowed {
+            continue;
+        }
+        if !timed && !(exact_clean && overlap_count > 0) {
+            continue;
+        }
+
+        let duration_score: i32 = if !timed {
+            0
+        } else if diff == 0 {
+            320
+        } else if diff <= 3 {
+            300 - (diff as i32) * 20
+        } else if diff <= 8 {
+            200 - ((diff - 3) as i32) * 15
+        } else if diff <= 15 {
+            100 - ((diff - 8) as i32) * 8
+        } else {
+            30
+        };
+        let artist_score: i32 = (overlap_count as i32) * 150
+            + if !cand_artists.is_empty() && cand_artists == target_artists {
+                120
+            } else {
+                0
+            }
+            + if overlap_count == 0 && artist_in_cand_title {
+                100
+            } else {
+                0
+            };
+        let type_bonus = if !is_video { 180 } else { 0 };
+        let topic_bonus = if candidate.artist.trim().to_ascii_lowercase().ends_with(" - topic") {
+            30
+        } else {
+            0
+        };
+        let total = title_score + artist_score + duration_score + type_bonus + topic_bonus;
+        eligible.push((candidate, total, !is_video, diff));
+    }
+
+    eligible.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| b.0.views.cmp(&a.0.views))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    eligible.into_iter().next().map(|(c, _, _, _)| c)
 }
