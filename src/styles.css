@@ -1037,7 +1037,8 @@ body {
   transform: scale(0.95);
 }
 
-.sources-circle-btn.is-spinning svg {
+.sources-circle-btn.is-spinning svg,
+.is-spinning svg {
   animation: sources-spin 0.8s linear infinite;
 }
 

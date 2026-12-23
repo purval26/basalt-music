@@ -872,16 +872,16 @@ export function HomeView({
             {categoryOptions.map((cat) => {
               const isActive = selectedCategory === cat.title;
               return (
-                <button
+                <ObsidianGlassButton
                   key={cat.title}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  className={`home-ref-chip${isActive ? " active" : ""}`}
+                  size="sm"
+                  variant={isActive ? "tinted" : "clear"}
+                  active={isActive}
+                  className="shrink-0"
                   onClick={() => handleSelectCategory(cat.title)}
                 >
                   {cat.title}
-                </button>
+                </ObsidianGlassButton>
               );
             })}
           </div>

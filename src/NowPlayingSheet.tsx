@@ -46,6 +46,10 @@ import {
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassDialog,
+  ObsidianGlassDialogClose,
+  ObsidianGlassDialogContent,
+  ObsidianGlassDialogTitle,
   ObsidianGlassMenu as GlassMenu,
   ObsidianGlassMenuCheckboxItem as GlassMenuCheckboxItem,
   ObsidianGlassMenuContent as GlassMenuContent,
@@ -1483,30 +1487,15 @@ export function NowPlayingSheet({
         )}
       </div>
       </div>
-      {creditsOpen && track && (
-        <div
-          className="obs-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Track Credits"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setCreditsOpen(false);
-          }}
-        >
-          <div className="obs-picker-modal obs-credits-modal">
+      <ObsidianGlassDialog open={creditsOpen && Boolean(track)} onOpenChange={setCreditsOpen}>
+        {track && (
+          <ObsidianGlassDialogContent className="obs-credits-modal max-w-[440px]">
             <div className="obs-picker-header">
               <div>
                 <span className="obs-picker-eyebrow">TRACK CREDITS</span>
-                <h3>{track.title}</h3>
+                <ObsidianGlassDialogTitle>{track.title}</ObsidianGlassDialogTitle>
               </div>
-              <button
-                type="button"
-                className="obs-picker-close"
-                onClick={() => setCreditsOpen(false)}
-                aria-label="Close"
-              >
-                ×
-              </button>
+              <ObsidianGlassDialogClose aria-label="Close" />
             </div>
             <div className="obs-picker-track">
               <TrackArt
@@ -1564,9 +1553,9 @@ export function NowPlayingSheet({
                 <strong className="obs-credits-mono">{track.videoId}</strong>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </ObsidianGlassDialogContent>
+        )}
+      </ObsidianGlassDialog>
     </div>
 
     {/* Shared-element flying artwork morphing along exact parabolic arc (PlayerScreen.kt:11869-11904) */}

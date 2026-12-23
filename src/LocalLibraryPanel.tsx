@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassInput,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 type LocalAudioEntry = {
   path: string;
@@ -86,9 +90,12 @@ export function LocalLibraryPanel({ onPlayLocalFile }: Props) {
   return (
     <div className="local-library-panel">
       <div className="path-row">
-        <input
+        <ObsidianGlassInput
+          size="sm"
+          className="flex-1"
+          aria-label="Local music folder path"
           value={folderPath}
-          onChange={(e) => setFolderPath(e.target.value)}
+          onValueChange={setFolderPath}
           onKeyDown={(e) => {
             if (e.key === "Enter") void scanFolder();
           }}
@@ -96,6 +103,7 @@ export function LocalLibraryPanel({ onPlayLocalFile }: Props) {
           spellCheck={false}
         />
         <ObsidianGlassButton
+          size="sm"
           onClick={() => void scanFolder()}
           disabled={!folderPath.trim() || scanning}
         >
@@ -110,15 +118,33 @@ export function LocalLibraryPanel({ onPlayLocalFile }: Props) {
           <div className="tag-editor-box" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
             <strong>Edit Tags · {editing.extension.toUpperCase()}</strong>
             <div className="tag-editor-grid">
-              <input value={tagTitle} onChange={(e) => setTagTitle(e.target.value)} placeholder="Title" />
-              <input value={tagArtist} onChange={(e) => setTagArtist(e.target.value)} placeholder="Artist" />
-              <input value={tagAlbum} onChange={(e) => setTagAlbum(e.target.value)} placeholder="Album" />
+              <ObsidianGlassInput
+                size="sm"
+                aria-label="Track title"
+                value={tagTitle}
+                onValueChange={setTagTitle}
+                placeholder="Title"
+              />
+              <ObsidianGlassInput
+                size="sm"
+                aria-label="Track artist"
+                value={tagArtist}
+                onValueChange={setTagArtist}
+                placeholder="Artist"
+              />
+              <ObsidianGlassInput
+                size="sm"
+                aria-label="Track album"
+                value={tagAlbum}
+                onValueChange={setTagAlbum}
+                placeholder="Album"
+              />
             </div>
             <div className="entity-detail-actions">
-              <ObsidianGlassButton onClick={() => void saveTags()}>
+              <ObsidianGlassButton size="sm" variant="tinted" active onClick={() => void saveTags()}>
                 Save Tags
               </ObsidianGlassButton>
-              <ObsidianGlassButton onClick={() => setEditing(null)}>
+              <ObsidianGlassButton size="sm" onClick={() => setEditing(null)}>
                 Cancel
               </ObsidianGlassButton>
             </div>
@@ -131,27 +157,32 @@ export function LocalLibraryPanel({ onPlayLocalFile }: Props) {
           Enter a local music folder path to recursively index FLAC, MP3, M4A, WAV, OGG, or Opus files.
         </p>
       ) : (
-        <div className="library-list">
+        <div className="obs-track-list">
           {entries.map((entry) => (
-            <div className="library-row library-row-actions" key={entry.path}>
-              <button className="result-play" onClick={() => onPlayLocalFile(entry.path)}>
-                <span>
+            <div className="obs-track-row" key={entry.path}>
+              <button
+                type="button"
+                className="obs-track-row-main"
+                onClick={() => onPlayLocalFile(entry.path)}
+              >
+                <span className="obs-track-row-text">
                   <strong>{entry.title}</strong>
                   <small>
                     {entry.artist} · {entry.album} · {entry.extension.toUpperCase()} ·{" "}
                     {formatBytes(entry.fileSizeBytes)}
                   </small>
                 </span>
-                <span>PLAY →</span>
               </button>
               {(entry.extension === "flac" || entry.extension === "mp3") && (
-                <button
-                  className="result-queue"
-                  title="Edit FLAC/MP3 metadata tags"
-                  onClick={() => startEditTags(entry)}
-                >
-                  TAG
-                </button>
+                <div className="obs-track-row-actions">
+                  <ObsidianGlassButton
+                    size="sm"
+                    title="Edit FLAC/MP3 metadata tags"
+                    onClick={() => startEditTags(entry)}
+                  >
+                    Tags
+                  </ObsidianGlassButton>
+                </div>
               )}
             </div>
           ))}

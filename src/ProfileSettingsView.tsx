@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IconLayers, IconWaveform } from "./Icons";
+import { IconArrowLeft, IconLayers, IconWaveform } from "./Icons";
 import { ObsidianGlassButton, ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassCard } from "@/components/liquid-glass/glass-card";
@@ -1052,13 +1052,14 @@ export function ProfileSettingsView({
         <div className="stage-header">
           <div>
             {activeSubPage ? (
-              <button
-                type="button"
-                className="subpage-back-btn"
-                onClick={() => setActiveSubPage(null)}
-              >
-                ← Back
-              </button>
+              <div className="mb-2">
+                <ObsidianGlassButton
+                  size="sm"
+                  onClick={() => setActiveSubPage(null)}
+                >
+                  <IconArrowLeft size={14} /> Back
+                </ObsidianGlassButton>
+              </div>
             ) : (
               <div className="eyebrow">OBSIDIAN DESKTOP · WINDOWS</div>
             )}

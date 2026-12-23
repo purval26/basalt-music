@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
 import {
+  ObsidianGlassBadge,
   ObsidianGlassButton,
   ObsidianGlassCard,
   ObsidianGlassInput,
@@ -241,23 +242,23 @@ export function EntityDetailPanel({
           </div>
           <div className="entity-detail-meta">
             <div className="entity-detail-badges">
-              <span className="entity-type-badge">{itemType}</span>
+              <ObsidianGlassBadge className="uppercase tracking-wider text-[10px]">{itemType}</ObsidianGlassBadge>
               {!loading && tracks.length > 0 && (
                 <span className="entity-track-count">
                   {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
                   {runtime ? ` · ${runtime}` : ""}
                 </span>
               )}
-              {savedNotice && <span className="entity-saved-badge">{savedNotice}</span>}
-              <button
-                type="button"
-                className="entity-close-icon-btn"
+              {savedNotice && <ObsidianGlassBadge>{savedNotice}</ObsidianGlassBadge>}
+              <ObsidianGlassButton
+                size="sm"
+                className="ml-auto !h-[34px] !w-[34px] !min-w-0 !rounded-full !p-0"
                 onClick={onClose}
                 title="Close (Esc)"
                 aria-label="Close details"
               >
-                <IconClose size={16} />
-              </button>
+                <IconClose size={15} />
+              </ObsidianGlassButton>
             </div>
             <h3>{title}</h3>
             {subtitle &&

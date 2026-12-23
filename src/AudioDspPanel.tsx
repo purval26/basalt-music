@@ -573,15 +573,16 @@ export function AudioDspPanel({
           {BUILT_IN_PRESETS.map((preset) => {
             const active = selectedPresetName === preset.name;
             return (
-              <button
+              <ObsidianGlassButton
                 key={preset.name}
-                type="button"
+                size="sm"
+                variant={active ? "tinted" : "clear"}
+                active={active}
                 disabled={!controlsInteractive}
-                className={`eq-preset-chip${active ? " is-selected" : ""}`}
                 onClick={() => handleSelectPreset(preset)}
               >
                 {preset.name}
-              </button>
+              </ObsidianGlassButton>
             );
           })}
           {customPresets.map((preset) => {
@@ -611,14 +612,13 @@ export function AudioDspPanel({
               </div>
             );
           })}
-          <button
-            type="button"
+          <ObsidianGlassButton
+            size="sm"
             disabled={!controlsInteractive}
-            className="eq-preset-chip eq-preset-save"
             onClick={() => setSaveDialogOpen(true)}
           >
             + Save
-          </button>
+          </ObsidianGlassButton>
         </div>
 
         {/* 3. 15-BAND GRAPHIC EQ CARD (mirrors EqBandSlidersCard) */}

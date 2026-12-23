@@ -1849,11 +1849,21 @@ export default function App() {
 
           {activeNav === "audio" && (
             <section className="stage-section">
-              <div className="stage-header">
-                <div>
-                  <button className="subpage-back-btn" onClick={() => setActiveNav("profile")}>← Back to Profile</button>
-                  <div className="eyebrow">FLOAT32 ENGINE · JADOO DSP · WASAPI</div>
-                  <h1>Equalizer & Audio Pipeline</h1>
+              <div className="sources-header">
+                <div className="sources-header-left">
+                  <ObsidianGlassButton
+                    size="sm"
+                    className="!h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0"
+                    aria-label="Back to Profile"
+                    title="Back to Profile"
+                    onClick={() => setActiveNav("profile")}
+                  >
+                    <IconArrowLeft size={17} />
+                  </ObsidianGlassButton>
+                  <div>
+                    <div className="eyebrow">FLOAT32 ENGINE · JADOO DSP · WASAPI</div>
+                    <h1>Equalizer &amp; Audio Pipeline</h1>
+                  </div>
                 </div>
               </div>
 
@@ -1951,23 +1961,23 @@ export default function App() {
             <section className="stage-section">
               <div className="sources-header">
                 <div className="sources-header-left">
-                  <button
-                    type="button"
-                    className="sources-circle-btn"
+                  <ObsidianGlassButton
+                    size="sm"
+                    className="!h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0"
                     aria-label="Back to Profile"
                     title="Back to Profile"
                     onClick={() => setActiveNav("profile")}
                   >
-                    <IconArrowLeft size={18} />
-                  </button>
+                    <IconArrowLeft size={17} />
+                  </ObsidianGlassButton>
                   <div>
                     <div className="eyebrow">PROVIDERS · IMPORT · AUTH BRIDGE</div>
                     <h1>Sources</h1>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className={`sources-circle-btn${sourcesRefreshing ? " is-spinning" : ""}`}
+                <ObsidianGlassButton
+                  size="sm"
+                  className={`!h-[38px] !w-[38px] !min-w-0 !rounded-full !p-0${sourcesRefreshing ? " is-spinning" : ""}`}
                   aria-label="Refresh sources and auth status"
                   title="Refresh sources and auth status"
                   disabled={sourcesRefreshing}
@@ -1986,8 +1996,8 @@ export default function App() {
                     }
                   }}
                 >
-                  <IconRefresh size={17} />
-                </button>
+                  <IconRefresh size={16} />
+                </ObsidianGlassButton>
               </div>
 
               <ObsidianGlassCard className="p-4 sources-config-card">

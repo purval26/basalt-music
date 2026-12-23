@@ -3,6 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassDialog,
+  ObsidianGlassDialogClose,
+  ObsidianGlassDialogContent,
+  ObsidianGlassDialogDescription,
+  ObsidianGlassDialogFooter,
+  ObsidianGlassDialogTitle,
   ObsidianGlassInput,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
@@ -1449,79 +1455,55 @@ export function LibraryScreen({
       )}
 
       {/* ── MODAL: CREATE PLAYLIST ─────────────────────────────────────── */}
-      {showCreateModal && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create Playlist"
-          onClick={() => setShowCreateModal(false)}
-        >
-          <div className="ps-modal-card lib-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>New Playlist</h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close"
-                onClick={() => setShowCreateModal(false)}
-              >
-                ×
-              </button>
-            </div>
-            <p className="lib-modal-desc">
-              Create a new collection to organize tracks from YouTube Music, Monochrome, or
-              imports.
-            </p>
-            <ObsidianGlassInput
-              aria-label="Playlist name"
-              value={createName}
-              onValueChange={(v) => {
-                setCreateName(v);
-                setCreateError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void submitCreatePlaylist();
-              }}
-              placeholder="Playlist name"
-            />
-            {createError && <p className="error-message">{createError}</p>}
-            <div className="lib-modal-actions">
-              <ObsidianGlassButton onClick={() => setShowCreateModal(false)}>
-                Cancel
-              </ObsidianGlassButton>
-              <ObsidianGlassButton
-                variant="tinted"
-                active
-                onClick={() => void submitCreatePlaylist()}
-              >
-                Create
-              </ObsidianGlassButton>
-            </div>
+      <ObsidianGlassDialog open={showCreateModal} onOpenChange={setShowCreateModal}>
+        <ObsidianGlassDialogContent className="lib-modal-card">
+          <div className="ps-modal-header">
+            <ObsidianGlassDialogTitle>New Playlist</ObsidianGlassDialogTitle>
+            <ObsidianGlassDialogClose aria-label="Close" />
           </div>
-        </div>
-      )}
+          <ObsidianGlassDialogDescription className="lib-modal-desc">
+            Create a new collection to organize tracks from YouTube Music, Monochrome, or imports.
+          </ObsidianGlassDialogDescription>
+          <ObsidianGlassInput
+            aria-label="Playlist name"
+            value={createName}
+            onValueChange={(v) => {
+              setCreateName(v);
+              setCreateError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitCreatePlaylist();
+            }}
+            placeholder="Playlist name"
+          />
+          {createError && <p className="error-message">{createError}</p>}
+          <ObsidianGlassDialogFooter>
+            <ObsidianGlassButton onClick={() => setShowCreateModal(false)}>
+              Cancel
+            </ObsidianGlassButton>
+            <ObsidianGlassButton
+              variant="tinted"
+              active
+              onClick={() => void submitCreatePlaylist()}
+            >
+              Create
+            </ObsidianGlassButton>
+          </ObsidianGlassDialogFooter>
+        </ObsidianGlassDialogContent>
+      </ObsidianGlassDialog>
 
       {/* ── MODAL: EDIT PLAYLIST (Name + Custom Cover) ─────────────────── */}
-      {editPlaylistTarget && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit Playlist"
-          onClick={() => setEditPlaylistTarget(null)}
-        >
-          <div className="ps-modal-card lib-modal-card" onClick={(e) => e.stopPropagation()}>
+      <ObsidianGlassDialog
+        open={Boolean(editPlaylistTarget)}
+        onOpenChange={(open) => {
+          if (!open) setEditPlaylistTarget(null);
+        }}
+      >
+        {editPlaylistTarget && (
+          <ObsidianGlassDialogContent className="lib-modal-card">
             <div className="ps-modal-header">
-              <h3>Edit Playlist</h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close"
-                onClick={() => setEditPlaylistTarget(null)}
-              >
-                ×
-              </button>
+              <ObsidianGlassDialogTitle>Edit Playlist</ObsidianGlassDialogTitle>
+              <ObsidianGlassDialogClose aria-label="Close" />
             </div>
             <div className="lib-edit-cover-preview">
               <CompositePlaylistCover
@@ -1563,7 +1545,7 @@ export function LibraryScreen({
               placeholder="https://… (leave blank for automatic 4-tile mosaic)"
             />
             {editError && <p className="error-message">{editError}</p>}
-            <div className="lib-modal-actions">
+            <ObsidianGlassDialogFooter>
               <ObsidianGlassButton onClick={() => setEditPlaylistTarget(null)}>
                 Cancel
               </ObsidianGlassButton>
@@ -1574,37 +1556,29 @@ export function LibraryScreen({
               >
                 Save
               </ObsidianGlassButton>
-            </div>
-          </div>
-        </div>
-      )}
+            </ObsidianGlassDialogFooter>
+          </ObsidianGlassDialogContent>
+        )}
+      </ObsidianGlassDialog>
 
       {/* ── MODAL: DELETE PLAYLIST CONFIRMATION ────────────────────────── */}
-      {deleteTarget && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Delete Playlist"
-          onClick={() => setDeleteTarget(null)}
-        >
-          <div className="ps-modal-card lib-modal-card" onClick={(e) => e.stopPropagation()}>
+      <ObsidianGlassDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      >
+        {deleteTarget && (
+          <ObsidianGlassDialogContent className="lib-modal-card">
             <div className="ps-modal-header">
-              <h3>Delete Playlist</h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close"
-                onClick={() => setDeleteTarget(null)}
-              >
-                ×
-              </button>
+              <ObsidianGlassDialogTitle>Delete Playlist</ObsidianGlassDialogTitle>
+              <ObsidianGlassDialogClose aria-label="Close" />
             </div>
-            <p className="lib-modal-desc">
-              Are you sure you want to delete <strong>{deleteTarget.name}</strong>? This removes
-              the playlist from your library without deleting local files.
-            </p>
-            <div className="lib-modal-actions">
+            <ObsidianGlassDialogDescription className="lib-modal-desc">
+              Are you sure you want to delete <strong>{deleteTarget.name}</strong>? This removes the
+              playlist from your library without deleting local files.
+            </ObsidianGlassDialogDescription>
+            <ObsidianGlassDialogFooter>
               <ObsidianGlassButton onClick={() => setDeleteTarget(null)}>
                 Cancel
               </ObsidianGlassButton>
@@ -1615,95 +1589,71 @@ export function LibraryScreen({
               >
                 Delete
               </ObsidianGlassButton>
-            </div>
-          </div>
-        </div>
-      )}
+            </ObsidianGlassDialogFooter>
+          </ObsidianGlassDialogContent>
+        )}
+      </ObsidianGlassDialog>
 
       {/* ── MODAL: ADD LOCAL WINDOWS FOLDER ────────────────────────────── */}
-      {showAddFolderModal && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Import Local Folder"
-          onClick={() => setShowAddFolderModal(false)}
-        >
-          <div className="ps-modal-card lib-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>Import Local Folder</h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close"
-                onClick={() => setShowAddFolderModal(false)}
-              >
-                ×
-              </button>
-            </div>
-            <p className="lib-modal-desc">
-              Enter a Windows folder path containing FLAC, MP3, M4A, WAV, OGG, or Opus files. It
-              will stay saved in your Library across restarts.
-            </p>
-            <ObsidianGlassInput
-              aria-label="Windows folder path"
-              value={newFolderPath}
-              onValueChange={(v) => {
-                setNewFolderPath(v);
-                setFolderModalError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void submitAddLocalFolder();
-              }}
-              placeholder="D:\Music\FLAC Archive"
-            />
-            {folderModalError && <p className="error-message">{folderModalError}</p>}
-            <div className="lib-modal-actions">
-              <ObsidianGlassButton onClick={() => setShowAddFolderModal(false)}>
-                Cancel
-              </ObsidianGlassButton>
-              <ObsidianGlassButton
-                variant="tinted"
-                active
-                disabled={!newFolderPath.trim() || folderModalBusy}
-                onClick={() => void submitAddLocalFolder()}
-              >
-                {folderModalBusy ? "Scanning…" : "Add Folder"}
-              </ObsidianGlassButton>
-            </div>
+      <ObsidianGlassDialog open={showAddFolderModal} onOpenChange={setShowAddFolderModal}>
+        <ObsidianGlassDialogContent className="lib-modal-card">
+          <div className="ps-modal-header">
+            <ObsidianGlassDialogTitle>Import Local Folder</ObsidianGlassDialogTitle>
+            <ObsidianGlassDialogClose aria-label="Close" />
           </div>
-        </div>
-      )}
+          <ObsidianGlassDialogDescription className="lib-modal-desc">
+            Enter a Windows folder path containing FLAC, MP3, M4A, WAV, OGG, or Opus files. It will
+            stay saved in your Library across restarts.
+          </ObsidianGlassDialogDescription>
+          <ObsidianGlassInput
+            aria-label="Windows folder path"
+            value={newFolderPath}
+            onValueChange={(v) => {
+              setNewFolderPath(v);
+              setFolderModalError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitAddLocalFolder();
+            }}
+            placeholder="D:\Music\FLAC Archive"
+          />
+          {folderModalError && <p className="error-message">{folderModalError}</p>}
+          <ObsidianGlassDialogFooter>
+            <ObsidianGlassButton onClick={() => setShowAddFolderModal(false)}>
+              Cancel
+            </ObsidianGlassButton>
+            <ObsidianGlassButton
+              variant="tinted"
+              active
+              disabled={!newFolderPath.trim() || folderModalBusy}
+              onClick={() => void submitAddLocalFolder()}
+            >
+              {folderModalBusy ? "Scanning…" : "Add Folder"}
+            </ObsidianGlassButton>
+          </ObsidianGlassDialogFooter>
+        </ObsidianGlassDialogContent>
+      </ObsidianGlassDialog>
 
       {/* ── MODAL: SPOTIFY / YOUTUBE IMPORT ────────────────────────────── */}
-      {importModalMode && (
-        <div
-          className="ps-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={importModalMode === "spotify" ? "Spotify Import" : "YouTube Import"}
-          onClick={() => !importBusy && setImportModalMode(null)}
-        >
-          <div className="ps-modal-card lib-modal-card" onClick={(e) => e.stopPropagation()}>
+      <ObsidianGlassDialog
+        open={Boolean(importModalMode)}
+        onOpenChange={(open) => {
+          if (!open && !importBusy) setImportModalMode(null);
+        }}
+      >
+        {importModalMode && (
+          <ObsidianGlassDialogContent className="lib-modal-card">
             <div className="ps-modal-header">
-              <h3>
+              <ObsidianGlassDialogTitle>
                 {importModalMode === "spotify" ? "Spotify Import" : "YouTube Import"}
-              </h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close"
-                disabled={importBusy}
-                onClick={() => setImportModalMode(null)}
-              >
-                ×
-              </button>
+              </ObsidianGlassDialogTitle>
+              {!importBusy && <ObsidianGlassDialogClose aria-label="Close" />}
             </div>
-            <p className="lib-modal-desc">
+            <ObsidianGlassDialogDescription className="lib-modal-desc">
               {importModalMode === "spotify"
                 ? "Paste a Spotify playlist or album URL / URI. Tracks will be matched and added to a new Library playlist."
                 : "Paste a YouTube or YouTube Music playlist URL or ID (PL… / VL…)."}
-            </p>
+            </ObsidianGlassDialogDescription>
             <ObsidianGlassInput
               aria-label="Playlist URL or ID"
               value={importUrl}
@@ -1721,7 +1671,7 @@ export function LibraryScreen({
               }
             />
             {importError && <p className="error-message">{importError}</p>}
-            <div className="lib-modal-actions">
+            <ObsidianGlassDialogFooter>
               <ObsidianGlassButton
                 disabled={importBusy}
                 onClick={() => setImportModalMode(null)}
@@ -1736,10 +1686,10 @@ export function LibraryScreen({
               >
                 {importBusy ? "Importing…" : "Import"}
               </ObsidianGlassButton>
-            </div>
-          </div>
-        </div>
-      )}
+            </ObsidianGlassDialogFooter>
+          </ObsidianGlassDialogContent>
+        )}
+      </ObsidianGlassDialog>
     </section>
   );
 }
