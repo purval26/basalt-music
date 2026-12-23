@@ -1139,7 +1139,7 @@ export default function App() {
             nextEntry.videoId || nextEntry.providerId || nextEntry.id,
             nextEntry.title,
             nextEntry.artist,
-            nextEntry.sourceKind,
+            nextEntry.sourceKind || "youtube",
             nextEntry.art,
           );
           await invoke("queue_remote_next", { candidate: fallback });

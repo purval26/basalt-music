@@ -503,7 +503,6 @@ const RAIN_DROPS = Array.from({ length: 24 }, (_, i) => ({
  */
 export function ObsidianStyleLyricsView({
   lines,
-  activeRows,
   scrollLine,
   smoothPos,
   browsing,
