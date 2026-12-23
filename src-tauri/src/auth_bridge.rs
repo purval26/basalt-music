@@ -32,6 +32,196 @@ const SPOTIFY_UA: &str =
 const JNN_API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
 const JNN_REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
 const JNN_CREATE_URL: &str = "https://www.youtube.com/api/jnn/v1/Create";
+#[allow(dead_code)]
+const JNN_GENERATE_IT_URL: &str = "https://www.youtube.com/api/jnn/v1/GenerateIT";
+const BOTGUARD_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_web_safe_base64(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim().trim_end_matches('=');
+    let mut out = Vec::with_capacity(trimmed.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in trimmed.bytes() {
+        let Some(val) = b64_val(b) else {
+            return Err("Invalid base64 payload".to_owned());
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn encode_web_safe_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub(crate) fn descramble_jnn_challenge(scrambled: &str) -> Result<String, String> {
+    let bytes = decode_web_safe_base64(scrambled)?;
+    let shifted: Vec<u8> = bytes.into_iter().map(|b| b.wrapping_add(97)).collect();
+    String::from_utf8(shifted).map_err(|e| format!("Invalid UTF-8 in descrambled challenge: {e}"))
+}
+
+pub(crate) fn to_js_uint8_array(bytes: &[u8]) -> String {
+    let mut out = String::from("new Uint8Array([");
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&b.to_string());
+    }
+    out.push_str("])");
+    out
+}
+
+#[allow(dead_code)]
+pub(crate) fn encode_po_token_bytes(comma_separated_u8: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    for part in comma_separated_u8.split(',') {
+        let val = part
+            .trim()
+            .parse::<u8>()
+            .map_err(|e| format!("Invalid PoToken byte value: {e}"))?;
+        bytes.push(val);
+    }
+    Ok(encode_web_safe_base64(&bytes))
+}
+
+fn first_string_in_array(val: Option<&serde_json::Value>) -> Option<String> {
+    val?.as_array()?
+        .iter()
+        .find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+}
+
+pub(crate) fn parse_jnn_challenge_payload(raw_body: &str) -> Result<String, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(raw_body).map_err(|e| format!("Invalid BotGuard JNN JSON: {e}"))?;
+    let root_arr = root
+        .as_array()
+        .ok_or_else(|| "BotGuard JNN response is not a JSON array".to_owned())?;
+    let challenge_arr_owned: serde_json::Value;
+    let challenge_arr = if let Some(scrambled) = root_arr.get(1).and_then(|v| v.as_str()) {
+        let descrambled = descramble_jnn_challenge(scrambled)?;
+        challenge_arr_owned = serde_json::from_str(&descrambled)
+            .map_err(|e| format!("Invalid descrambled BotGuard challenge JSON: {e}"))?;
+        challenge_arr_owned
+            .as_array()
+            .ok_or_else(|| "Descrambled BotGuard challenge is not an array".to_owned())?
+    } else {
+        root_arr
+            .first()
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "BotGuard JNN Create returned an empty challenge payload".to_owned())?
+    };
+
+    let get_str = |idx: usize| -> &str {
+        challenge_arr
+            .get(idx)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    };
+    let normalized = serde_json::json!({
+        "messageId": get_str(0),
+        "interpreter": {
+            "safeScript": first_string_in_array(challenge_arr.get(1)),
+            "trustedUrl": first_string_in_array(challenge_arr.get(2)),
+        },
+        "interpreterHash": get_str(3),
+        "program": get_str(4),
+        "globalName": get_str(5),
+        "experimentsBlob": get_str(7),
+    });
+    serde_json::to_string(&normalized)
+        .map_err(|e| format!("Failed to serialize BotGuard JNN challenge: {e}"))
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_jnn_integrity_token(raw_body: &str) -> Result<(String, u64), String> {
+    let arr: serde_json::Value = serde_json::from_str(raw_body)
+        .map_err(|e| format!("Invalid BotGuard GenerateIT JSON: {e}"))?;
+    let token_b64 = arr
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing integrity token string".to_owned())?;
+    let ttl_sec = arr
+        .get(1)
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "Missing integrity token TTL".to_owned())?;
+    let bytes = decode_web_safe_base64(token_b64)?;
+    Ok((to_js_uint8_array(&bytes), ttl_sec))
+}
+
+pub(crate) async fn jnn_post(
+    client: &reqwest::Client,
+    url: &str,
+    json_array_body: &str,
+) -> Result<String, String> {
+    let resp = client
+        .post(url)
+        .header("User-Agent", BOTGUARD_USER_AGENT)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json+protobuf")
+        .header("x-goog-api-key", JNN_API_KEY)
+        .header("x-user-agent", "grpc-web-javascript/0.1")
+        .body(json_array_body.to_owned())
+        .send()
+        .await
+        .map_err(|e| format!("BotGuard JNN request failed: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("BotGuard JNN returned HTTP {status}"));
+    }
+    resp.text()
+        .await
+        .map_err(|e| format!("Failed to read BotGuard JNN response: {e}"))
+}
+
+#[allow(dead_code)]
+pub(crate) async fn jnn_generate_it(
+    client: &reqwest::Client,
+    botguard_response: &str,
+) -> Result<(String, u64), String> {
+    let escaped = serde_json::to_string(botguard_response)
+        .map_err(|e| format!("Failed to quote BotGuard response: {e}"))?;
+    let body = format!(r#"["{JNN_REQUEST_KEY}", {escaped}]"#);
+    let raw = jnn_post(client, JNN_GENERATE_IT_URL, &body).await?;
+    parse_jnn_integrity_token(&raw)
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -995,33 +1185,11 @@ impl AuthBridgeState {
 
         // Probe YouTube BotGuard JNN Create endpoint (mirrors ObsidianPoTokenBridge.kt).
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(12))
             .build()
             .map_err(|e| e.to_string())?;
-        let jnn_resp = client
-            .post(JNN_CREATE_URL)
-            .header("x-goog-api-key", JNN_API_KEY)
-            .header("Content-Type", "application/json+protobuf")
-            .body(format!(r#"["{JNN_REQUEST_KEY}"]"#))
-            .send()
-            .await
-            .map_err(|e| format!("BotGuard JNN Create request failed: {e}"))?;
-
-        let status = jnn_resp.status();
-        if !status.is_success() {
-            return Err(format!("BotGuard JNN Create returned HTTP {status}"));
-        }
-        let jnn_body = jnn_resp
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read BotGuard JNN Create response: {e}"))?;
-        let jnn_challenge: serde_json::Value = serde_json::from_str(&jnn_body)
-            .map_err(|e| format!("Invalid BotGuard JNN Create JSON payload: {e}"))?;
-        if !jnn_challenge.as_array().is_some_and(|arr| !arr.is_empty()) {
-            return Err("BotGuard JNN Create returned an empty challenge payload".to_owned());
-        }
-        let jnn_challenge_json = serde_json::to_string(&jnn_challenge)
-            .map_err(|e| format!("Failed to serialize BotGuard JNN challenge: {e}"))?;
+        let jnn_body = jnn_post(&client, JNN_CREATE_URL, &format!(r#"["{JNN_REQUEST_KEY}"]"#)).await?;
+        let jnn_challenge_json = parse_jnn_challenge_payload(&jnn_body)?;
 
         let (tx, rx) = oneshot::channel();
         {
@@ -1469,5 +1637,46 @@ mod tests {
         assert_eq!(loaded, sample);
         clear_persisted_auth(&path);
         assert_eq!(load_persisted_auth(&path), PersistedAuthState::default());
+    }
+
+    #[test]
+    fn jnn_challenge_codec_descrambles_and_parses_both_forms() {
+        let raw_arr = r#"["msg-1",["safe-js"],["bg-script-url"],"hash-abc","prog-xyz","globalFn","","exp-blob"]"#;
+        let scrambled_bytes: Vec<u8> = raw_arr.bytes().map(|b| b.wrapping_sub(97)).collect();
+        let scrambled_b64 = encode_web_safe_base64(&scrambled_bytes);
+        assert_eq!(
+            descramble_jnn_challenge(&scrambled_b64).expect("descramble"),
+            raw_arr
+        );
+
+        let wrapped = serde_json::json!([null, scrambled_b64]).to_string();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&parse_jnn_challenge_payload(&wrapped).expect("parse wrapped"))
+                .expect("valid json");
+        assert_eq!(parsed["messageId"], "msg-1");
+        assert_eq!(parsed["interpreter"]["safeScript"], "safe-js");
+        assert_eq!(parsed["interpreter"]["trustedUrl"], "bg-script-url");
+        assert_eq!(parsed["interpreterHash"], "hash-abc");
+        assert_eq!(parsed["program"], "prog-xyz");
+        assert_eq!(parsed["globalName"], "globalFn");
+        assert_eq!(parsed["experimentsBlob"], "exp-blob");
+
+        let direct = format!("[{raw_arr}]");
+        let parsed_direct: serde_json::Value =
+            serde_json::from_str(&parse_jnn_challenge_payload(&direct).expect("parse direct"))
+                .expect("valid json");
+        assert_eq!(parsed_direct, parsed);
+    }
+
+    #[test]
+    fn jnn_integrity_token_and_po_token_bytes_round_trip() {
+        let token_b64 = encode_web_safe_base64(&[1, 2, 255]);
+        let payload = serde_json::json!([token_b64, 43200]).to_string();
+        let (u8_lit, ttl) = parse_jnn_integrity_token(&payload).expect("parse integrity token");
+        assert_eq!(u8_lit, "new Uint8Array([1,2,255])");
+        assert_eq!(ttl, 43200);
+
+        let encoded = encode_po_token_bytes("1, 2, 255").expect("encode po token");
+        assert_eq!(decode_web_safe_base64(&encoded).expect("decode"), vec![1, 2, 255]);
     }
 }
