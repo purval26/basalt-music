@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
+import { type LyricsTrack } from "./LyricsPanel";
 import { AudioDspPanel } from "./AudioDspPanel";
 import { AuthBridgePanel } from "./AuthBridgePanel";
 import { SourcesPanel } from "./SourcesPanel";
@@ -11,7 +11,7 @@ import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
 import { LibraryScreen } from "./LibraryScreen";
 import { SearchScreen } from "./SearchScreen";
-import { TrackArt, resolveArtworkUrl } from "./TrackArt";
+import { resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
 import {
@@ -49,7 +49,6 @@ import {
   IconClose,
   IconMax,
   IconMin,
-  IconPlus,
   IconRestore,
 } from "./Icons";
 
@@ -108,7 +107,6 @@ type SavedQueue = {
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
 type LibraryTab = "library" | "downloads" | "history";
 type NavView = "home" | "search" | "library" | "profile" | "audio" | "sources";
-type RightPanel = "now_playing" | "lyrics" | "queue" | null;
 type CanvasFetchResponse = { url: string | null; needsAuth: boolean; reason: string | null };
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
@@ -206,9 +204,7 @@ export default function App() {
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("library");
-  const [railOpenPlaylistId, setRailOpenPlaylistId] = useState<number | null>(null);
   const [activeNav, setActiveNav] = useState<NavView>("home");
-  const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
   const [canvasEnabled, setCanvasEnabled] = useState(() => loadObsidianSettings().canvasEnabled !== false);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
   const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
@@ -1478,51 +1474,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className={`workspace-grid${rightPanel ? " with-inspector" : ""}`}>
-        <aside className="nav-rail" aria-label="Playlists and engine status">
-
-          <div className="rail-section-head">
-            <span>PLAYLISTS</span>
-            <button
-              className="rail-add-btn"
-              title="Manage playlists"
-              onClick={() => {
-                setActiveNav("library");
-                setLibraryTab("library");
-                void refreshLibrary();
-              }}
-            >
-              <IconPlus size={13} />
-            </button>
-          </div>
-          <div className="rail-playlists">
-            {playlists.length === 0 ? (
-              <span className="rail-empty">No playlists yet</span>
-            ) : (
-              playlists.map((pl) => (
-                <button
-                  key={pl.id}
-                  className={`rail-playlist-item${activeNav === "library" && libraryTab === "library" && selectedPlaylistId === pl.id ? " active" : ""}`}
-                  onClick={() => {
-                    setActiveNav("library");
-                    setLibraryTab("library");
-                    setRailOpenPlaylistId(pl.id);
-                    void selectPlaylist(pl.id);
-                  }}
-                >
-                  <span className="rail-pl-name">{pl.is_liked_songs ? "♥ " : ""}{pl.name}</span>
-                  <small>{pl.track_count}</small>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="rail-footer">
-            <span className={`status-dot ${snapshot.state}`} />
-            <span>{snapshot.output_sample_rate ? `${(snapshot.output_sample_rate / 1000).toFixed(1)} kHz Float32` : "Float32 Engine"}</span>
-          </div>
-        </aside>
-
+      <div className="workspace-grid">
         <main className="main-stage" onScroll={logContentScroll}>
           {(commandError || snapshot.error) && (
             <div className="error-banner" role="alert">
@@ -1623,8 +1575,8 @@ export default function App() {
             <LibraryScreen
               activeSubTab={libraryTab}
               onSubTabChange={setLibraryTab}
-              externalOpenPlaylistId={railOpenPlaylistId}
-              onExternalOpenConsumed={() => setRailOpenPlaylistId(null)}
+              externalOpenPlaylistId={null}
+              onExternalOpenConsumed={() => {}}
               playlists={playlists}
               selectedPlaylistId={selectedPlaylistId}
               playlistTracks={playlistTracks}
@@ -1892,119 +1844,6 @@ export default function App() {
             </section>
           )}
         </main>
-
-        {rightPanel && (
-          <aside className="right-inspector" aria-label="Inspector">
-            <div className="inspector-header">
-              <div className="inspector-tabs">
-                <button className={`tab-button${rightPanel === "now_playing" ? " active" : ""}`} onClick={() => setRightPanel("now_playing")}>
-                  Visuals
-                </button>
-                <button className={`tab-button${rightPanel === "queue" ? " active" : ""}`} onClick={() => setRightPanel("queue")}>
-                  Queue {queueSnapshot?.entries.length ? `(${queueSnapshot.entries.length})` : ""}
-                </button>
-                <button className={`tab-button${rightPanel === "lyrics" ? " active" : ""}`} onClick={() => setRightPanel("lyrics")}>
-                  Lyrics
-                </button>
-              </div>
-              <button className="inspector-close" aria-label="Close inspector" onClick={() => setRightPanel(null)}><IconClose size={15} /></button>
-            </div>
-
-            <div className="inspector-body">
-              {rightPanel === "now_playing" && (
-                <section className="now-playing-stage" aria-label="Now playing visuals">
-                  <div className="np-visual-frame">
-                    {canvasEnabled && canvasUrl ? (
-                      <video className="np-canvas-video" src={canvasUrl} autoPlay loop muted playsInline />
-                    ) : (
-                      <TrackArt
-                        src={currentTrack?.thumbnailUrl}
-                        videoId={currentTrack?.videoId}
-                        title={currentTrack?.title || "Obsidian"}
-                        className="np-cover-img"
-                        placeholderClassName="np-cover-placeholder"
-                      />
-                    )}
-                    {canvasEnabled && canvasUrl && <span className="np-canvas-badge">SPOTIFY CANVAS</span>}
-                  </div>
-                  <div className="np-track-meta">
-                    <strong>{currentTrack?.title || (snapshot.track ? "Local Audio Track" : "Nothing Playing")}</strong>
-                    <span>{currentTrack?.artist || "Play any track to view artwork & Canvas"}</span>
-                  </div>
-                  {canvasStatus.reason && !canvasUrl && (
-                    <div className="canvas-hint-card">
-                      <small>{canvasStatus.reason}</small>
-                      {canvasStatus.needsAuth && (
-                        <button
-                          className="secondary-button"
-                          onClick={() => setActiveNav("sources")}
-                        >
-                          Open Sources & Sync →
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {rightPanel === "lyrics" && (
-                <LyricsPanel
-                  track={currentTrack}
-                  positionMs={snapshot.position_ms}
-                  durationMs={snapshot.duration_ms}
-                  isPlaying={snapshot.state === "playing"}
-                  onSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
-                />
-              )}
-
-              {rightPanel === "queue" && (
-                queueSnapshot && queueSnapshot.entries.length > 0 ? (
-                  <section className="queue-panel" aria-label="Playback queue">
-                    <div className="queue-heading">
-                      <div>
-                        <strong>Up Next</strong>
-                        <small>
-                          {queueSnapshot.entries.length} tracks · {queueSnapshot.type.replace(/_/g, " ")}
-                          {queueSnapshot.type === "SEARCH" || queueSnapshot.type === "SINGLE_TRACK" ? " · RADIO" : ""}
-                        </small>
-                      </div>
-                      <div className="queue-actions">
-                        <button className={`secondary-button${queueSnapshot.shuffled ? " active" : ""}`} onClick={() => void mutateQueue("toggle_shuffle")} title="Toggle shuffle">Shuffle</button>
-                        <button className="secondary-button" onClick={() => void mutateQueue("toggle_repeat")} title="Cycle repeat mode">
-                          Repeat {(["Off", "One", "All"][queueSnapshot.repeatMode ?? 0] ?? "Off")}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="queue-list">
-                      {queueSnapshot.entries.map((entry, index) => (
-                        <div className={`queue-row${index === activeQueueIndex ? " active" : ""}`} key={entry.entry}>
-                          <button className="queue-entry" onClick={() => void mutateQueue("jump_to_queue_item", { index })}>
-                            <span className="row-with-art">
-                              <TrackArt src={entry.art} videoId={entry.videoId || entry.providerId || entry.id} source={entry.sourceKind} title={entry.title} />
-                              <span className="row-text">
-                                <strong>{entry.title}</strong>
-                                <small>{entry.artist}{entry.manual ? " · Manual" : ""}</small>
-                              </span>
-                            </span>
-                            {index === activeQueueIndex ? <em>PLAYING</em> : <small>{formatTime((entry.durationSeconds ?? 0) * 1_000)}</small>}
-                          </button>
-                          <button className="queue-icon-button" title="Move up" disabled={index === 0} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index - 1 })}>↑</button>
-                          <button className="queue-icon-button" title="Move down" disabled={index === queueSnapshot.entries.length - 1} onClick={() => void mutateQueue("move_queue_item", { fromIndex: index, toIndex: index + 1 })}>↓</button>
-                          <button className="queue-icon-button" title="Remove from queue" disabled={index === activeQueueIndex} onClick={() => void mutateQueue("remove_queue_item", { index })}>×</button>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ) : (
-                  <div className="inspector-empty">
-                    <strong>Queue is empty</strong>
-                    <p>Play a track from Home, Search, or Library to populate the playback queue.</p>
-                  </div>
-                )
-              )}
-            </div>
-          </aside>
-        )}
       </div>
 
       <EdgeBeatAura
