@@ -970,72 +970,6 @@ export function NowPlayingSheet({
                       </GlassMenuSub>
                     )}
 
-                    <GlassMenuSub>
-                      <GlassMenuSubTrigger>
-                        <IconSliders size={16} />
-                        <span>Audio &amp; Quality</span>
-                      </GlassMenuSubTrigger>
-                      <GlassMenuSubContent sideOffset={12} className="np-glass-menu-content">
-                        <GlassMenuItem
-                          disabled={!track || isLocalTrack}
-                          onSelect={() => {
-                            if (onUpgradeQuality) {
-                              onUpgradeQuality();
-                            } else {
-                              showAlert("Audio upgrade requested");
-                            }
-                          }}
-                        >
-                          <IconSparkle size={16} />
-                          <span className="np-menu-item-text">
-                            <span>Upgrade Quality</span>
-                            <small>{upgradeSubtitle}</small>
-                          </span>
-                        </GlassMenuItem>
-
-                        <GlassMenuItem
-                          disabled={!track || isLocalTrack}
-                          onSelect={() => {
-                            if (onOriginalAudio) {
-                              onOriginalAudio();
-                            } else {
-                              showAlert("Switched to original audio");
-                            }
-                          }}
-                        >
-                          <IconMusicNote size={16} />
-                          <span className="np-menu-item-text">
-                            <span>Original Audio</span>
-                            <small>{originalSubtitle}</small>
-                          </span>
-                        </GlassMenuItem>
-
-                        <GlassMenuSeparator />
-
-                        {onOpenEqualizer && (
-                          <GlassMenuItem
-                            onSelect={() => {
-                              onClose();
-                              onOpenEqualizer();
-                            }}
-                          >
-                            <IconSliders size={16} />
-                            <span>Equalizer &amp; DSP</span>
-                          </GlassMenuItem>
-                        )}
-
-                        <GlassMenuItem
-                          onSelect={() => {
-                            onClose();
-                            onOpenSources();
-                          }}
-                        >
-                          <IconSliders size={16} />
-                          <span>Sources &amp; Sync</span>
-                        </GlassMenuItem>
-                      </GlassMenuSubContent>
-                    </GlassMenuSub>
-
                     <GlassMenuItem
                       disabled={!track}
                       onSelect={() => {
@@ -1049,56 +983,41 @@ export function NowPlayingSheet({
                       <IconDownload size={16} />
                       <span>Download to Folder</span>
                     </GlassMenuItem>
-                  </GlassMenuGroup>
 
-                  <GlassMenuSeparator />
-
-                  {onStartRadio && (
                     <GlassMenuItem
-                      disabled={!track}
+                      disabled={!track || isLocalTrack}
                       onSelect={() => {
-                        onStartRadio();
-                        showAlert("Starting track radio…");
+                        if (onUpgradeQuality) {
+                          onUpgradeQuality();
+                        } else {
+                          showAlert("Audio upgrade requested");
+                        }
                       }}
                     >
                       <IconSparkle size={16} />
-                      <span>Start Track Radio</span>
+                      <span className="np-menu-item-text">
+                        <span>Upgrade Quality</span>
+                        <small>{upgradeSubtitle}</small>
+                      </span>
                     </GlassMenuItem>
-                  )}
 
-                  {onGoToArtist && (
                     <GlassMenuItem
-                      disabled={!track?.artist}
+                      disabled={!track || isLocalTrack}
                       onSelect={() => {
-                        onClose();
-                        onGoToArtist();
+                        if (onOriginalAudio) {
+                          onOriginalAudio();
+                        } else {
+                          showAlert("Switched to original audio");
+                        }
                       }}
                     >
                       <IconMusicNote size={16} />
-                      <span>Go to Artist</span>
+                      <span className="np-menu-item-text">
+                        <span>Original Audio</span>
+                        <small>{originalSubtitle}</small>
+                      </span>
                     </GlassMenuItem>
-                  )}
-
-                  {onGoToAlbum && (
-                    <GlassMenuItem
-                      disabled={!track}
-                      onSelect={() => {
-                        onClose();
-                        onGoToAlbum();
-                      }}
-                    >
-                      <IconMusicNote size={16} />
-                      <span>Go to Album</span>
-                    </GlassMenuItem>
-                  )}
-
-                  <GlassMenuItem
-                    disabled={!track}
-                    onSelect={() => setCreditsOpen(true)}
-                  >
-                    <IconMusicNote size={16} />
-                    <span>Track Credits</span>
-                  </GlassMenuItem>
+                  </GlassMenuGroup>
 
                   <GlassMenuSeparator />
 
@@ -1110,6 +1029,86 @@ export function NowPlayingSheet({
                     <IconSparkle size={16} />
                     <span>Spotify Canvas</span>
                   </GlassMenuCheckboxItem>
+
+                  <GlassMenuSub>
+                    <GlassMenuSubTrigger>
+                      <IconMusicNote size={16} />
+                      <span>Track &amp; Credits</span>
+                    </GlassMenuSubTrigger>
+                    <GlassMenuSubContent sideOffset={12} className="np-glass-menu-content">
+                      <GlassMenuItem
+                        disabled={!track}
+                        onSelect={() => setCreditsOpen(true)}
+                      >
+                        <IconMusicNote size={16} />
+                        <span>Track Credits</span>
+                      </GlassMenuItem>
+
+                      {onGoToArtist && (
+                        <GlassMenuItem
+                          disabled={!track?.artist}
+                          onSelect={() => {
+                            onClose();
+                            onGoToArtist();
+                          }}
+                        >
+                          <IconMusicNote size={16} />
+                          <span>Go to Artist</span>
+                        </GlassMenuItem>
+                      )}
+
+                      {onGoToAlbum && (
+                        <GlassMenuItem
+                          disabled={!track}
+                          onSelect={() => {
+                            onClose();
+                            onGoToAlbum();
+                          }}
+                        >
+                          <IconMusicNote size={16} />
+                          <span>Go to Album</span>
+                        </GlassMenuItem>
+                      )}
+
+                      {onStartRadio && (
+                        <>
+                          <GlassMenuSeparator />
+                          <GlassMenuItem
+                            disabled={!track}
+                            onSelect={() => {
+                              onStartRadio();
+                              showAlert("Starting track radio…");
+                            }}
+                          >
+                            <IconSparkle size={16} />
+                            <span>Start Track Radio</span>
+                          </GlassMenuItem>
+                        </>
+                      )}
+                    </GlassMenuSubContent>
+                  </GlassMenuSub>
+
+                  {onOpenEqualizer && (
+                    <GlassMenuItem
+                      onSelect={() => {
+                        onClose();
+                        onOpenEqualizer();
+                      }}
+                    >
+                      <IconSliders size={16} />
+                      <span>Equalizer &amp; DSP</span>
+                    </GlassMenuItem>
+                  )}
+
+                  <GlassMenuItem
+                    onSelect={() => {
+                      onClose();
+                      onOpenSources();
+                    }}
+                  >
+                    <IconSliders size={16} />
+                    <span>Sources &amp; Sync</span>
+                  </GlassMenuItem>
                 </GlassMenuContent>
               </GlassMenu>
             </div>
