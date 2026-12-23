@@ -313,8 +313,38 @@ export function LyricsPanel({
   const lastFocusRef = useRef<number>(-1);
   const lastTranslationKeyRef = useRef<string | null>(null);
   const providerCacheRef = useRef<Partial<Record<LyricsSource, LyricsResult>>>({});
+  const [timingOffsetMs, setTimingOffsetMs] = useState(0);
 
   const effectiveDurationMs = track && track.durationMs > 0 ? track.durationMs : durationMs;
+
+  useEffect(() => {
+    if (!track?.videoId) {
+      setTimingOffsetMs(0);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem("obsidian.lyrics-offset.v1");
+      const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      setTimingOffsetMs(typeof map[track.videoId] === "number" ? map[track.videoId] : 0);
+    } catch {
+      setTimingOffsetMs(0);
+    }
+  }, [track?.videoId]);
+
+  const adjustTimingOffset = (nextMs: number) => {
+    const clamped = Math.max(-5000, Math.min(5000, nextMs));
+    setTimingOffsetMs(clamped);
+    if (!track?.videoId) return;
+    try {
+      const raw = localStorage.getItem("obsidian.lyrics-offset.v1");
+      const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      if (clamped === 0) delete map[track.videoId];
+      else map[track.videoId] = clamped;
+      localStorage.setItem("obsidian.lyrics-offset.v1", JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     clockRef.current.reAnchor(positionMs, 1, isPlaying);
@@ -520,20 +550,22 @@ export function LyricsPanel({
   }, [lyrics?.lines, syncedLyricsEnabled, translationActive, translatedMap]);
   const isDuet = useMemo(() => lines.some((l) => l.alignment === "end"), [lines]);
 
+  const syncedPos = Math.max(0, smoothPos + timingOffsetMs);
+
   // DynamicLyricFocus: keep every unfinished vocal visible (overlapping rows)
   const activeRows = useMemo(
-    () => (lines.length > 0 ? activeLyricRows(lines, smoothPos) : []),
-    [lines, smoothPos],
+    () => (lines.length > 0 ? activeLyricRows(lines, syncedPos) : []),
+    [lines, syncedPos],
   );
   const scrollLine = activeRows.length > 0 ? activeRows[0] : -1;
 
   // Anticipatory scrollLead matching DynamicLyricsView.kt (350–500ms)
   const focusLine = useMemo(() => {
     if (lines.length === 0) return -1;
-    const lead = scrollLeadMs(lines, smoothPos);
-    const ahead = activeLyricRows(lines, smoothPos + lead);
+    const lead = scrollLeadMs(lines, syncedPos);
+    const ahead = activeLyricRows(lines, syncedPos + lead);
     return ahead.length > 0 ? ahead[0] : scrollLine;
-  }, [lines, smoothPos, scrollLine]);
+  }, [lines, syncedPos, scrollLine]);
 
   // Smooth auto-scroll to top-focal offset (like Android topFocalDp)
   useEffect(() => {
@@ -596,7 +628,7 @@ export function LyricsPanel({
               lines={lines}
               activeRows={activeRows}
               scrollLine={scrollLine}
-              smoothPos={smoothPos}
+              smoothPos={syncedPos}
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
@@ -612,7 +644,7 @@ export function LyricsPanel({
               lines={lines}
               activeRows={activeRows}
               scrollLine={scrollLine}
-              smoothPos={smoothPos}
+              smoothPos={syncedPos}
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
@@ -628,7 +660,7 @@ export function LyricsPanel({
               lines={lines}
               activeRows={activeRows}
               scrollLine={scrollLine}
-              smoothPos={smoothPos}
+              smoothPos={syncedPos}
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
@@ -644,7 +676,7 @@ export function LyricsPanel({
               lines={lines}
               activeRows={activeRows}
               scrollLine={scrollLine}
-              smoothPos={smoothPos}
+              smoothPos={syncedPos}
               browsing={browsing}
               blurUnfocused={blurUnfocused}
               reducedEffects={reducedEffects}
@@ -676,11 +708,11 @@ export function LyricsPanel({
               const until = next ? next.timeMs : lineEndMs(line);
               const span = Math.max(1, until - line.timeMs);
               const through =
-                smoothPos <= line.timeMs
+                syncedPos <= line.timeMs
                   ? 0
-                  : smoothPos >= until
+                  : syncedPos >= until
                     ? 1
-                    : (smoothPos - line.timeMs) / span;
+                    : (syncedPos - line.timeMs) / span;
               const swell = isActive ? 1 : 0;
 
               return (
@@ -756,7 +788,7 @@ export function LyricsPanel({
               >
                 <SweptVoiceLine
                   line={line}
-                  smoothPos={smoothPos}
+                  smoothPos={syncedPos}
                   isActive={isActive}
                   isSung={isSung}
                   isBrowsing={browsing}
@@ -769,7 +801,7 @@ export function LyricsPanel({
                   >
                     <SweptVoiceLine
                       line={line.background}
-                      smoothPos={smoothPos}
+                      smoothPos={syncedPos}
                       isActive={isActive}
                       isSung={isSung}
                       isBrowsing={browsing}
@@ -909,6 +941,26 @@ export function LyricsPanel({
             </svg>
           )}
         </ObsidianGlassButton>
+
+        <GlassMenu>
+          <GlassMenuTrigger
+            className={`dl-offset-btn${timingOffsetMs !== 0 ? " is-active" : ""}`}
+            aria-label="Adjust lyrics timing offset"
+            title="Adjust lyrics sync offset"
+          >
+            {timingOffsetMs === 0 ? "±0ms" : `${timingOffsetMs > 0 ? "+" : ""}${timingOffsetMs}ms`}
+          </GlassMenuTrigger>
+          <GlassMenuContent side="top" align="center" sideOffset={12} className="np-glass-menu-content min-w-[180px]">
+            <GlassMenuGroup>
+              <GlassMenuLabel>Lyrics Timing Offset</GlassMenuLabel>
+              <GlassMenuItem onSelect={() => adjustTimingOffset(timingOffsetMs - 500)}>−500 ms (Earlier)</GlassMenuItem>
+              <GlassMenuItem onSelect={() => adjustTimingOffset(timingOffsetMs - 100)}>−100 ms (Earlier)</GlassMenuItem>
+              <GlassMenuItem onSelect={() => adjustTimingOffset(0)}>Reset (0 ms)</GlassMenuItem>
+              <GlassMenuItem onSelect={() => adjustTimingOffset(timingOffsetMs + 100)}>+100 ms (Later)</GlassMenuItem>
+              <GlassMenuItem onSelect={() => adjustTimingOffset(timingOffsetMs + 500)}>+500 ms (Later)</GlassMenuItem>
+            </GlassMenuGroup>
+          </GlassMenuContent>
+        </GlassMenu>
 
         <ObsidianGlassButton
           size="sm"

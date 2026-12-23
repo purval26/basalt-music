@@ -7705,3 +7705,72 @@ input:focus-visible {
   color: rgba(255, 255, 255, 0.52);
 }
 
+/* === M36: YOUTUBE LETTERBOX CROP, LYRICS OFFSET & TRACK CREDITS === */
+
+.obs-art-yt-crop {
+  object-fit: cover !important;
+  transform: scale(1.34);
+}
+
+.dl-offset-btn {
+  height: 36px !important;
+  padding: 0 11px !important;
+  border-radius: 999px !important;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.85) !important;
+  white-space: nowrap;
+}
+
+.dl-offset-btn.is-active {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.16) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.obs-credits-modal {
+  width: min(460px, 100%);
+}
+
+.obs-credits-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.obs-credits-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.obs-credits-row span {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+  flex-shrink: 0;
+}
+
+.obs-credits-row strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f2ee;
+  text-align: right;
+  word-break: break-word;
+}
+
+.obs-credits-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px !important;
+  color: rgba(255, 255, 255, 0.72) !important;
+}
+
+

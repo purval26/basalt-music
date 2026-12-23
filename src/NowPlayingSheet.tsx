@@ -62,7 +62,7 @@ import {
 } from "@/components/liquid-glass/ObsidianGlass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { PulseLoader } from "@/components/PulseLoader";
-import { StreamInfoPopover } from "./StreamInfoPopover";
+import { StreamInfoPopover, type NerdStatsSnapshot } from "./StreamInfoPopover";
 
 type QueueEntryView = {
   entry: string;
@@ -167,6 +167,15 @@ export function NowPlayingSheet({
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const [creditsStats, setCreditsStats] = useState<NerdStatsSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!creditsOpen) return;
+    void invoke<NerdStatsSnapshot>("get_nerd_stats")
+      .then(setCreditsStats)
+      .catch(() => setCreditsStats(null));
+  }, [creditsOpen, track?.videoId]);
 
   // 1:1 PlayerMorphController + lyricsAnimProgressState driven by requestAnimationFrame (DOM-ref driven to avoid 60fps React re-renders)
   const [mounted, setMounted] = useState(open);
@@ -971,6 +980,14 @@ export function NowPlayingSheet({
                   </GlassMenuCheckboxItem>
 
                   <GlassMenuItem
+                    disabled={!track}
+                    onSelect={() => setCreditsOpen(true)}
+                  >
+                    <IconMusicNote size={16} />
+                    <span>Track Credits</span>
+                  </GlassMenuItem>
+
+                  <GlassMenuItem
                     onSelect={() => {
                       onClose();
                       onOpenSources();
@@ -1274,6 +1291,90 @@ export function NowPlayingSheet({
         )}
       </div>
       </div>
+      {creditsOpen && track && (
+        <div
+          className="obs-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Track Credits"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setCreditsOpen(false);
+          }}
+        >
+          <div className="obs-picker-modal obs-credits-modal">
+            <div className="obs-picker-header">
+              <div>
+                <span className="obs-picker-eyebrow">TRACK CREDITS</span>
+                <h3>{track.title}</h3>
+              </div>
+              <button
+                type="button"
+                className="obs-picker-close"
+                onClick={() => setCreditsOpen(false)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+            <div className="obs-picker-track">
+              <TrackArt
+                src={track.thumbnailUrl}
+                videoId={track.videoId}
+                title={track.title}
+                className="obs-picker-track-art"
+              />
+              <div className="obs-picker-track-meta">
+                <strong>{track.artist || "Unknown Artist"}</strong>
+                <small>{track.album || "Single / Unknown Album"}</small>
+              </div>
+            </div>
+            <div className="obs-credits-grid">
+              <div className="obs-credits-row">
+                <span>Performers</span>
+                <strong>{track.artist || "—"}</strong>
+              </div>
+              <div className="obs-credits-row">
+                <span>Album</span>
+                <strong>{track.album || "—"}</strong>
+              </div>
+              <div className="obs-credits-row">
+                <span>Duration</span>
+                <strong>{durationMs > 0 ? formatTime(durationMs) : "—"}</strong>
+              </div>
+              <div className="obs-credits-row">
+                <span>Source Provider</span>
+                <strong>{creditsStats?.sourceName || providerBadge || "—"}</strong>
+              </div>
+              <div className="obs-credits-row">
+                <span>Audio Format</span>
+                <strong>
+                  {creditsStats
+                    ? [
+                        creditsStats.codec?.toUpperCase(),
+                        creditsStats.sampleRateHz ? `${(creditsStats.sampleRateHz / 1000).toFixed(1)} kHz` : null,
+                        creditsStats.bitDepth ? `${creditsStats.bitDepth}-bit` : null,
+                        creditsStats.bitrateKbps ? `${creditsStats.bitrateKbps} kbps` : null,
+                        creditsStats.channels ? `${creditsStats.channels}ch` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || creditsStats.qualityBadge
+                    : providerBadge || "—"}
+                </strong>
+              </div>
+              {creditsStats?.decoderName && (
+                <div className="obs-credits-row">
+                  <span>Decoder</span>
+                  <strong>{creditsStats.decoderName}</strong>
+                </div>
+              )}
+              <div className="obs-credits-row">
+                <span>Track ID</span>
+                <strong className="obs-credits-mono">{track.videoId}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
 
     {/* Shared-element flying artwork morphing along exact parabolic arc (PlayerScreen.kt:11869-11904) */}

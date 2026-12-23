@@ -84,7 +84,13 @@ type Props = {
   placeholderClassName?: string;
   transition?: TrackTransitionStyle;
   enableRichTransition?: boolean;
+  autoCropLetterbox?: boolean;
 };
+
+function isLikelyWideYoutubeThumb(url: string | null): boolean {
+  if (!url) return false;
+  return /(?:i\.|img\.)?ytimg\.com\/vi\//i.test(url);
+}
 
 export function TrackArt({
   src,
@@ -98,6 +104,7 @@ export function TrackArt({
   placeholderClassName = "art-thumb-fallback",
   transition,
   enableRichTransition = false,
+  autoCropLetterbox = true,
 }: Props) {
   const effectiveTier: ArtworkTier = tier ?? (enableRichTransition ? "player" : "fast");
   const [studioSrc, setStudioSrc] = useState<string | null>(null);
@@ -129,6 +136,7 @@ export function TrackArt({
   const candidatesKey = candidates.join("\n");
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [isLetterbox, setIsLetterbox] = useState(false);
 
   useEffect(() => {
     setCandidateIdx(0);
@@ -136,6 +144,10 @@ export function TrackArt({
   }, [candidatesKey]);
 
   const resolved = candidates[candidateIdx] ?? null;
+
+  useEffect(() => {
+    setIsLetterbox(autoCropLetterbox && isLikelyWideYoutubeThumb(resolved));
+  }, [resolved, autoCropLetterbox]);
   const primaryIdentity = candidates[candidates.length - 1] ?? null;
 
   const [animClass, setAnimClass] = useState<string>("");
@@ -193,14 +205,22 @@ export function TrackArt({
     }
   };
 
+  const cropClass = autoCropLetterbox && isLetterbox ? " obs-art-yt-crop" : "";
   const imgEl = (
     <img
       key={primaryIdentity ?? resolved}
       src={resolved}
       alt={title || "Track artwork"}
-      className={animClass ? `${className} ${animClass}` : className}
+      className={`${animClass ? `${className} ${animClass}` : className}${cropClass}`}
       loading={effectiveTier === "player" ? "eager" : "lazy"}
       referrerPolicy="no-referrer"
+      onLoad={(e) => {
+        if (!autoCropLetterbox) return;
+        const { naturalWidth, naturalHeight } = e.currentTarget;
+        if (naturalWidth > 0 && naturalHeight > 0) {
+          setIsLetterbox(naturalWidth / naturalHeight >= 1.48);
+        }
+      }}
       onError={handleError}
     />
   );
