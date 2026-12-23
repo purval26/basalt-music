@@ -649,9 +649,11 @@ export function LibraryScreen({
           >
             <IconPlus size={14} /> New Playlist
           </ObsidianGlassButton>
-          <button
-            type="button"
-            className={`lib-history-btn${activeSubTab === "history" ? " is-active" : ""}`}
+          <ObsidianGlassButton
+            size="sm"
+            variant={activeSubTab === "history" ? "tinted" : "clear"}
+            active={activeSubTab === "history"}
+            className="lib-history-glass-btn"
             title="Listening History"
             aria-label="Listening History"
             onClick={() => {
@@ -665,8 +667,8 @@ export function LibraryScreen({
               }
             }}
           >
-            <IconHistory size={18} />
-          </button>
+            <IconHistory size={17} />
+          </ObsidianGlassButton>
         </div>
       </div>
 
@@ -802,50 +804,71 @@ export function LibraryScreen({
                 </p>
               </div>
             ) : (
-              <div className="library-list">
-                {filteredDownloads.map((d) => (
-                  <div className="download-row lib-download-row" key={d.video_id}>
-                    <div className="lib-download-main">
-                      <TrackArt
-                        src={d.thumbnail_url}
-                        videoId={d.video_id}
-                        title={d.title}
-                        className="lib-download-art"
-                      />
-                      <div className="download-meta">
-                        <strong>{d.title}</strong>
-                        <small>
-                          {d.artist} · {d.status} · {Math.round(d.progress * 100)}%
-                        </small>
-                        <div className="progress-track">
-                          <div
-                            className="progress-fill"
-                            style={{ width: `${Math.round(d.progress * 100)}%` }}
-                          />
-                        </div>
-                        {flacChecks[d.video_id] && (
-                          <small
-                            className={
-                              flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"
-                            }
-                          >
-                            {flacChecks[d.video_id].label}
+              <div className="lib-downloads-list">
+                {filteredDownloads.map((d) => {
+                  const isInProgress = d.status === "PENDING" || d.status === "DOWNLOADING";
+                  const isCompleted = d.status === "COMPLETED";
+                  const isFlac = Boolean(d.local_file_path?.toLowerCase().endsWith(".flac"));
+                  const pct = Math.round(d.progress * 100);
+                  return (
+                    <div className="lib-download-row" key={d.video_id}>
+                      <div
+                        className={`lib-download-main${isCompleted && d.local_file_path ? " is-playable" : ""}`}
+                        onClick={() => {
+                          if (isCompleted && d.local_file_path) {
+                            onPlayLocalFile(d.local_file_path);
+                          }
+                        }}
+                      >
+                        <TrackArt
+                          src={d.thumbnail_url}
+                          videoId={d.video_id}
+                          title={d.title}
+                          className="lib-download-art"
+                        />
+                        <div className="download-meta">
+                          <strong>{d.title}</strong>
+                          <small className="lib-download-sub">
+                            <span>{d.artist}</span>
+                            <span aria-hidden="true">·</span>
+                            {isCompleted ? (
+                              <span className="lib-download-ready">
+                                {isFlac ? "FLAC · Ready" : "Offline Ready"}
+                              </span>
+                            ) : d.status === "FAILED" ? (
+                              <span className="flac-badge-err">Failed</span>
+                            ) : (
+                              <span>
+                                {d.status === "PENDING" ? "Queued" : `Downloading ${pct}%`}
+                              </span>
+                            )}
                           </small>
-                        )}
+                          {isInProgress && (
+                            <div className="progress-track">
+                              <div className="progress-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                          )}
+                          {flacChecks[d.video_id] && (
+                            <small
+                              className={
+                                flacChecks[d.video_id].ok ? "flac-badge-ok" : "flac-badge-err"
+                              }
+                            >
+                              {flacChecks[d.video_id].label}
+                            </small>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div className="download-actions">
-                      {(d.status === "PENDING" || d.status === "DOWNLOADING") && (
-                        <ObsidianGlassButton
-                          size="sm"
-                          onClick={() => void onCancelDownload(d.video_id)}
-                        >
-                          Cancel
-                        </ObsidianGlassButton>
-                      )}
-                      {d.status === "COMPLETED" &&
-                        d.local_file_path &&
-                        d.local_file_path.toLowerCase().endsWith(".flac") && (
+                      <div className="download-actions">
+                        {isInProgress && (
+                          <ObsidianGlassButton
+                            size="sm"
+                            onClick={() => void onCancelDownload(d.video_id)}
+                          >
+                            Cancel
+                          </ObsidianGlassButton>
+                        )}
+                        {isCompleted && d.local_file_path && isFlac && (
                           <ObsidianGlassButton
                             size="sm"
                             disabled={flacChecks[d.video_id]?.busy}
@@ -857,9 +880,7 @@ export function LibraryScreen({
                             {flacChecks[d.video_id]?.busy ? "Verifying…" : "Verify FLAC"}
                           </ObsidianGlassButton>
                         )}
-                      {d.status === "COMPLETED" &&
-                        d.local_file_path &&
-                        !d.local_file_path.toLowerCase().endsWith(".flac") && (
+                        {isCompleted && d.local_file_path && !isFlac && (
                           <ObsidianGlassButton
                             size="sm"
                             disabled={flacChecks[d.video_id]?.busy}
@@ -868,38 +889,44 @@ export function LibraryScreen({
                               void onTranscodeToFlac(d.video_id, d.local_file_path)
                             }
                           >
-                            {flacChecks[d.video_id]?.busy ? "Transcoding…" : "→ FLAC"}
+                            {flacChecks[d.video_id]?.busy ? "Transcoding…" : "FLAC"}
                           </ObsidianGlassButton>
                         )}
-                      {d.status === "COMPLETED" && d.local_file_path && (
+                        {isCompleted && d.local_file_path && (
+                          <ObsidianGlassButton
+                            size="sm"
+                            className="lib-icon-glass-btn"
+                            title="Show file in Windows Explorer"
+                            aria-label="Show file in Windows Explorer"
+                            onClick={() =>
+                              d.local_file_path && void handleOpenInExplorer(d.local_file_path)
+                            }
+                          >
+                            <IconFolder size={15} />
+                          </ObsidianGlassButton>
+                        )}
                         <ObsidianGlassButton
                           size="sm"
-                          title="Show file in Windows Explorer"
-                          onClick={() =>
-                            d.local_file_path && void handleOpenInExplorer(d.local_file_path)
-                          }
+                          variant="tinted"
+                          active={isCompleted && Boolean(d.local_file_path)}
+                          disabled={!isCompleted || !d.local_file_path}
+                          onClick={() => d.local_file_path && onPlayLocalFile(d.local_file_path)}
                         >
-                          Explorer
+                          <IconPlay size={13} /> Play
                         </ObsidianGlassButton>
-                      )}
-                      <ObsidianGlassButton
-                        size="sm"
-                        variant="tinted"
-                        active={d.status === "COMPLETED" && Boolean(d.local_file_path)}
-                        disabled={d.status !== "COMPLETED" || !d.local_file_path}
-                        onClick={() => d.local_file_path && onPlayLocalFile(d.local_file_path)}
-                      >
-                        Play
-                      </ObsidianGlassButton>
-                      <ObsidianGlassButton
-                        size="sm"
-                        onClick={() => void onDeleteDownload(d.video_id)}
-                      >
-                        Delete
-                      </ObsidianGlassButton>
+                        <ObsidianGlassButton
+                          size="sm"
+                          className="lib-icon-glass-btn"
+                          title="Delete download"
+                          aria-label="Delete download"
+                          onClick={() => void onDeleteDownload(d.video_id)}
+                        >
+                          <IconTrash size={14} />
+                        </ObsidianGlassButton>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

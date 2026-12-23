@@ -170,7 +170,7 @@ footer { min-height: 36px; flex: 0 0 36px; padding: 0 20px 14px; color: #555; fo
 .tab-button.active, .secondary-button.active { border-color: rgba(255, 255, 255, 0.28); color: #ffffff; background: rgba(255, 255, 255, 0.14); }
 .library-body { display: grid; gap: 10px; }
 .playlist-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-.library-list { display: grid; max-height: 480px; overflow: auto; }
+.library-list { display: grid; grid-template-columns: minmax(0, 1fr); max-height: 480px; overflow-y: auto; overflow-x: hidden; }
 .library-row { border-top: 1px solid #171717; }
 .library-row-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
 .library-row-actions .result-queue { width: auto; padding: 0 10px; color: rgba(255, 255, 255, 0.6); font-size: 13px; }
@@ -300,9 +300,8 @@ footer { min-height: 36px; flex: 0 0 36px; padding: 0 20px 14px; color: #555; fo
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  border-radius: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
@@ -9653,8 +9652,42 @@ input:focus-visible {
   gap: 8px;
 }
 
+.lib-history-glass-btn {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+}
+
+.lib-icon-glass-btn {
+  width: 32px !important;
+  height: 32px !important;
+  min-width: 32px !important;
+  padding: 0 !important;
+}
+
+.lib-downloads-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
 .lib-download-row {
-  gap: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.lib-download-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.07);
 }
 
 .lib-download-main {
@@ -9665,11 +9698,27 @@ input:focus-visible {
   min-width: 0;
 }
 
+.lib-download-main.is-playable {
+  cursor: pointer;
+}
+
 .lib-download-art {
   width: 44px;
   height: 44px;
   border-radius: 10px;
   flex: 0 0 44px;
+}
+
+.lib-download-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+}
+
+.lib-download-ready {
+  color: rgba(126, 231, 135, 0.88);
 }
 
 .lib-empty-state {
