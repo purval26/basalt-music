@@ -260,6 +260,12 @@ impl Database {
         Ok(removed > 0)
     }
 
+    pub fn clear_search_history(&self) -> DbResult<usize> {
+        let conn = self.lock()?;
+        let deleted = conn.execute("DELETE FROM search_history", [])?;
+        Ok(deleted)
+    }
+
     // --- Playlists & Liked Songs ---
 
     pub fn create_playlist(&self, name: &str) -> DbResult<Playlist> {

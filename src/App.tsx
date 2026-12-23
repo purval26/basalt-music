@@ -6,10 +6,11 @@ import { LyricsPanel, type LyricsTrack } from "./LyricsPanel";
 import { AudioDspPanel } from "./AudioDspPanel";
 import { AuthBridgePanel } from "./AuthBridgePanel";
 import { SourcesPanel } from "./SourcesPanel";
-import { EntityDetailPanel, type BrowseEntityDetail } from "./EntityDetailPanel";
+import { type BrowseEntityDetail } from "./EntityDetailPanel";
 import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
 import { LibraryScreen } from "./LibraryScreen";
+import { SearchScreen } from "./SearchScreen";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
@@ -41,18 +42,13 @@ import {
   ObsidianGlassButton,
   ObsidianGlassCard,
   ObsidianGlassInput,
-  ObsidianGlassSearch,
   ObsidianGlassSelect,
   ObsidianGlassSlider,
-  ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import {
   IconClose,
-  IconDownload,
-  IconHeart,
   IconMax,
   IconMin,
-  IconMusicNote,
   IconPlus,
   IconRestore,
 } from "./Icons";
@@ -581,13 +577,6 @@ export default function App() {
       if (searchRequestId.current === requestId) setLoadingMore(false);
     }
   };
-  function isBrowseEntity(candidate: Candidate) {
-    return (
-      candidate.item_type === "album" ||
-      candidate.item_type === "artist" ||
-      candidate.item_type === "playlist"
-    );
-  }
 
   async function openCategoryDetail(cat: MoodGenre) {
     const synthetic: Candidate = {
@@ -911,6 +900,38 @@ export default function App() {
     } catch (error) {
       setCommandError(String(error));
     }
+  };
+
+  const clearSearchHistoryItems = async () => {
+    try {
+      await invoke("clear_search_history");
+      setSearchHistory([]);
+    } catch (error) {
+      setCommandError(String(error));
+    }
+  };
+
+  const retryExploreCategories = () => {
+    if (exploreLoading) return;
+    setExploreLoading(true);
+    void invoke<MoodGenreSection[]>("get_mood_and_genres")
+      .then((sections) => setExploreSections(sections))
+      .catch(() => {})
+      .finally(() => setExploreLoading(false));
+  };
+
+  const clearActiveSearch = () => {
+    searchRequestId.current += 1;
+    lastSubmittedQuery.current = "";
+    setQuery("");
+    setSearchActive(false);
+    setSearchLoading(false);
+    setResults([]);
+    setTopMatch(null);
+    setContinuationToken(null);
+    setSpellCorrection(null);
+    setSearchSuggestions([]);
+    setTypeaheadEntities([]);
   };
 
   const toTrackInput = (candidate: Candidate) => ({
@@ -1539,346 +1560,63 @@ export default function App() {
           )}
 
           {activeNav === "search" && (
-            <section className="stage-section">
-              <div className="stage-header">
-                <div>
-                  <div className="eyebrow">YOUTUBE MUSIC CATALOG</div>
-                  <h1>Search</h1>
-                </div>
-              </div>
-
-              <ObsidianGlassCard className="p-4">
-                <div className="provider-search" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
-                  <div className="path-row" style={{ alignItems: "center" }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <ObsidianGlassSearch
-                        label="Search"
-                        placeholder="Search songs, artists, albums, or playlists…"
-                        className="w-full"
-                        tempo="quick"
-                        value={query}
-                        onQueryChange={setQuery}
-                        onFallbackSubmit={(q) => { if (q) void search(q); }}
-                        layers={[
-                          {
-                            value: "suggestions",
-                            label: "Suggestions",
-                            icon: <IconMusicNote size={15} />,
-                            items: searchSuggestions.map((s) => ({ value: s, label: s })),
-                          },
-                        ]}
-                        onAction={(item) => void search(item.label)}
-                      />
-                    </div>
-                    <ObsidianGlassButton onClick={() => void search()} disabled={!query.trim()}>Search</ObsidianGlassButton>
-                  </div>
-
-                  {searchActive && (
-                    <div className="search-filter-row" role="group" aria-label="Search category">
-                      <ObsidianGlassTabs<"ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS">
-                        aria-label="Search category"
-                        value={searchFilter}
-                        size="sm"
-                        options={(["ALL", "SONGS", "VIDEOS", "ALBUMS", "ARTISTS", "PLAYLISTS"] as const).map((f) => ({
-                          value: f,
-                          label: f[0] + f.slice(1).toLowerCase(),
-                        }))}
-                        onValueChange={(filter) => {
-                          setSearchFilter(filter);
-                          if (lastSubmittedQuery.current || query.trim()) {
-                            void search(lastSubmittedQuery.current || query, filter);
-                          }
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  {!searchActive && query.trim().length > 0 && (
-                    <div className="search-idle-typeahead" style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
-                      {searchSuggestions.slice(0, 4).length > 0 && (
-                        <div className="search-suggestions" aria-label="Search suggestions">
-                          {searchSuggestions.slice(0, 4).map((suggestion, idx) => (
-                            <span key={suggestion} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                              <button className="suggestion-chip" onClick={() => void search(suggestion)}>
-                                {suggestion}
-                              </button>
-                              {idx > 0 && (
-                                <button
-                                  className="remove-history-button"
-                                  title={`Fill "${suggestion}"`}
-                                  onClick={() => setQuery(suggestion)}
-                                >
-                                  ↗
-                                </button>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {typeaheadEntities.length > 0 && (
-                        <div className="search-results">
-                          {typeaheadEntities.map((entity, idx) => (
-                            <div className="search-result-row" key={`ta:${entity.provider_id}:${idx}`}>
-                              <button
-                                className="result-play"
-                                onClick={() => {
-                                  if (isBrowseEntity(entity)) void openEntityDetail(entity);
-                                  else void playCandidate(entity);
-                                }}
-                              >
-                                <span className="row-with-art">
-                                  <TrackArt
-                                    src={entity.thumbnail_url}
-                                    videoId={entity.video_id || entity.provider_id}
-                                    source={entity.source_kind}
-                                    title={entity.title}
-                                  />
-                                  <span className="row-text">
-                                    <strong>{entity.title}</strong>
-                                    <small>{entity.artist ? `${entity.artist} · ` : ""}{entity.item_type ?? "song"}</small>
-                                  </span>
-                                </span>
-                                <span>{isBrowseEntity(entity) ? `VIEW ${entity.item_type?.toUpperCase()} →` : "PLAY →"}</span>
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {!searchActive && !query.trim() && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 8 }}>
-                      {searchHistory.length > 0 && (
-                        <div className="playlist-pills search-history-pills">
-                          {searchHistory.slice(0, 6).map((sh) => (
-                            <span className="search-history-pill" key={sh.video_id}>
-                              <button className="secondary-button" onClick={() => void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube")}>
-                                {sh.title}
-                              </button>
-                              <button
-                                className="remove-history-button"
-                                title={`Remove ${sh.title} from search history`}
-                                onClick={() => void removeSearchHistoryItem(sh.video_id)}
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {exploreSections.length > 0 && (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                          {exploreSections.map((section) => (
-                            <div key={section.title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                              <small style={{ opacity: 0.7, letterSpacing: "0.08em", textTransform: "uppercase" }}>{section.title}</small>
-                              <div className="playlist-pills" style={{ flexWrap: "wrap" }}>
-                                {section.items.map((cat) => {
-                                  const accent = cat.gradientColors?.[0]
-                                    ? `#${(cat.gradientColors[0] & 0xffffff).toString(16).padStart(6, "0")}`
-                                    : cat.stripeColor
-                                      ? `#${(cat.stripeColor & 0xffffff).toString(16).padStart(6, "0")}`
-                                      : undefined;
-                                  return (
-                                    <button
-                                      key={`${cat.browseId}:${cat.params ?? ""}`}
-                                      className="secondary-button"
-                                      style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}
-                                      onClick={() => void openCategoryDetail(cat)}
-                                    >
-                                      {cat.curatedTitle || cat.title}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {searchActive && spellCorrection && spellCorrection.toLowerCase() !== lastSubmittedQuery.current.toLowerCase() && (
-                    <button className="spell-correction" onClick={() => void search(spellCorrection)}>
-                      Showing results for “{spellCorrection}” · Search instead for “{lastSubmittedQuery.current}”
-                    </button>
-                  )}
-
-                  {searchActive && searchLoading && results.length === 0 && (
-                    <p className="library-empty">Searching…</p>
-                  )}
-
-                  {searchActive && !searchLoading && results.length === 0 && !topMatch && (
-                    <p className="library-empty">No results found</p>
-                  )}
-
-                  {searchActive && (results.length > 0 || topMatch) && (() => {
-                    const renderCandidateRow = (candidate: Candidate, index: number, keyPrefix: string) => (
-                      <div
-                        className="search-result-row"
-                        key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}
-                        onContextMenu={(e) => {
-                          if (isBrowseEntity(candidate)) return;
-                          e.preventDefault();
-                          openContextMenuForTrack(candidate, e.clientX, e.clientY);
-                        }}
-                      >
-                        <button
-                          className="result-play"
-                          onClick={() => {
-                            if (isBrowseEntity(candidate)) void openEntityDetail(candidate);
-                            else void playCandidate(candidate);
-                          }}
-                        >
-                          <span className="row-with-art">
-                            <TrackArt
-                              src={candidate.thumbnail_url}
-                              videoId={candidate.video_id || candidate.provider_id}
-                              source={candidate.source_kind}
-                              title={candidate.title}
-                            />
-                            <span className="row-text">
-                              <strong>{candidate.title}</strong>
-                              <small>{candidate.artist} · {candidate.item_type ?? candidate.source_kind.replace("_", " ")}</small>
-                            </span>
-                          </span>
-                          <span>{isBrowseEntity(candidate) ? `VIEW ${candidate.item_type?.toUpperCase()} →` : "PLAY →"}</span>
-                        </button>
-                        {!isBrowseEntity(candidate) && (
-                          <>
-                            <button className="result-queue icon-only" title={`Like ${candidate.title}`} onClick={() => void toggleLikeCandidate(candidate)}><IconHeart size={15} /></button>
-                            <button className="result-queue icon-only" title={`Download ${candidate.title}`} onClick={() => void startDownloadCandidate(candidate)}><IconDownload size={15} /></button>
-                            <button className="result-queue icon-only" title={`Add ${candidate.title} to playlist`} onClick={() => setPickerTrack(candidate)}><IconPlus size={15} /></button>
-                            <button className="result-queue" title={`Add ${candidate.title} to queue`} onClick={() => void mutateQueue("add_to_queue", { candidate })}>QUEUE</button>
-                            <button className="result-queue" title={`Play ${candidate.title} next`} onClick={() => void mutateQueue("add_to_queue_next", { candidate })}>NEXT</button>
-                            <button className="result-queue" title={`Start radio from ${candidate.title}`} onClick={() => void startRadio(candidate)}>RADIO</button>
-                            <button className="result-crossfade" title={`Crossfade to ${candidate.title}`} onClick={() => void queueRemoteCandidate(candidate, true)}>FADE</button>
-                            <button
-                              className="result-queue"
-                              title={`More actions for ${candidate.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openContextMenuForTrack(candidate, e.clientX, e.clientY);
-                              }}
-                            >
-                              ⋯
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    );
-
-                    if (searchFilter === "ALL") {
-                      const effectiveTopMatch = topMatch ?? results[0] ?? null;
-                      const rowsWithoutTop = effectiveTopMatch && isBrowseEntity(effectiveTopMatch)
-                        ? results.filter((r) => r.provider_id !== effectiveTopMatch.provider_id)
-                        : results;
-                      const audioSongs = rowsWithoutTop.filter((r) => (r.item_type ?? "song") === "song");
-                      const topSongs = audioSongs.length >= 8
-                        ? audioSongs.slice(0, 8)
-                        : [...audioSongs, ...rowsWithoutTop.filter((r) => r.item_type === "video")]
-                            .filter((item, idx, arr) => arr.findIndex((x) => x.provider_id === item.provider_id) === idx)
-                            .slice(0, 8);
-                      const topSongIds = new Set(topSongs.map((s) => s.provider_id));
-                      const sections: Array<{ title: string; filter: SearchFilter; rows: Candidate[] }> = (
-                        [
-                          { title: "Songs", filter: "SONGS" as const, rows: topSongs },
-                          { title: "Artists", filter: "ARTISTS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "artist").slice(0, 6) },
-                          { title: "Albums", filter: "ALBUMS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "album").slice(0, 6) },
-                          { title: "Videos", filter: "VIDEOS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "video" && !topSongIds.has(r.provider_id)).slice(0, 6) },
-                          { title: "Playlists", filter: "PLAYLISTS" as const, rows: rowsWithoutTop.filter((r) => r.item_type === "playlist").slice(0, 6) },
-                        ]
-                      ).filter((s) => s.rows.length > 0);
-
-                      return (
-                        <>
-                          {effectiveTopMatch && (
-                            <div className="top-match-card">
-                              <small>TOP MATCH</small>
-                              <button
-                                className="top-match-btn"
-                                onClick={() => {
-                                  if (isBrowseEntity(effectiveTopMatch)) void openEntityDetail(effectiveTopMatch);
-                                  else void playCandidate(effectiveTopMatch);
-                                }}
-                              >
-                                <TrackArt
-                                  src={effectiveTopMatch.thumbnail_url}
-                                  videoId={effectiveTopMatch.video_id || effectiveTopMatch.provider_id}
-                                  source={effectiveTopMatch.source_kind}
-                                  title={effectiveTopMatch.title}
-                                  className="art-top-match"
-                                  placeholderClassName="art-top-match art-thumb-fallback"
-                                />
-                                <div className="top-match-text">
-                                  <strong>{effectiveTopMatch.title}</strong>
-                                  <span>
-                                    {effectiveTopMatch.artist} · {isBrowseEntity(effectiveTopMatch) ? `VIEW ${effectiveTopMatch.item_type?.toUpperCase()} →` : (effectiveTopMatch.item_type ?? "song")}
-                                  </span>
-                                </div>
-                              </button>
-                            </div>
-                          )}
-                          {sections.map((section) => (
-                            <div key={section.title} style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
-                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                                <strong style={{ fontSize: 15 }}>{section.title}</strong>
-                                <button
-                                  className="secondary-button"
-                                  onClick={() => void search(lastSubmittedQuery.current || query, section.filter)}
-                                >
-                                  See all →
-                                </button>
-                              </div>
-                              <div className="search-results">
-                                {section.rows.map((candidate, index) => renderCandidateRow(candidate, index, section.title))}
-                              </div>
-                            </div>
-                          ))}
-                        </>
-                      );
-                    }
-
-                    return (
-                      <>
-                        <div className="search-results">
-                          {results.map((candidate, index) => renderCandidateRow(candidate, index, searchFilter))}
-                        </div>
-                        {continuationToken && (
-                          <button className="load-more-button" disabled={loadingMore} onClick={() => void loadMoreSearchResults()}>
-                            {loadingMore ? "Loading more…" : "Load more results"}
-                          </button>
-                        )}
-                      </>
-                    );
-                  })()}
-
-                  {selectedEntity && (
-                    <EntityDetailPanel
-                      fallbackTitle={selectedEntity.title}
-                      fallbackSubtitle={selectedEntity.artist}
-                      fallbackType={selectedEntity.item_type ?? "playlist"}
-                      fallbackThumbnail={selectedEntity.thumbnail_url}
-                      detail={entityDetail}
-                      loading={entityLoading}
-                      error={entityError}
-                      onClose={() => { setSelectedEntity(null); setEntityDetail(null); setEntityError(null); }}
-                      onPlayTrack={(track) => void playCandidate(track)}
-                      onQueueTrack={(track) => void mutateQueue("add_to_queue", { candidate: track })}
-                      onLikeTrack={(track) => void toggleLikeCandidate(track)}
-                      onDownloadTrack={(track) => void startDownloadCandidate(track)}
-                      onPlayAll={(detail) => void playEntityAll(detail)}
-                      onShuffleAll={(detail) => void shuffleEntityAll(detail)}
-                      onQueueAll={(detail) => void queueEntityAll(detail)}
-                      onSaveAsPlaylist={saveEntityAsPlaylist}
-                      onDownloadAll={(detail) => void downloadEntityAll(detail)}
-                      onStartRadio={(track) => void startRadio(track)}
-                      onTrackContextMenu={(track, x, y) => openContextMenuForTrack(track, x, y)}
-                    />
-                  )}
-                </div>
-              </ObsidianGlassCard>
-            </section>
+            <SearchScreen
+              query={query}
+              onQueryChange={setQuery}
+              onSubmitSearch={(q, filter) => void search(q, filter)}
+              onClearSearch={clearActiveSearch}
+              searchActive={searchActive}
+              searchLoading={searchLoading}
+              searchError={commandError}
+              searchFilter={searchFilter}
+              onFilterChange={setSearchFilter}
+              lastSubmittedQuery={lastSubmittedQuery.current}
+              spellCorrection={spellCorrection}
+              searchSuggestions={searchSuggestions}
+              typeaheadEntities={typeaheadEntities}
+              searchHistory={searchHistory}
+              onPlayHistoryItem={(sh) =>
+                void playStoredTrack(sh.video_id, sh.title, sh.uploader, "you_tube", sh.thumbnail_url)
+              }
+              onRemoveHistoryItem={(videoId) => void removeSearchHistoryItem(videoId)}
+              onClearSearchHistory={clearSearchHistoryItems}
+              exploreSections={exploreSections}
+              exploreLoading={exploreLoading}
+              onRetryExplore={retryExploreCategories}
+              onOpenCategory={(cat) => void openCategoryDetail(cat)}
+              results={results}
+              topMatch={topMatch}
+              continuationToken={continuationToken}
+              loadingMore={loadingMore}
+              onLoadMore={() => void loadMoreSearchResults()}
+              currentPlayingId={currentTrack?.videoId ?? null}
+              isPlaying={snapshot.state === "playing"}
+              likedIds={likedIds}
+              onPlayCandidate={(c) => void playCandidate(c)}
+              onOpenEntityDetail={(c) => void openEntityDetail(c)}
+              onToggleLike={(c) => void toggleLikeCandidate(c)}
+              onStartDownload={(c) => void startDownloadCandidate(c)}
+              onOpenPlaylistPicker={(c) => setPickerTrack(c)}
+              onQueueTrack={(c) => void mutateQueue("add_to_queue", { candidate: c })}
+              onQueueNext={(c) => void mutateQueue("add_to_queue_next", { candidate: c })}
+              onStartRadio={(c) => void startRadio(c)}
+              onCrossfadeTrack={(c) => void queueRemoteCandidate(c, true)}
+              onOpenContextMenu={(c, x, y) => openContextMenuForTrack(c, x, y)}
+              selectedEntity={selectedEntity}
+              entityDetail={entityDetail}
+              entityLoading={entityLoading}
+              entityError={entityError}
+              onCloseEntity={() => {
+                setSelectedEntity(null);
+                setEntityDetail(null);
+                setEntityError(null);
+              }}
+              onPlayEntityAll={(detail) => void playEntityAll(detail)}
+              onShuffleEntityAll={(detail) => void shuffleEntityAll(detail)}
+              onQueueEntityAll={(detail) => void queueEntityAll(detail)}
+              onSaveEntityAsPlaylist={saveEntityAsPlaylist}
+              onDownloadEntityAll={(detail) => void downloadEntityAll(detail)}
+            />
           )}
 
           {activeNav === "library" && (

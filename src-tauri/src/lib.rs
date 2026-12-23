@@ -2620,6 +2620,12 @@ fn remove_search_history(video_id: String, db: State<'_, Database>) -> Result<bo
 }
 
 #[tauri::command]
+fn clear_search_history(db: State<'_, Database>) -> Result<usize, String> {
+    db.clear_search_history()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn cache_track_analysis(analysis: TrackAnalysis, db: State<'_, Database>) -> Result<(), String> {
     let track_id = analysis.track_id.trim();
     if track_id.is_empty() || !analysis.is_usable() {
@@ -5558,6 +5564,7 @@ pub fn run() {
             add_search_history,
             get_search_history,
             remove_search_history,
+            clear_search_history,
             cache_track_analysis,
             get_cached_track_analysis,
             start_download,
