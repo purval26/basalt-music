@@ -223,9 +223,24 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [flacCache, setFlacCache] = useState<FlacCacheStats | null>(null);
   const [sleepRemaining, setSleepRemaining] = useState<number>(0);
+  const [sleepEndOfTrack, setSleepEndOfTrack] = useState<boolean>(false);
+  const prevSleepTrackKeyRef = useRef<string | null>(null);
   const [flacChecks, setFlacChecks] = useState<Record<string, { busy?: boolean; label: string; ok: boolean }>>({});
   const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
+
+  // Persisted "Stop at end of track" sleep timer (survives closing NowPlayingSheet)
+  useEffect(() => {
+    const key = currentTrack?.videoId || currentTrack?.title || null;
+    if (sleepEndOfTrack && prevSleepTrackKeyRef.current && key && prevSleepTrackKeyRef.current !== key) {
+      setSleepEndOfTrack(false);
+      if (snapshot.state === "playing") {
+        void invoke("pause").catch(() => {});
+      }
+      setStreamNotice("Stopped at end of track");
+    }
+    prevSleepTrackKeyRef.current = key;
+  }, [currentTrack?.videoId, currentTrack?.title, sleepEndOfTrack, snapshot.state]);
 
   useEffect(() => {
     void hydrateObsidianSettingsFromBackend().then((res) => {
@@ -1450,9 +1465,11 @@ export default function App() {
               : `Engine ${snapshot.state[0].toUpperCase() + snapshot.state.slice(1)}`}
           </span>
           {providerBadge && <span className="titlebar-badge">{providerBadge}</span>}
-          {sleepRemaining > 0 && (
+          {(sleepRemaining > 0 || sleepEndOfTrack) && (
             <span className="titlebar-badge sleep">
-              Sleep {Math.floor(sleepRemaining / 60)}:{String(sleepRemaining % 60).padStart(2, "0")}
+              {sleepEndOfTrack
+                ? "Sleep · End of track"
+                : `Sleep ${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")}`}
             </span>
           )}
         </div>
@@ -1908,8 +1925,9 @@ export default function App() {
         }}
         hasTrack={Boolean(effectiveCurrentTrack || snapshot.track)}
         isPlaying={snapshot.state === "playing"}
-        isBuffering={false}
+        isBuffering={providerBadge === "LOADING…"}
         title={effectiveCurrentTrack?.title || (snapshot.track ? "Local Audio Track" : "Now Playing")}
+        artist={effectiveCurrentTrack?.artist || undefined}
         artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
         videoId={effectiveCurrentTrack?.videoId}
         canvasUrl={canvasUrl}
@@ -1921,7 +1939,9 @@ export default function App() {
           else if (snapshot.track) void runCommand("resume");
           else play();
         }}
+        onPrev={() => void mutateQueue("skip_previous")}
         onNext={() => void mutateQueue("skip_next")}
+        onVolumeDelta={(delta) => changeVolume(Math.max(0, Math.min(1, volume + delta)))}
         onExpandFullPlayer={() => setNowPlayingOpen(true)}
         isMusicExpanded={isMusicExpanded}
         onMusicExpandedChange={setIsMusicExpanded}
@@ -1932,6 +1952,7 @@ export default function App() {
         onClose={() => setNowPlayingOpen(false)}
         track={effectiveCurrentTrack}
         state={snapshot.state}
+        isBuffering={providerBadge === "LOADING…"}
         positionMs={snapshot.position_ms}
         durationMs={maxDuration}
         seekValue={shownPosition}
@@ -1942,6 +1963,7 @@ export default function App() {
         canvasStatus={canvasStatus}
         onToggleCanvas={() => setCanvasEnabled((v) => !v)}
         onOpenSources={() => setActiveNav("sources")}
+        onOpenEqualizer={() => setActiveNav("audio")}
         onSeekChange={(ms) => {
           setPendingSeek(null);
           setSeekDraft(ms);
@@ -1961,11 +1983,15 @@ export default function App() {
         queueEntries={queueSnapshot?.entries ?? []}
         activeQueueIndex={activeQueueIndex}
         onJumpQueue={(index) => void mutateQueue("jump_to_queue_item", { index })}
+        onMoveQueueItem={(fromIndex, toIndex) => void mutateQueue("move_queue_item", { fromIndex, toIndex })}
+        onRemoveQueueItem={(index) => void mutateQueue("remove_queue_item", { index })}
         formatTime={formatTime}
         onDirectSeek={(posMs) => void runCommand("seek", { positionMs: posMs })}
         isLiked={Boolean(effectiveCurrentTrack && likedIds.has(effectiveCurrentTrack.videoId))}
         streamNotice={streamNotice}
         sleepRemainingSec={sleepRemaining}
+        sleepEndOfTrack={sleepEndOfTrack}
+        onSetSleepEndOfTrack={setSleepEndOfTrack}
         onUpgradeQuality={() => {
           void invoke<boolean>("recover_playback_stream", { forceDirectYoutube: false })
             .then((ok) => {
@@ -1991,6 +2017,78 @@ export default function App() {
                   effectiveCurrentTrack.thumbnailUrl || undefined,
                 );
                 void toggleLikeCandidate(candidate);
+              }
+            : undefined
+        }
+        onAddToPlaylist={
+          effectiveCurrentTrack
+            ? () => {
+                setPickerTrack(
+                  candidateFromStored(
+                    effectiveCurrentTrack.videoId,
+                    effectiveCurrentTrack.title,
+                    effectiveCurrentTrack.artist,
+                    activeQueueEntry?.sourceKind || "you_tube",
+                    effectiveCurrentTrack.thumbnailUrl || undefined,
+                  ),
+                );
+              }
+            : undefined
+        }
+        onDownloadTrack={
+          effectiveCurrentTrack
+            ? () => {
+                const candidate = candidateFromStored(
+                  effectiveCurrentTrack.videoId,
+                  effectiveCurrentTrack.title,
+                  effectiveCurrentTrack.artist,
+                  activeQueueEntry?.sourceKind || "you_tube",
+                  effectiveCurrentTrack.thumbnailUrl || undefined,
+                );
+                void startDownloadCandidate(candidate);
+                setStreamNotice(`Downloading "${effectiveCurrentTrack.title}"…`);
+              }
+            : undefined
+        }
+        onStartRadio={
+          effectiveCurrentTrack
+            ? () => {
+                const candidate = candidateFromStored(
+                  effectiveCurrentTrack.videoId,
+                  effectiveCurrentTrack.title,
+                  effectiveCurrentTrack.artist,
+                  activeQueueEntry?.sourceKind || "you_tube",
+                  effectiveCurrentTrack.thumbnailUrl || undefined,
+                );
+                void startRadio(candidate);
+              }
+            : undefined
+        }
+        onGoToArtist={
+          effectiveCurrentTrack
+            ? () => {
+                const candidate = candidateFromStored(
+                  effectiveCurrentTrack.videoId,
+                  effectiveCurrentTrack.title,
+                  effectiveCurrentTrack.artist,
+                  activeQueueEntry?.sourceKind || "you_tube",
+                  effectiveCurrentTrack.thumbnailUrl || undefined,
+                );
+                goToArtistFromTrack(candidate);
+              }
+            : undefined
+        }
+        onGoToAlbum={
+          effectiveCurrentTrack
+            ? () => {
+                const candidate = candidateFromStored(
+                  effectiveCurrentTrack.videoId,
+                  effectiveCurrentTrack.title,
+                  effectiveCurrentTrack.artist,
+                  activeQueueEntry?.sourceKind || "you_tube",
+                  effectiveCurrentTrack.thumbnailUrl || undefined,
+                );
+                goToAlbumFromTrack(candidate);
               }
             : undefined
         }

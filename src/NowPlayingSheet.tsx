@@ -105,15 +105,24 @@ type Props = {
   queueEntries: QueueEntryView[];
   activeQueueIndex: number;
   onJumpQueue: (index: number) => void;
+  onMoveQueueItem?: (fromIndex: number, toIndex: number) => void;
+  onRemoveQueueItem?: (index: number) => void;
   formatTime: (ms: number) => string;
   onDirectSeek: (ms: number) => void;
   isLiked?: boolean;
   onToggleLike?: () => void;
+  onAddToPlaylist?: () => void;
+  onGoToArtist?: () => void;
+  onGoToAlbum?: () => void;
+  onStartRadio?: () => void;
+  onOpenEqualizer?: () => void;
   onUpgradeQuality?: () => void;
   onOriginalAudio?: () => void;
   onDownloadTrack?: () => void;
   streamNotice?: string | null;
   sleepRemainingSec?: number;
+  sleepEndOfTrack?: boolean;
+  onSetSleepEndOfTrack?: (enabled: boolean) => void;
   isBuffering?: boolean;
 };
 
@@ -153,15 +162,24 @@ export function NowPlayingSheet({
   queueEntries,
   activeQueueIndex,
   onJumpQueue,
+  onMoveQueueItem,
+  onRemoveQueueItem,
   formatTime,
   onDirectSeek,
   isLiked = false,
   onToggleLike,
+  onAddToPlaylist,
+  onGoToArtist,
+  onGoToAlbum,
+  onStartRadio,
+  onOpenEqualizer,
   onUpgradeQuality,
   onOriginalAudio,
   onDownloadTrack,
   streamNotice,
   sleepRemainingSec,
+  sleepEndOfTrack: sleepEndOfTrackProp = false,
+  onSetSleepEndOfTrack,
   isBuffering: isBufferingProp,
 }: Props) {
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
@@ -169,6 +187,8 @@ export function NowPlayingSheet({
   const [showExtraControls, setShowExtraControls] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [creditsStats, setCreditsStats] = useState<NerdStatsSnapshot | null>(null);
+  const lastNonZeroVolumeRef = useRef(volume > 0.01 ? volume : 0.85);
+  if (volume > 0.01) lastNonZeroVolumeRef.current = volume;
 
   useEffect(() => {
     if (!creditsOpen) return;
@@ -434,14 +454,12 @@ export function NowPlayingSheet({
     setSideOpen(false);
   };
 
-  // Sleep Timer state matching PlayerMenuSheetDialog in PlayerScreen.kt
+  // Sleep Timer state (backend-persisted duration + App-lifted end-of-track)
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
-  const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
   const [sleepRemainingMs, setSleepRemainingMs] = useState(0);
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   const alertTimerRef = useRef<number | null>(null);
-  const trackKey = track?.videoId || track?.title || null;
-  const prevTrackIdRef = useRef<string | null>(trackKey);
+  const sleepEndOfTrack = sleepEndOfTrackProp;
 
   const showAlert = (msg: string) => {
     setAlertMessage(msg);
@@ -461,7 +479,39 @@ export function NowPlayingSheet({
     };
   }, []);
 
-  // Countdown for duration-based Sleep Timer
+  // Keyboard shortcuts while Now Playing is open
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape") {
+        if (creditsOpen) setCreditsOpen(false);
+        else onClose();
+      } else if (e.key.toLowerCase() === "l" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setSideTab("lyrics");
+        setSideOpen((prev) => (sideTab === "lyrics" ? !prev : true));
+      } else if (e.key.toLowerCase() === "q" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setSideTab("queue");
+        setSideOpen((prev) => (sideTab === "queue" ? !prev : true));
+      } else if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        onVolumeChange(volume > 0.001 ? 0 : lastNonZeroVolumeRef.current);
+      } else if (e.key === "ArrowRight" && !e.ctrlKey && !e.metaKey && durationMs > 0) {
+        e.preventDefault();
+        onDirectSeek(Math.min(durationMs, seekDraftRef.current + 5000));
+      } else if (e.key === "ArrowLeft" && !e.ctrlKey && !e.metaKey && durationMs > 0) {
+        e.preventDefault();
+        onDirectSeek(Math.max(0, seekDraftRef.current - 5000));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, creditsOpen, onClose, sideTab, volume, onVolumeChange, durationMs, onDirectSeek]);
+
+  // Local countdown mirror for immediate UI feedback (Rust backend handles actual pause even when closed)
   useEffect(() => {
     if (!sleepEndAt) {
       setSleepRemainingMs(0);
@@ -472,26 +522,12 @@ export function NowPlayingSheet({
       setSleepRemainingMs(left);
       if (left <= 0) {
         setSleepEndAt(null);
-        setSleepEndOfTrack(false);
-        if (state === "playing") onPlayPause();
-        showAlert("Sleep timer paused playback");
       }
     };
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [sleepEndAt, state, onPlayPause]);
-
-  // Trigger Sleep Timer at end of track
-  useEffect(() => {
-    if (sleepEndOfTrack && prevTrackIdRef.current && trackKey && prevTrackIdRef.current !== trackKey) {
-      setSleepEndOfTrack(false);
-      setSleepEndAt(null);
-      if (state === "playing") onPlayPause();
-      showAlert("Stopped at end of track");
-    }
-    prevTrackIdRef.current = trackKey;
-  }, [trackKey, sleepEndOfTrack, state, onPlayPause]);
+  }, [sleepEndAt]);
 
   // Sync coupled side-panel DOM styles whenever expansionProgress or visibility changes
   useLayoutEffect(() => {
@@ -579,7 +615,7 @@ export function NowPlayingSheet({
   };
 
   const startSleepTimer = (ms: number, label: string) => {
-    setSleepEndOfTrack(false);
+    onSetSleepEndOfTrack?.(false);
     setSleepEndAt(Date.now() + ms);
     const minutes = Math.max(1, Math.round(ms / 60_000));
     void invoke("set_sleep_timer", { minutes }).catch(() => {});
@@ -588,14 +624,14 @@ export function NowPlayingSheet({
 
   const startSleepEndOfTrack = () => {
     setSleepEndAt(null);
-    setSleepEndOfTrack(true);
+    onSetSleepEndOfTrack?.(true);
     void invoke("set_sleep_timer", { minutes: 0 }).catch(() => {});
     showAlert("Will stop at end of track");
   };
 
   const cancelSleepTimer = () => {
     setSleepEndAt(null);
-    setSleepEndOfTrack(false);
+    onSetSleepEndOfTrack?.(false);
     setSleepRemainingMs(0);
     void invoke("set_sleep_timer", { minutes: 0 }).catch(() => {});
     showAlert("Sleep timer canceled");
@@ -858,12 +894,27 @@ export function NowPlayingSheet({
               >
                 {track?.title || "Nothing Playing"}
               </h1>
-              <p
-                title={track?.artist || "Select a track to begin listening"}
-                style={{ opacity: controlsHandoff }}
-              >
-                {track?.artist || "Select a track to begin listening"}
-              </p>
+              {track?.artist && onGoToArtist ? (
+                <button
+                  type="button"
+                  className="np-hero-artist-btn"
+                  title={`Go to artist: ${track.artist}`}
+                  style={{ opacity: controlsHandoff }}
+                  onClick={() => {
+                    onClose();
+                    onGoToArtist();
+                  }}
+                >
+                  {track.artist}
+                </button>
+              ) : (
+                <p
+                  title={track?.artist || "Select a track to begin listening"}
+                  style={{ opacity: controlsHandoff }}
+                >
+                  {track?.artist || "Select a track to begin listening"}
+                </p>
+              )}
             </div>
 
             <div className="np-more-anchor" style={{ opacity: controlsHandoff }}>
@@ -979,6 +1030,45 @@ export function NowPlayingSheet({
                     <span>Spotify Canvas</span>
                   </GlassMenuCheckboxItem>
 
+                  {onStartRadio && (
+                    <GlassMenuItem
+                      disabled={!track}
+                      onSelect={() => {
+                        onStartRadio();
+                        showAlert("Starting track radio…");
+                      }}
+                    >
+                      <IconSparkle size={16} />
+                      <span>Start Track Radio</span>
+                    </GlassMenuItem>
+                  )}
+
+                  {onGoToArtist && (
+                    <GlassMenuItem
+                      disabled={!track?.artist}
+                      onSelect={() => {
+                        onClose();
+                        onGoToArtist();
+                      }}
+                    >
+                      <IconMusicNote size={16} />
+                      <span>Go to Artist</span>
+                    </GlassMenuItem>
+                  )}
+
+                  {onGoToAlbum && (
+                    <GlassMenuItem
+                      disabled={!track}
+                      onSelect={() => {
+                        onClose();
+                        onGoToAlbum();
+                      }}
+                    >
+                      <IconMusicNote size={16} />
+                      <span>Go to Album</span>
+                    </GlassMenuItem>
+                  )}
+
                   <GlassMenuItem
                     disabled={!track}
                     onSelect={() => setCreditsOpen(true)}
@@ -986,6 +1076,18 @@ export function NowPlayingSheet({
                     <IconMusicNote size={16} />
                     <span>Track Credits</span>
                   </GlassMenuItem>
+
+                  {onOpenEqualizer && (
+                    <GlassMenuItem
+                      onSelect={() => {
+                        onClose();
+                        onOpenEqualizer();
+                      }}
+                    >
+                      <IconSliders size={16} />
+                      <span>Equalizer &amp; DSP</span>
+                    </GlassMenuItem>
+                  )}
 
                   <GlassMenuItem
                     onSelect={() => {
@@ -1114,11 +1216,17 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              active={canvasEnabled && Boolean(canvasUrl)}
-              onClick={onToggleCanvas}
-              title={canvasStatus.reason || "Toggle Canvas"}
-              aria-label="Toggle Canvas"
-              className={`np-action-glass-btn${canvasEnabled && canvasUrl ? " is-active" : ""}`}
+              disabled={!track}
+              onClick={() => {
+                if (onAddToPlaylist) {
+                  onAddToPlaylist();
+                } else {
+                  onToggleCanvas();
+                }
+              }}
+              title={onAddToPlaylist ? "Add to Playlist" : (canvasStatus.reason || "Toggle Canvas")}
+              aria-label={onAddToPlaylist ? "Add to Playlist" : "Toggle Canvas"}
+              className="np-action-glass-btn"
             >
               <IconPlus size={22} />
             </ObsidianGlassButton>
@@ -1184,7 +1292,15 @@ export function NowPlayingSheet({
                   </ObsidianGlassButton>
 
                   <div className="np-hero-volume">
-                    <IconVolume size={15} muted={volume <= 0.001} />
+                    <button
+                      type="button"
+                      className="np-vol-mute-btn"
+                      title={volume <= 0.001 ? "Unmute (M)" : "Mute (M)"}
+                      aria-label={volume <= 0.001 ? "Unmute" : "Mute"}
+                      onClick={() => onVolumeChange(volume > 0.001 ? 0 : lastNonZeroVolumeRef.current)}
+                    >
+                      <IconVolume size={15} muted={volume <= 0.001} />
+                    </button>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <ObsidianGlassSlider
                         label=""
@@ -1258,30 +1374,106 @@ export function NowPlayingSheet({
                   <p>Tracks added to your queue will appear here.</p>
                 </div>
               ) : (
-                <div className="np-queue-list">
-                  {queueEntries.map((entry, idx) => (
-                    <button
-                      key={entry.entry}
-                      className={`np-queue-row${idx === activeQueueIndex ? " active" : ""}`}
-                      onClick={() => onJumpQueue(idx)}
-                    >
-                      <TrackArt
-                        src={entry.art}
-                        videoId={entry.videoId || entry.providerId || entry.id}
-                        source={entry.sourceKind}
-                        title={entry.title}
-                      />
-                      <span className="row-text">
-                        <strong title={entry.title}>{entry.title}</strong>
-                        <small title={entry.artist}>{entry.artist}</small>
-                      </span>
-                      <span className="np-queue-dur">
-                        {idx === activeQueueIndex
-                          ? "PLAYING"
-                          : formatTime((entry.durationSeconds ?? 0) * 1000)}
-                      </span>
-                    </button>
-                  ))}
+                <div className="np-queue-panel-wrap">
+                  <div className="np-queue-toolbar">
+                    <span className="np-queue-count">
+                      {queueEntries.length} track{queueEntries.length === 1 ? "" : "s"}
+                    </span>
+                    <div className="np-queue-toolbar-actions">
+                      <ObsidianGlassButton
+                        size="sm"
+                        variant="clear"
+                        active={shuffled}
+                        onClick={onToggleShuffle}
+                        title={shuffled ? "Shuffle On" : "Shuffle Off"}
+                        className={`np-queue-mini-btn${shuffled ? " is-active" : ""}`}
+                      >
+                        <IconPlayerShuffle size={14} />
+                        <span>Shuffle</span>
+                      </ObsidianGlassButton>
+                      <ObsidianGlassButton
+                        size="sm"
+                        variant="clear"
+                        active={repeatMode > 0}
+                        onClick={onToggleRepeat}
+                        title={repeatMode === 1 ? "Repeat One" : repeatMode === 2 ? "Repeat All" : "Repeat Off"}
+                        className={`np-queue-mini-btn${repeatMode > 0 ? " is-active" : ""}`}
+                      >
+                        <IconPlayerRepeat size={14} one={repeatMode === 1} />
+                        <span>{repeatMode === 1 ? "One" : repeatMode === 2 ? "All" : "Off"}</span>
+                      </ObsidianGlassButton>
+                    </div>
+                  </div>
+                  <div className="np-queue-list">
+                    {queueEntries.map((entry, idx) => (
+                      <div
+                        key={entry.entry}
+                        className={`np-queue-row-wrap${idx === activeQueueIndex ? " active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className={`np-queue-row${idx === activeQueueIndex ? " active" : ""}`}
+                          onClick={() => onJumpQueue(idx)}
+                        >
+                          <TrackArt
+                            src={entry.art}
+                            videoId={entry.videoId || entry.providerId || entry.id}
+                            source={entry.sourceKind}
+                            title={entry.title}
+                          />
+                          <span className="row-text">
+                            <strong title={entry.title}>{entry.title}</strong>
+                            <small title={entry.artist}>{entry.artist}</small>
+                          </span>
+                          <span className="np-queue-dur">
+                            {idx === activeQueueIndex
+                              ? "PLAYING"
+                              : formatTime((entry.durationSeconds ?? 0) * 1000)}
+                          </span>
+                        </button>
+                        {(onMoveQueueItem || onRemoveQueueItem) && (
+                          <div className="np-queue-row-actions">
+                            {onMoveQueueItem && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="np-queue-act-btn"
+                                  title="Move up"
+                                  aria-label="Move up"
+                                  disabled={idx === 0}
+                                  onClick={() => onMoveQueueItem(idx, idx - 1)}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="np-queue-act-btn"
+                                  title="Move down"
+                                  aria-label="Move down"
+                                  disabled={idx === queueEntries.length - 1}
+                                  onClick={() => onMoveQueueItem(idx, idx + 1)}
+                                >
+                                  ↓
+                                </button>
+                              </>
+                            )}
+                            {onRemoveQueueItem && (
+                              <button
+                                type="button"
+                                className="np-queue-act-btn"
+                                title="Remove from queue"
+                                aria-label="Remove from queue"
+                                disabled={idx === activeQueueIndex}
+                                onClick={() => onRemoveQueueItem(idx)}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
               </div>

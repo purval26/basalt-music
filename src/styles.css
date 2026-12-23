@@ -3427,28 +3427,114 @@ body {
   gap: 6px;
 }
 
+.np-hero-artist-btn {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.np-hero-artist-btn:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.np-vol-mute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.np-vol-mute-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.np-queue-panel-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+
+.np-queue-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.np-queue-count {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.np-queue-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.np-queue-mini-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  height: 28px !important;
+  padding: 0 10px !important;
+  font-size: 11.5px !important;
+}
+
+.np-queue-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: background 0.14s ease;
+}
+
+.np-queue-row-wrap:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.np-queue-row-wrap.active {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
 .np-queue-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 100%;
+  flex: 1 1 auto;
   min-width: 0;
   padding: 8px 10px;
   border-radius: 12px;
-  border: 1px solid transparent;
+  border: none;
   background: transparent;
   color: #ffffff;
   text-align: left;
   cursor: pointer;
-}
-
-.np-queue-row:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.np-queue-row.active {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .np-queue-row .row-text {
@@ -3481,6 +3567,45 @@ body {
   font-size: 11px;
   color: rgba(255, 255, 255, 0.56);
   font-variant-numeric: tabular-nums;
+}
+
+.np-queue-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.np-queue-row-wrap:hover .np-queue-row-actions,
+.np-queue-row-wrap:focus-within .np-queue-row-actions {
+  opacity: 1;
+}
+
+.np-queue-act-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.np-queue-act-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.np-queue-act-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 @media (max-width: 960px) {
@@ -5786,27 +5911,43 @@ input:focus-visible {
   pointer-events: auto;
 }
 
-.dock-player-title {
+.dock-player-text {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dock-player-title {
+  font-size: 13.5px;
   font-weight: 700;
   color: #f0ebe1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.2;
+}
+
+.dock-player-artist {
+  font-size: 11.5px;
+  color: rgba(240, 235, 225, 0.65);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.2;
 }
 
 .dock-player-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .dock-circle-play-btn {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border-radius: 9999px;
   border: 0;
   background: #f0ebe1;
@@ -5822,9 +5963,10 @@ input:focus-visible {
   transform: scale(0.92);
 }
 
+.dock-circle-prev-btn,
 .dock-circle-next-btn {
-  width: 44px;
-  height: 44px;
+  width: 34px;
+  height: 34px;
   border-radius: 9999px;
   border: 0;
   background: transparent;
