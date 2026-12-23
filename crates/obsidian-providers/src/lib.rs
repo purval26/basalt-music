@@ -740,16 +740,33 @@ fn dedupe_by_id(items: Vec<TrackCandidate>) -> Vec<TrackCandidate> {
     out
 }
 
-fn has_altered_version_mismatch(query: &str, title: &str) -> bool {
-    const VERSIONS: &[&str] = &[
-        "remix", "slowed", "reverb", "sped up", "lofi", "lo-fi", "nightcore",
-        "instrumental", "karaoke", "acoustic", "live", "cover", "8d", "mashup",
-    ];
-    let q_low = query.to_ascii_lowercase();
-    let t_low = title.to_ascii_lowercase();
-    VERSIONS
-        .iter()
-        .any(|v| t_low.contains(v) && !q_low.contains(v))
+const ALTERED_RECORDING_KEYWORDS: &[&str] = &[
+    "remix", "mix", "live", "acoustic", "instrumental", "karaoke",
+    "slowed", "reverb", "speed", "sped", "unplugged",
+    "orchestral", "cover", "covers", "tribute", "parody",
+    "remake", "mashup", "lofi", "lo-fi", "flip", "rework",
+    "session", "dance", "club", "bass boosted", "8d",
+];
+
+pub fn extract_altered_versions(title: &str) -> std::collections::BTreeSet<&'static str> {
+    let norm = fold_match_text(title);
+    let tokens: std::collections::HashSet<&str> = norm.split_whitespace().collect();
+    let raw_low = title.to_lowercase();
+    let mut found = std::collections::BTreeSet::new();
+    for &kw in ALTERED_RECORDING_KEYWORDS {
+        if kw.contains(' ') || kw.contains('-') {
+            if raw_low.contains(kw) || norm.contains(&kw.replace('-', " ")) {
+                found.insert(kw);
+            }
+        } else if tokens.contains(kw) {
+            found.insert(kw);
+        }
+    }
+    found
+}
+
+pub fn has_altered_version_mismatch(query: &str, title: &str) -> bool {
+    extract_altered_versions(query) != extract_altered_versions(title)
 }
 
 impl SourceResolver {
@@ -1528,6 +1545,7 @@ impl SourceResolver {
         // be upgraded to a lossless match while retaining this candidate as fallback.
         let query_list = build_sibling_queries(&candidate.title, &candidate.artist);
         let expected = fold_match_text(&candidate.title);
+        let target_altered = extract_altered_versions(&candidate.title);
         let artist_hint = fold_match_text(&candidate.artist);
         let primary_artist_hint = fold_match_text(extract_primary_artist(&candidate.artist));
         let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
@@ -1579,6 +1597,9 @@ impl SourceResolver {
                                     }
                                 }
                                 if !titles_match(&item.title, &expected) {
+                                    return false;
+                                }
+                                if extract_altered_versions(&item.title) != target_altered {
                                     return false;
                                 }
                                 if expected_duration_ms > 0 && item.duration_ms > 0 {
@@ -1870,6 +1891,59 @@ mod tests {
 
         resolver.invalidate_cached_stream("dQw4w9WgXcQ").await;
         assert!(resolver.resolve(&candidate).await.is_err());
+    }
+
+    #[test]
+    fn altered_version_keywords_match_android_and_avoid_substrings() {
+        // Expanded keywords from Android TrackMatcher.kt
+        assert!(has_altered_version_mismatch("Kesariya", "Kesariya (Unplugged)"));
+        assert!(has_altered_version_mismatch("Kesariya", "Kesariya - Tribute"));
+        assert!(has_altered_version_mismatch("Kesariya", "Kesariya (Bass Boosted)"));
+        assert!(has_altered_version_mismatch("Kesariya", "Kesariya (Club Flip)"));
+        // Symmetric: asking for an altered version should reject the original
+        assert!(has_altered_version_mismatch("Kesariya (Live)", "Kesariya"));
+        // Token-boundary safety: "live" must not match "alive" or "deliver"
+        assert!(!has_altered_version_mismatch("Alive", "Alive (Official Audio)"));
+        assert!(!has_altered_version_mismatch("Deliver", "Deliver"));
+        // Matching altered version is allowed
+        assert!(!has_altered_version_mismatch("Kesariya (Slowed + Reverb)", "Kesariya Slowed Reverb"));
+    }
+
+    #[test]
+    fn sibling_filter_rejects_unwanted_altered_versions() {
+        let target = TrackCandidate {
+            id: "yt1".into(),
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            album: "".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::YouTube,
+            provider_id: "4NRXx6U8ABQ".into(),
+            video_id: Some("4NRXx6U8ABQ".into()),
+            thumbnail_url: None,
+            views: 0,
+            recency_score: 0.0,
+            item_type: Some("song".into()),
+            album_id: None,
+            artist_id: None,
+        };
+        let remix = TrackCandidate {
+            id: "m1".into(),
+            title: "Blinding Lights (Slowed + Reverb)".into(),
+            artist: "The Weeknd".into(),
+            album: "".into(),
+            duration_ms: 200_000,
+            source_kind: SourceKind::Monochrome,
+            provider_id: "123".into(),
+            video_id: None,
+            thumbnail_url: None,
+            views: 0,
+            recency_score: 0.0,
+            item_type: Some("song".into()),
+            album_id: None,
+            artist_id: None,
+        };
+        assert!(has_altered_version_mismatch(&target.title, &remix.title));
     }
 }
 pub use providers::youtube::{
