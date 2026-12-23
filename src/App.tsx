@@ -47,7 +47,6 @@ import {
   ObsidianGlassSearch,
   ObsidianGlassSelect,
   ObsidianGlassSlider,
-  ObsidianGlassSwitch,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import {
@@ -190,8 +189,6 @@ export default function App() {
   const [crossfadeStyle, setCrossfadeStyle] = useState(() => loadObsidianSettings().crossfadeStyle || "equal_power");
   const [crossfadeMs, setCrossfadeMs] = useState(() => loadObsidianSettings().crossfadeMs ?? 6000);
   const [spatialEnabled, setSpatialEnabled] = useState(() => Boolean(loadObsidianSettings().spatialEnabled));
-  const [eqEnabled, setEqEnabled] = useState(false);
-  const [eqGains, setEqGains] = useState([0, 0, 0]);
   const [snapshot, setSnapshot] = useState(emptySnapshot);
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [pendingSeek, setPendingSeek] = useState<{
@@ -1122,20 +1119,6 @@ export default function App() {
     void runCommand("set_volume", { volume: next });
   };
 
-  const setEqBand = (index: number, frequency: number, gain: number) => {
-    const band = { filter_type: "peaking", frequency_hz: frequency, gain_db: gain, q: 0.8, enabled: true };
-    void runCommand("set_eq_band", { index, band });
-  };
-
-  const applyEqPreset = (preset: "bass" | "mid" | "treble") => {
-    const values = preset === "bass" ? [5, 0, 0] : preset === "mid" ? [0, 5, 0] : [0, 0, 5];
-    setEqGains(values);
-    setEqBand(0, 90, values[0]);
-    setEqBand(5, 1_000, values[1]);
-    setEqBand(11, 8_000, values[2]);
-    setEqEnabled(true);
-    void runCommand("set_eq_enabled", { enabled: true });
-  };
 
   const seekBy = (deltaMs: number) => {
     const current = pendingSeek?.positionMs ?? snapshot.position_ms;
@@ -2186,66 +2169,7 @@ export default function App() {
                 </div>
               </ObsidianGlassCard>
 
-              <ObsidianGlassCard className="p-5">
-                <div className="dsp-panel" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
-                  <div className="jadoo-header">
-                    <span className="eyebrow">EQUALIZER &amp; SPATIAL</span>
-                    <div className="eq-presets">
-                      <ObsidianGlassButton onClick={() => applyEqPreset("bass")}>Bass</ObsidianGlassButton>
-                      <ObsidianGlassButton onClick={() => applyEqPreset("mid")}>Mid</ObsidianGlassButton>
-                      <ObsidianGlassButton onClick={() => applyEqPreset("treble")}>Treble</ObsidianGlassButton>
-                      <ObsidianGlassButton onClick={() => { setEqGains([0, 0, 0]); void runCommand("reset_eq"); }}>Reset EQ</ObsidianGlassButton>
-                    </div>
-                  </div>
-                  <div className="dsp-controls">
-                    <div className="jadoo-toggles">
-                      <div className="toggle-control" style={{ gap: 10 }}>
-                        <ObsidianGlassSwitch
-                          checked={spatialEnabled}
-                          label="Spatial Audio"
-                          onChange={(enabled) => {
-                            setSpatialEnabled(enabled);
-                            void runCommand("set_spatial_audio", { enabled });
-                          }}
-                        />
-                        <span>Spatial Audio</span>
-                      </div>
-                      <div className="toggle-control" style={{ gap: 10 }}>
-                        <ObsidianGlassSwitch
-                          checked={eqEnabled}
-                          label="16-band EQ"
-                          onChange={(enabled) => {
-                            setEqEnabled(enabled);
-                            void runCommand("set_eq_enabled", { enabled });
-                          }}
-                        />
-                        <span>16-band EQ</span>
-                      </div>
-                    </div>
-                    <div className="eq-bands">
-                      {[
-                        { label: "Bass", index: 0, freq: 90 },
-                        { label: "Mid", index: 5, freq: 1_000 },
-                        { label: "Treble", index: 11, freq: 8_000 },
-                      ].map((band, slot) => (
-                        <div key={band.label}>
-                          <ObsidianGlassSlider
-                            label={`${band.label} ${eqGains[slot] > 0 ? "+" : ""}${eqGains[slot]} dB`}
-                            min={-15}
-                            max={15}
-                            step={0.5}
-                            value={eqGains[slot]}
-                            onChange={(gain) => {
-                              setEqGains((values) => values.map((value, i) => (i === slot ? gain : value)));
-                              setEqBand(band.index, band.freq, gain);
-                            }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </ObsidianGlassCard>
+              <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
 
               <ObsidianGlassCard className="p-5">
                 <div className="next-track">
@@ -2311,8 +2235,6 @@ export default function App() {
                   </div>
                 </div>
               </ObsidianGlassCard>
-
-              <AudioDspPanel onSpatialModeChange={setSpatialEnabled} />
             </section>
           )}
 

@@ -3,13 +3,14 @@ mod auth_bridge;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
     extract_http_status, download_remote_bounded_with, flac_probe_format, flac_verify_file,
-    is_opus_decoder_available, list_output_devices, plan_transition, synthesize_analysis,
-    AudioEngine, AudioOutputDeviceInfo, AutomixPerformanceMode, decode_dsp_backup,
-    encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus, CrossfadeMode, DspBackup,
-    DspDeviceType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport,
+    is_opus_decoder_available, list_output_devices, plan_transition, sanitize_band_gains,
+    synthesize_analysis, AudioEngine, AudioOutputDeviceInfo, AutomixPerformanceMode,
+    decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus,
+    CrossfadeMode, DbfbMode, DspBackup, DspDeviceType, DspSessionState, EqBandConfig,
+    EqFilterType, FlacCacheManager, FlacCacheStats, FlacStreamInfo, FlacVerifyReport, HdrMode,
     JadooDspSettings, SavedEqPreset, PlaybackFallback, PlaybackSnapshot, PlaybackState,
-    PlanRequest, SpatialSoundCapabilities, StreamRetryState, TrackAnalysis, TrackAnalyzer,
-    TransitionTrackInfo,
+    PlanRequest, SpatialSoundCapabilities, StreamRetryState, SurroundMode, TrackAnalysis,
+    TrackAnalyzer, TransitionTrackInfo, DEFAULT_PEQ_FREQUENCIES_HZ, EQ_BAND_COUNT,
 };
 use obsidian_db::{
     generate_entry_id, load_checkpoint, load_progress, normalize_artist, sanitize_art_url,
@@ -4275,6 +4276,93 @@ fn save_dsp_profiles(path: &Path, backup: &DspBackup) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit DSP profiles: {e}"))
 }
 
+fn parse_surround_mode_str(raw: &str) -> SurroundMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "traditional" => SurroundMode::Traditional,
+        "front" => SurroundMode::Front,
+        "wide" => SurroundMode::Wide,
+        _ => SurroundMode::Off,
+    }
+}
+
+fn parse_dbfb_mode_str(raw: &str) -> DbfbMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" => DbfbMode::Normal,
+        "high" => DbfbMode::High,
+        _ => DbfbMode::Off,
+    }
+}
+
+fn parse_hdr_mode_str(raw: &str) -> HdrMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "restoration" => HdrMode::Restoration,
+        _ => HdrMode::Pure,
+    }
+}
+
+fn apply_dsp_session_to_engine(session: &DspSessionState, audio: &AudioEngine) {
+    audio.set_eq_enabled(session.master_enabled);
+    let gains = sanitize_band_gains(&session.band_gains);
+    for i in 0..EQ_BAND_COUNT {
+        let user_gain = gains.get(i).copied().unwrap_or(0.0);
+        let device_corr = session
+            .device_type
+            .correction_db(i, session.device_quality_tier);
+        let total_db = (user_gain + device_corr).clamp(-15.0, 15.0);
+        let _ = audio.set_eq_band(
+            i,
+            EqBandConfig {
+                filter_type: EqFilterType::Peaking,
+                frequency_hz: DEFAULT_PEQ_FREQUENCIES_HZ[i],
+                gain_db: total_db,
+                q: 1.4,
+                enabled: total_db.abs() > 0.01,
+            },
+        );
+    }
+    let current = audio.jadoo_dsp_settings();
+    let jadoo = JadooDspSettings {
+        surround_mode: parse_surround_mode_str(&session.surround_mode),
+        loudness_contour_enabled: session.loudness_enabled,
+        current_phon: current.current_phon,
+        reference_phon: session.loudness_reference_phon,
+        loudness_amount: session.loudness_amount,
+        driver_extension: current.driver_extension,
+        sbc_enabled: session.sbc_mode_enabled,
+        mbc_enabled: session.hdr_enabled,
+        analog_bass_enabled: session.analog_bass_enabled,
+        pultec_freq_index: session.analog_bass_pultec_freq_index.min(3) as u8,
+        pultec_boost: session.analog_bass_pultec_boost,
+        pultec_cut: session.analog_bass_pultec_cut,
+        tube_drive: session.analog_bass_drive,
+        tube_warmth: session.analog_bass_warmth,
+        tube_drift: session.analog_bass_drift,
+        dbfb_mode: parse_dbfb_mode_str(&session.dbfb_mode),
+        hdr_mode: parse_hdr_mode_str(&session.hdr_mode),
+    };
+    audio.set_jadoo_dsp_settings(jadoo);
+    let total_gain_db = (session.pre_gain + session.post_gain).clamp(-12.0, 12.0);
+    let linear_gain = 10.0_f32.powf(total_gain_db / 20.0);
+    audio.set_normalization_gain(linear_gain);
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DspSessionSavePayload {
+    master_enabled: bool,
+    band_gains: Vec<f32>,
+    selected_preset_name: String,
+    #[serde(default)]
+    pre_gain: f32,
+    #[serde(default)]
+    post_gain: f32,
+    device_type: DspDeviceType,
+    device_quality_tier: f32,
+    jadoo: JadooDspSettings,
+    #[serde(default)]
+    norm_gain: Option<f32>,
+}
+
 #[tauri::command]
 fn get_dsp_profiles(
     profiles: State<'_, DspProfilesState>,
@@ -4289,10 +4377,62 @@ fn get_dsp_profiles(
 }
 
 #[tauri::command]
+fn save_dsp_session_state(
+    payload: DspSessionSavePayload,
+    profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
+    db: State<'_, Database>,
+) -> Result<DspBackup, String> {
+    let mut guard = profiles
+        .0
+        .write()
+        .map_err(|_| "DSP profiles state unavailable".to_owned())?;
+    guard.session_state.master_enabled = payload.master_enabled;
+    guard.session_state.band_gains = sanitize_band_gains(&payload.band_gains);
+    guard.session_state.selected_preset_name = payload.selected_preset_name;
+    guard.session_state.pre_gain = payload.pre_gain.clamp(-12.0, 12.0);
+    guard.session_state.post_gain = payload.post_gain.clamp(-12.0, 12.0);
+    guard.session_state.device_type = payload.device_type;
+    guard.session_state.device_quality_tier = payload.device_quality_tier.clamp(0.0, 1.0);
+    guard.session_state.hdr_enabled = payload.jadoo.mbc_enabled;
+    guard.session_state.apply_jadoo(&payload.jadoo);
+
+    audio.set_eq_enabled(guard.session_state.master_enabled);
+    for i in 0..EQ_BAND_COUNT {
+        let user_gain = guard.session_state.band_gains.get(i).copied().unwrap_or(0.0);
+        let device_corr = guard
+            .session_state
+            .device_type
+            .correction_db(i, guard.session_state.device_quality_tier);
+        let total_db = (user_gain + device_corr).clamp(-15.0, 15.0);
+        let _ = audio.set_eq_band(
+            i,
+            EqBandConfig {
+                filter_type: EqFilterType::Peaking,
+                frequency_hz: DEFAULT_PEQ_FREQUENCIES_HZ[i],
+                gain_db: total_db,
+                q: 1.4,
+                enabled: total_db.abs() > 0.01,
+            },
+        );
+    }
+    audio.set_jadoo_dsp_settings(payload.jadoo);
+    if let Some(norm) = payload.norm_gain {
+        audio.set_normalization_gain(norm.clamp(0.25, 3.0));
+    } else {
+        let total_gain_db = (guard.session_state.pre_gain + guard.session_state.post_gain).clamp(-12.0, 12.0);
+        audio.set_normalization_gain(10.0_f32.powf(total_gain_db / 20.0));
+    }
+    save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
 fn set_dsp_device_profile(
     device_type: DspDeviceType,
     quality_tier: f32,
     profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
     db: State<'_, Database>,
 ) -> Result<DspBackup, String> {
     let mut guard = profiles
@@ -4301,6 +4441,7 @@ fn set_dsp_device_profile(
         .map_err(|_| "DSP profiles state unavailable".to_owned())?;
     guard.session_state.device_type = device_type;
     guard.session_state.device_quality_tier = quality_tier.clamp(0.0, 1.0);
+    apply_dsp_session_to_engine(&guard.session_state, audio.inner());
     save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
     Ok(guard.clone())
 }
@@ -4382,6 +4523,7 @@ fn export_dsp_backup_json(
 fn import_dsp_backup_json(
     raw: String,
     profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
     db: State<'_, Database>,
 ) -> Result<DspBackup, String> {
     let decoded = decode_dsp_backup(&raw)?;
@@ -4390,6 +4532,7 @@ fn import_dsp_backup_json(
         .write()
         .map_err(|_| "DSP profiles state unavailable".to_owned())?;
     *guard = decoded.clone();
+    apply_dsp_session_to_engine(&guard.session_state, audio.inner());
     save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard)?;
     Ok(decoded)
 }
@@ -5124,6 +5267,7 @@ pub fn run() {
             save_app_settings,
             open_downloads_folder,
             get_dsp_profiles,
+            save_dsp_session_state,
             set_dsp_device_profile,
             save_eq_preset,
             delete_eq_preset,
@@ -5245,6 +5389,13 @@ pub fn run() {
             }
             app.manage(flac_cache);
             let dsp_profiles = load_dsp_profiles(&dsp_profiles_path(db.data_dir()));
+            apply_dsp_session_to_engine(&dsp_profiles.session_state, &audio);
+            dev_log!(
+                "restored persisted DSP session (eq_enabled={}, preset={}, device={:?})",
+                dsp_profiles.session_state.master_enabled,
+                dsp_profiles.session_state.selected_preset_name,
+                dsp_profiles.session_state.device_type
+            );
             app.manage(DspProfilesState(RwLock::new(dsp_profiles)));
             let persisted_settings = load_persisted_app_settings(&app_settings_path(db.data_dir()));
             let playback_state = PlaybackSettingsState::default();
