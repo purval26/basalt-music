@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ObsidianGlassButton, ObsidianGlassCard } from "@/components/liquid-glass/ObsidianGlass";
+import {
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassInput,
+} from "@/components/liquid-glass/ObsidianGlass";
 
 export function SourcesPanel() {
   const [addonUrl, setAddonUrl] = useState("");
@@ -27,15 +31,22 @@ export function SourcesPanel() {
 
   return (
     <ObsidianGlassCard className="p-4">
-      <div className="jadoo-panel" aria-label="Sources and Remote Library Diagnostics" style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}>
+      <div
+        className="jadoo-panel"
+        aria-label="Sources and Remote Library Diagnostics"
+        style={{ padding: 0, border: 0, background: "transparent", boxShadow: "none" }}
+      >
         <div className="jadoo-header">
           <span className="eyebrow">ADDONS · REMOTE LIBRARY DIAGNOSTICS</span>
         </div>
 
         <div className="auth-row">
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            className="flex-1"
+            aria-label="Addon URL"
             value={addonUrl}
-            onChange={(e) => setAddonUrl(e.target.value)}
+            onValueChange={setAddonUrl}
             placeholder="Addon URL (Subsonic / Navidrome / REST)"
             spellCheck={false}
           />
@@ -48,25 +59,34 @@ export function SourcesPanel() {
         </div>
 
         <div className="auth-row" style={{ flexWrap: "wrap" }}>
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            className="flex-1"
+            style={{ minWidth: 180 }}
+            aria-label="WebDAV server URL"
             value={webdavUrl}
-            onChange={(e) => setWebdavUrl(e.target.value)}
+            onValueChange={setWebdavUrl}
             placeholder="WebDAV server URL"
             spellCheck={false}
-            style={{ flex: "1 1 180px" }}
           />
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            clearable={false}
+            style={{ width: 120 }}
+            aria-label="WebDAV username"
             value={webdavUser}
-            onChange={(e) => setWebdavUser(e.target.value)}
+            onValueChange={setWebdavUser}
             placeholder="User"
-            style={{ width: 90 }}
           />
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            clearable={false}
             type="password"
+            style={{ width: 120 }}
+            aria-label="WebDAV password"
             value={webdavPass}
-            onChange={(e) => setWebdavPass(e.target.value)}
+            onValueChange={setWebdavPass}
             placeholder="Password"
-            style={{ width: 90 }}
           />
           <ObsidianGlassButton
             disabled={busy !== null || !webdavUrl.trim()}
@@ -83,15 +103,21 @@ export function SourcesPanel() {
         </div>
 
         <div className="auth-row">
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            className="flex-1"
+            aria-label="SMB Host or IP"
             value={smbHost}
-            onChange={(e) => setSmbHost(e.target.value)}
+            onValueChange={setSmbHost}
             placeholder="SMB Host / IP"
             spellCheck={false}
           />
-          <input
+          <ObsidianGlassInput
+            size="sm"
+            className="flex-1"
+            aria-label="SMB Share Name"
             value={smbShare}
-            onChange={(e) => setSmbShare(e.target.value)}
+            onValueChange={setSmbShare}
             placeholder="Share Name"
             spellCheck={false}
           />
@@ -109,7 +135,7 @@ export function SourcesPanel() {
         </div>
 
         {status && (
-          <p className="auth-message" style={{ color: status.ok ? "#7ee787" : "#ff7b72" }}>
+          <p className={`auth-message ${status.ok ? "ok" : "err"}`}>
             {status.text}
           </p>
         )}

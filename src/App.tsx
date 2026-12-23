@@ -44,11 +44,14 @@ import {
   ObsidianGlassInput,
   ObsidianGlassSelect,
   ObsidianGlassSlider,
+  ObsidianGlassSwitch,
 } from "@/components/liquid-glass/ObsidianGlass";
 import {
+  IconArrowLeft,
   IconClose,
   IconMax,
   IconMin,
+  IconRefresh,
   IconRestore,
 } from "./Icons";
 
@@ -202,6 +205,10 @@ export default function App() {
   const [providerBadge, setProviderBadge] = useState("");
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [providerToggles, setProviderToggles] = useState<ProviderToggles>(loadProviderToggles);
+  const [jioSaavnConfirmOpen, setJioSaavnConfirmOpen] = useState(false);
+  const [sourcesRefreshKey, setSourcesRefreshKey] = useState(0);
+  const [sourcesRefreshing, setSourcesRefreshing] = useState(false);
+  const [addonHealth, setAddonHealth] = useState<{ state: "idle" | "checking" | "ok" | "error"; detail?: string }>({ state: "idle" });
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("library");
   const [activeNav, setActiveNav] = useState<NavView>("home");
@@ -1942,49 +1949,190 @@ export default function App() {
 
           {activeNav === "sources" && (
             <section className="stage-section">
-              <div className="stage-header">
-                <div>
-                  <button className="subpage-back-btn" onClick={() => setActiveNav("profile")}>← Back to Profile</button>
-                  <div className="eyebrow">PROVIDERS · IMPORT · AUTH BRIDGE</div>
-                  <h1>Sources & Sync</h1>
+              <div className="sources-header">
+                <div className="sources-header-left">
+                  <button
+                    type="button"
+                    className="sources-circle-btn"
+                    aria-label="Back to Profile"
+                    title="Back to Profile"
+                    onClick={() => setActiveNav("profile")}
+                  >
+                    <IconArrowLeft size={18} />
+                  </button>
+                  <div>
+                    <div className="eyebrow">PROVIDERS · IMPORT · AUTH BRIDGE</div>
+                    <h1>Sources</h1>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  className={`sources-circle-btn${sourcesRefreshing ? " is-spinning" : ""}`}
+                  aria-label="Refresh sources and auth status"
+                  title="Refresh sources and auth status"
+                  disabled={sourcesRefreshing}
+                  onClick={() => {
+                    setSourcesRefreshing(true);
+                    setSourcesRefreshKey((k) => k + 1);
+                    const url = providerToggles.addon_url?.trim();
+                    if (url) {
+                      setAddonHealth({ state: "checking" });
+                      void invoke<string>("test_addon_server_cmd", { url })
+                        .then((detail) => setAddonHealth({ state: "ok", detail }))
+                        .catch((err) => setAddonHealth({ state: "error", detail: String(err) }))
+                        .finally(() => setSourcesRefreshing(false));
+                    } else {
+                      window.setTimeout(() => setSourcesRefreshing(false), 350);
+                    }
+                  }}
+                >
+                  <IconRefresh size={17} />
+                </button>
               </div>
 
-              <div className="glass-card sources-config-card">
-                <div className="provider-toggles">
-                  {(["enable_monochrome", "enable_jiosaavn", "enable_youtube"] as const).map((key) => (
-                    <label className="toggle-control" key={key}>
-                      <input
-                        type="checkbox"
-                        checked={providerToggles[key]}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          void invoke("log_dev_event", { event: `provider-toggle:${key}:${enabled ? "on" : "off"}` });
-                          setProviderToggles((v) => ({ ...v, [key]: enabled }));
-                        }}
-                      />
-                      {key === "enable_jiosaavn" ? "JioSaavn" : key === "enable_monochrome" ? "Monochrome" : "YouTube"}
-                      <small>{providerToggles[key] ? "ON" : "OFF"}</small>
-                    </label>
-                  ))}
+              <ObsidianGlassCard className="p-4 sources-config-card">
+                <div className="jadoo-header">
+                  <div>
+                    <span className="eyebrow">SOURCE ORDER</span>
+                    <p className="sources-subtitle">Tried in priority order for lossless &amp; stream resolution</p>
+                  </div>
                 </div>
-                <div className="path-row">
-                  <ObsidianGlassInput
-                    className="flex-1"
-                    aria-label="Self-hosted addon URL"
-                    value={providerToggles.addon_url ?? ""}
-                    onValueChange={(val) => setProviderToggles((v) => ({ ...v, addon_url: val || null }))}
-                    placeholder="Optional self-hosted addon URL"
-                  />
-                  <ObsidianGlassButton onClick={() => void runCommand("set_provider_config", { config: providerToggles })}>
-                    Apply providers
-                  </ObsidianGlassButton>
-                </div>
-              </div>
 
-              <div className="glass-card"><SourcesPanel /></div>
-              <div className="glass-card"><ImportPanel onImported={() => void refreshLibrary()} /></div>
-              <div className="glass-card"><AuthBridgePanel /></div>
+                <div className="source-order-list">
+                  <div className="source-order-row">
+                    <span className="source-order-rank">1</span>
+                    <div className="source-order-meta">
+                      <div className="source-order-title-row">
+                        <span className="source-order-name">Monochrome / Lossless Addon</span>
+                        {addonHealth.state !== "idle" && (
+                          <span className={`status-chip ${addonHealth.state === "ok" ? "active" : addonHealth.state === "error" ? "err" : ""}`}>
+                            <span className={`status-dot ${addonHealth.state === "ok" ? "ok" : addonHealth.state === "error" ? "err" : ""}`} />
+                            {addonHealth.state === "checking"
+                              ? "Checking…"
+                              : addonHealth.state === "ok"
+                                ? addonHealth.detail || "Connected"
+                                : addonHealth.detail || "Not working"}
+                          </span>
+                        )}
+                      </div>
+                      <span className="source-order-desc">
+                        Hi-Res / FLAC lossless streams via Monochrome or a self-hosted addon server.
+                      </span>
+                    </div>
+                    <ObsidianGlassSwitch
+                      label="Enable Monochrome"
+                      checked={providerToggles.enable_monochrome}
+                      onChange={(enabled) => {
+                        void invoke("log_dev_event", { event: `provider-toggle:enable_monochrome:${enabled ? "on" : "off"}` });
+                        setProviderToggles((v) => ({ ...v, enable_monochrome: enabled }));
+                      }}
+                    />
+                  </div>
+
+                  <div className="source-addon-url-row">
+                    <ObsidianGlassInput
+                      size="sm"
+                      className="flex-1"
+                      aria-label="Self-hosted addon URL"
+                      value={providerToggles.addon_url ?? ""}
+                      onValueChange={(val) => setProviderToggles((v) => ({ ...v, addon_url: val || null }))}
+                      placeholder="Optional self-hosted addon URL"
+                      spellCheck={false}
+                    />
+                    <ObsidianGlassButton
+                      disabled={addonHealth.state === "checking"}
+                      onClick={() => {
+                        void runCommand("set_provider_config", { config: providerToggles });
+                        const url = providerToggles.addon_url?.trim();
+                        if (url) {
+                          setAddonHealth({ state: "checking" });
+                          void invoke<string>("test_addon_server_cmd", { url })
+                            .then((detail) => setAddonHealth({ state: "ok", detail }))
+                            .catch((err) => setAddonHealth({ state: "error", detail: String(err) }));
+                        } else {
+                          setAddonHealth({ state: "idle" });
+                        }
+                      }}
+                    >
+                      {addonHealth.state === "checking" ? "Testing…" : providerToggles.addon_url?.trim() ? "Save & Test" : "Save"}
+                    </ObsidianGlassButton>
+                  </div>
+
+                  <div className="source-order-row">
+                    <span className="source-order-rank">2</span>
+                    <div className="source-order-meta">
+                      <div className="source-order-title-row">
+                        <span className="source-order-name">JioSaavn</span>
+                      </div>
+                      <span className="source-order-desc">
+                        Optional 320kbps AAC/MP4. Catalogue matching risk.
+                      </span>
+                    </div>
+                    <ObsidianGlassSwitch
+                      label="Enable JioSaavn"
+                      checked={providerToggles.enable_jiosaavn}
+                      onChange={(enabled) => {
+                        if (enabled) {
+                          setJioSaavnConfirmOpen(true);
+                        } else {
+                          setJioSaavnConfirmOpen(false);
+                          void invoke("log_dev_event", { event: "provider-toggle:enable_jiosaavn:off" });
+                          setProviderToggles((v) => ({ ...v, enable_jiosaavn: false }));
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {jioSaavnConfirmOpen && !providerToggles.enable_jiosaavn && (
+                    <div className="source-jiosaavn-confirm" role="alert">
+                      <div>
+                        <strong>Enable JioSaavn?</strong>
+                        <p>Optional 320kbps AAC/MP4 stream fallback. May occasionally match alternate or regional edits.</p>
+                      </div>
+                      <div className="auth-confirm-group">
+                        <ObsidianGlassButton
+                          variant="tinted"
+                          onClick={() => {
+                            setJioSaavnConfirmOpen(false);
+                            void invoke("log_dev_event", { event: "provider-toggle:enable_jiosaavn:on" });
+                            setProviderToggles((v) => ({ ...v, enable_jiosaavn: true }));
+                          }}
+                        >
+                          Enable
+                        </ObsidianGlassButton>
+                        <ObsidianGlassButton onClick={() => setJioSaavnConfirmOpen(false)}>
+                          Cancel
+                        </ObsidianGlassButton>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="source-order-row">
+                    <span className="source-order-rank">3</span>
+                    <div className="source-order-meta">
+                      <div className="source-order-title-row">
+                        <span className="source-order-name">YouTube Music</span>
+                        <span className="source-default-badge">Default</span>
+                      </div>
+                      <span className="source-order-desc">
+                        The full catalogue, at Opus up to about 171 kbps.
+                      </span>
+                    </div>
+                    <ObsidianGlassSwitch
+                      label="Enable YouTube Music"
+                      checked={providerToggles.enable_youtube}
+                      onChange={(enabled) => {
+                        void invoke("log_dev_event", { event: `provider-toggle:enable_youtube:${enabled ? "on" : "off"}` });
+                        setProviderToggles((v) => ({ ...v, enable_youtube: enabled }));
+                      }}
+                    />
+                  </div>
+                </div>
+              </ObsidianGlassCard>
+
+              <SourcesPanel />
+              <ImportPanel onImported={() => void refreshLibrary()} />
+              <AuthBridgePanel refreshSignal={sourcesRefreshKey} />
             </section>
           )}
         </main>

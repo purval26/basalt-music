@@ -418,3 +418,21 @@ export function IconMusicNote({ size = 18, ...p }: IconProps) {
     </Svg>
   );
 }
+
+export function IconArrowLeft({ size = 18, ...p }: IconProps) {
+  return (
+    <Svg size={size} {...p}>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
+    </Svg>
+  );
+}
+
+export function IconRefresh({ size = 18, ...p }: IconProps) {
+  return (
+    <Svg size={size} {...p}>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </Svg>
+  );
+}
