@@ -1487,9 +1487,16 @@ export default function App() {
             <HomeView
               currentTrackId={currentTrack?.videoId ?? null}
               isPlaying={snapshot.state === "playing"}
+              likedIds={likedIds}
+              downloads={downloads}
               onGoProfile={() => setActiveNav("profile")}
               onPlayTrack={(videoId, title, artist, source, thumbnailUrl) => void playStoredTrack(videoId, title, artist, source, thumbnailUrl)}
               onPlayLocalFile={(fp) => void runCommand("play_file", { path: fp })}
+              onToggleLike={(track) =>
+                void toggleLikeCandidate(
+                  candidateFromStored(track.video_id, track.title, track.artist, track.source, track.thumbnail_url)
+                )
+              }
               onGoSearch={(initial) => {
                 setActiveNav("search");
                 if (initial) {
@@ -1508,6 +1515,43 @@ export default function App() {
                   y
                 )
               }
+              onOpenEntityDetail={(item) =>
+                void openEntityDetail({
+                  id: item.browse_id || item.video_id,
+                  title: item.title,
+                  artist: item.uploader,
+                  album: "",
+                  duration_ms: 0,
+                  source_kind:
+                    item.last_source === "monochrome" || item.last_source === "jio_saavn" || item.last_source === "addon"
+                      ? item.last_source
+                      : "you_tube",
+                  provider_id: item.browse_id || item.video_id,
+                  video_id: null,
+                  thumbnail_url: item.thumbnail_url || null,
+                  item_type: item.item_type ?? "playlist",
+                })
+              }
+              selectedEntity={selectedEntity}
+              entityDetail={entityDetail}
+              entityLoading={entityLoading}
+              entityError={entityError}
+              onCloseEntity={() => {
+                setSelectedEntity(null);
+                setEntityDetail(null);
+                setEntityError(null);
+              }}
+              onPlayEntityCandidate={(c) => void playCandidate(c as Candidate)}
+              onQueueEntityCandidate={(c) => void mutateQueue("add_to_queue", { candidate: c as Candidate })}
+              onLikeEntityCandidate={(c) => void toggleLikeCandidate(c as Candidate)}
+              onDownloadEntityCandidate={(c) => void startDownloadCandidate(c as Candidate)}
+              onStartRadioCandidate={(c) => void startRadio(c as Candidate)}
+              onEntityTrackContextMenu={(c, x, y) => openContextMenuForTrack(c as Candidate, x, y)}
+              onPlayEntityAll={(detail) => void playEntityAll(detail)}
+              onShuffleEntityAll={(detail) => void shuffleEntityAll(detail)}
+              onQueueEntityAll={(detail) => void queueEntityAll(detail)}
+              onSaveEntityAsPlaylist={saveEntityAsPlaylist}
+              onDownloadEntityAll={(detail) => void downloadEntityAll(detail)}
             />
           )}
 

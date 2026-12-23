@@ -4074,9 +4074,21 @@ body {
 .home-hero-scrim small {
   font-size: 12.5px;
   color: rgba(255, 255, 255, 0.76);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.home-hero-fab {
+  top: 12px;
+  right: 12px;
+  bottom: auto;
+}
+
+.home-hero-card:hover .home-hero-fab {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 /* RecentShelfSection: 4-to-a-column horizontal pager */
@@ -4280,6 +4292,29 @@ body {
   transform: translateY(0);
 }
 
+.home-std-card.is-artist {
+  align-items: center;
+  text-align: center;
+}
+
+.home-std-art.is-artist {
+  border-radius: 999px;
+}
+
+.home-std-meta-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.home-std-meta-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .home-std-card strong {
   display: block;
   width: 100%;
@@ -4300,17 +4335,98 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Inline hover quick actions (Like + More) on compact rows and standard cards */
+.home-row-actions,
+.home-std-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.home-compact-row:hover .home-row-actions,
+.home-compact-row:focus-within .home-row-actions,
+.home-std-card:hover .home-std-actions,
+.home-std-card:focus-within .home-std-actions {
+  opacity: 1;
+}
+
+.home-action-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.home-action-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.home-action-icon-btn.liked {
+  color: #ffffff;
+  opacity: 1;
+}
+
+/* Track loading spinner overlay */
+.home-card-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+
+.home-card-spinner-ring {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #ffffff;
+  animation: home-refresh-spin 0.7s linear infinite;
+}
+
+/* Offline status banner */
+.home-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(24, 24, 27, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 13px;
+}
+
 .home-load-more-wrap {
   display: flex;
   justify-content: center;
   padding: 8px 0 4px;
 }
 
-/* Shimmer loading skeleton matching reference LoadingMoreShelfShimmer */
+/* Shimmer loading skeleton matching reference HomeScreenLoading */
+.home-skeleton-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
 .home-skeleton-wrap {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
 }
 
 .home-skel-heading {
@@ -4320,6 +4436,41 @@ body {
   background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.11) 50%, rgba(255,255,255,0.05) 75%);
   background-size: 200% 100%;
   animation: homeSkelPulse 1.3s ease-in-out infinite;
+}
+
+.home-skel-qp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.home-skel-qp-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-skel-qp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.home-skel-qp-art {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.1) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: homeSkelPulse 1.3s ease-in-out infinite;
+}
+
+.home-skel-qp-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .home-skel-row {
