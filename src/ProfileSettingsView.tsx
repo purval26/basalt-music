@@ -26,27 +26,35 @@ import {
   type LyricsStyle,
 } from "./lyricsStyle";
 
+export type StreamingQualityValue = "low" | "normal" | "high" | "lossless" | "hi_res";
+export type DownloadQualityValue = "standard" | "high" | "lossless" | "hi_res";
+
 export type ObsidianSettings = {
   // Playback
   automixEnabled: boolean;
   dynamicAnalysis: boolean;
   automixPerformance: "balanced" | "high_accuracy" | "low_power";
+  crossfadeMs: number;
+  crossfadeStyle: string;
   skipSilence: boolean;
+  spatialEnabled: boolean;
   outputPrecision: "auto" | "float32" | "pcm24" | "pcm16";
   // Audio Quality
-  wifiQuality: "low" | "normal" | "high" | "lossless" | "hi_res";
-  cellularQuality: "low" | "normal" | "high" | "lossless" | "hi_res";
+  wifiQuality: StreamingQualityValue;
+  cellularQuality: StreamingQualityValue;
   dolbyAtmos: boolean;
   bitPerfect: boolean;
   focusQuality: boolean;
+  losslessWarningAccepted: boolean;
   // Native Lossless
   nativeLosslessQuality: "auto" | "flac_16" | "flac_24";
   // Downloads
-  downloadQuality: "high" | "lossless" | "hi_res";
+  downloadQuality: DownloadQualityValue;
   downloadWifiOnly: boolean;
   downloadLocation: string;
   // Appearance
   glassMode: GlassMode;
+  canvasEnabled: boolean;
   canvasOverCellular: boolean;
   canvasInLyrics: boolean;
   prioritizeVideoCanvas: boolean;
@@ -68,18 +76,23 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
   automixEnabled: true,
   dynamicAnalysis: true,
   automixPerformance: "balanced",
+  crossfadeMs: 6000,
+  crossfadeStyle: "equal_power",
   skipSilence: false,
+  spatialEnabled: false,
   outputPrecision: "float32",
   wifiQuality: "hi_res",
   cellularQuality: "high",
   dolbyAtmos: false,
   bitPerfect: false,
   focusQuality: true,
+  losslessWarningAccepted: false,
   nativeLosslessQuality: "auto",
   downloadQuality: "lossless",
-  downloadWifiOnly: true,
-  downloadLocation: "%LOCALAPPDATA%\\ObsidianMusic\\downloads",
+  downloadWifiOnly: false,
+  downloadLocation: "",
   glassMode: "liquid_glass",
+  canvasEnabled: true,
   canvasOverCellular: false,
   canvasInLyrics: true,
   prioritizeVideoCanvas: true,
@@ -114,6 +127,7 @@ export const DEFAULT_SETTINGS: ObsidianSettings = {
 };
 
 const STORAGE_KEY = "obsidian.settings.v1";
+
 const ALL_LYRICS_SOURCES = [
   "lrc.red",
   "BiniLyrics",
@@ -154,6 +168,45 @@ const LYRICS_SOURCE_MAP: Record<string, string[]> = {
   Genius: ["GENIUS"],
 };
 
+const STREAMING_QUALITY_LABELS: Record<StreamingQualityValue, string> = {
+  low: "Low (64 kbps)",
+  normal: "Normal (128 kbps)",
+  high: "High (256 kbps)",
+  lossless: "Lossless (FLAC 16-bit)",
+  hi_res: "Hi-Res (FLAC 24-bit)",
+};
+
+const DOWNLOAD_QUALITY_LABELS: Record<DownloadQualityValue, string> = {
+  standard: "Standard (~128 kbps)",
+  high: "High (256 kbps)",
+  lossless: "Lossless (FLAC 16-bit)",
+  hi_res: "Hi-Res (FLAC 24-bit)",
+};
+
+export type BackendAppSettingsPayload = {
+  streamingQuality: string;
+  downloadQuality: string;
+  nativeLosslessQuality: string;
+  downloadLocation: string | null;
+  automixEnabled: boolean;
+  dynamicAnalysis: boolean;
+  automixPerformance: string;
+  crossfadeMs: number;
+  crossfadeStyle: string;
+  skipSilence: boolean;
+  spatialEnabled: boolean;
+  dolbyAtmos: boolean;
+  bitPerfect: boolean;
+  outputPrecision: string;
+  uiJson: Record<string, unknown> | null;
+};
+
+export type BackendAppSettingsResponse = {
+  settings: BackendAppSettingsPayload;
+  effectiveDownloadDir: string;
+  defaultDownloadDir: string;
+};
+
 function normalizeSavedLyricsSources(saved: unknown): string[] {
   if (!Array.isArray(saved)) return DEFAULT_SETTINGS.lyricsSources;
   const legacyRename: Record<string, string[]> = {
@@ -173,6 +226,52 @@ function normalizeSavedLyricsSources(saved: unknown): string[] {
     }
   }
   return out.length > 0 ? out : DEFAULT_SETTINGS.lyricsSources;
+}
+
+function normalizeStreamingQuality(raw: unknown): StreamingQualityValue {
+  if (raw === "low" || raw === "normal" || raw === "high" || raw === "lossless" || raw === "hi_res") {
+    return raw;
+  }
+  return DEFAULT_SETTINGS.wifiQuality;
+}
+
+function normalizeDownloadQuality(raw: unknown): DownloadQualityValue {
+  if (raw === "standard" || raw === "high" || raw === "lossless" || raw === "hi_res") {
+    return raw;
+  }
+  return DEFAULT_SETTINGS.downloadQuality;
+}
+
+function normalizeObsidianSettings(parsed: Record<string, unknown> | null | undefined): ObsidianSettings {
+  const merged = { ...DEFAULT_SETTINGS, ...(parsed ?? {}) };
+  return {
+    ...merged,
+    wifiQuality: normalizeStreamingQuality(merged.wifiQuality),
+    cellularQuality: normalizeStreamingQuality(merged.cellularQuality),
+    downloadQuality: normalizeDownloadQuality(merged.downloadQuality),
+    crossfadeMs:
+      typeof merged.crossfadeMs === "number" && Number.isFinite(merged.crossfadeMs)
+        ? Math.min(30000, Math.max(0, Math.round(merged.crossfadeMs)))
+        : DEFAULT_SETTINGS.crossfadeMs,
+    crossfadeStyle:
+      typeof merged.crossfadeStyle === "string" && merged.crossfadeStyle.length > 0
+        ? merged.crossfadeStyle
+        : DEFAULT_SETTINGS.crossfadeStyle,
+    lyricsSources: normalizeSavedLyricsSources(merged.lyricsSources),
+    lyricsStyle: normalizeLyricsStyle(merged.lyricsStyle),
+    musicChangeTransition: normalizeTrackTransitionStyle(merged.musicChangeTransition),
+    edgeAuraMode:
+      merged.edgeAuraMode === "off" ||
+      merged.edgeAuraMode === "subtle" ||
+      merged.edgeAuraMode === "vivid" ||
+      merged.edgeAuraMode === "extreme"
+        ? merged.edgeAuraMode
+        : "subtle",
+    glassMode:
+      merged.glassMode === "frosted" || merged.glassMode === "pure_oled"
+        ? merged.glassMode
+        : "liquid_glass",
+  };
 }
 
 export function resolveLyricsSourcePreferences(settings?: ObsidianSettings): {
@@ -196,23 +295,114 @@ export function loadObsidianSettings(): ObsidianSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      lyricsSources: normalizeSavedLyricsSources(parsed?.lyricsSources),
-      lyricsStyle: normalizeLyricsStyle(parsed?.lyricsStyle),
-      musicChangeTransition: normalizeTrackTransitionStyle(parsed?.musicChangeTransition),
-      edgeAuraMode:
-        parsed?.edgeAuraMode === "off" ||
-        parsed?.edgeAuraMode === "subtle" ||
-        parsed?.edgeAuraMode === "vivid" ||
-        parsed?.edgeAuraMode === "extreme"
-          ? parsed.edgeAuraMode
-          : "subtle",
-    };
+    return normalizeObsidianSettings(JSON.parse(raw) as Record<string, unknown>);
   } catch {
     return DEFAULT_SETTINGS;
+  }
+}
+
+function toBackendPayload(settings: ObsidianSettings): BackendAppSettingsPayload {
+  return {
+    streamingQuality: settings.wifiQuality,
+    downloadQuality: settings.downloadQuality,
+    nativeLosslessQuality: settings.nativeLosslessQuality,
+    downloadLocation: settings.downloadLocation.trim() ? settings.downloadLocation.trim() : null,
+    automixEnabled: settings.automixEnabled,
+    dynamicAnalysis: settings.dynamicAnalysis,
+    automixPerformance: settings.automixPerformance,
+    crossfadeMs: settings.crossfadeMs,
+    crossfadeStyle: settings.crossfadeStyle,
+    skipSilence: settings.skipSilence,
+    spatialEnabled: settings.spatialEnabled,
+    dolbyAtmos: settings.dolbyAtmos,
+    bitPerfect: settings.bitPerfect,
+    outputPrecision: settings.outputPrecision,
+    uiJson: {
+      glassMode: settings.glassMode,
+      canvasEnabled: settings.canvasEnabled,
+      canvasInLyrics: settings.canvasInLyrics,
+      prioritizeVideoCanvas: settings.prioritizeVideoCanvas,
+      reducedEffects: settings.reducedEffects,
+      syncedLyrics: settings.syncedLyrics,
+      prioritizeSyllableSync: settings.prioritizeSyllableSync,
+      blurUnfocusedLyrics: settings.blurUnfocusedLyrics,
+      lyricsSources: settings.lyricsSources,
+      translationLanguage: settings.translationLanguage,
+      lyricsStyle: settings.lyricsStyle,
+      linearProgressBar: settings.linearProgressBar,
+      liveBackground: settings.liveBackground,
+      edgeAuraMode: settings.edgeAuraMode,
+      immersivePlayerMode: settings.immersivePlayerMode,
+      musicChangeTransition: settings.musicChangeTransition,
+      losslessWarningAccepted: settings.losslessWarningAccepted,
+    },
+  };
+}
+
+export async function persistObsidianSettings(
+  next: ObsidianSettings,
+): Promise<BackendAppSettingsResponse | null> {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(OBSIDIAN_SETTINGS_EVENT));
+  } catch {
+    // ignore storage quota errors
+  }
+  try {
+    return await invoke<BackendAppSettingsResponse>("save_app_settings", {
+      settings: toBackendPayload(next),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function hydrateObsidianSettingsFromBackend(): Promise<{
+  settings: ObsidianSettings;
+  effectiveDownloadDir: string;
+  defaultDownloadDir: string;
+} | null> {
+  try {
+    const res = await invoke<BackendAppSettingsResponse>("get_app_settings");
+    const local = loadObsidianSettings();
+    const ui = (res.settings.uiJson ?? {}) as Record<string, unknown>;
+    const hasBackendUi = res.settings.uiJson !== null && Object.keys(ui).length > 0;
+    const merged = normalizeObsidianSettings({
+      ...local,
+      ...(hasBackendUi ? ui : {}),
+      wifiQuality: res.settings.streamingQuality,
+      downloadQuality: res.settings.downloadQuality,
+      nativeLosslessQuality: res.settings.nativeLosslessQuality,
+      downloadLocation: res.settings.downloadLocation ?? "",
+      automixEnabled: res.settings.automixEnabled,
+      dynamicAnalysis: res.settings.dynamicAnalysis,
+      automixPerformance: res.settings.automixPerformance,
+      crossfadeMs: res.settings.crossfadeMs,
+      crossfadeStyle: res.settings.crossfadeStyle,
+      skipSilence: res.settings.skipSilence,
+      spatialEnabled: res.settings.spatialEnabled,
+      dolbyAtmos: res.settings.dolbyAtmos,
+      bitPerfect: res.settings.bitPerfect,
+      outputPrecision: res.settings.outputPrecision,
+    });
+    if (!hasBackendUi) {
+      // First launch after persistence upgrade: seed backend app_settings.json from localStorage.
+      void persistObsidianSettings(merged);
+    } else {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        window.dispatchEvent(new Event(OBSIDIAN_SETTINGS_EVENT));
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      settings: merged,
+      effectiveDownloadDir: res.effectiveDownloadDir,
+      defaultDownloadDir: res.defaultDownloadDir,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -236,6 +426,46 @@ type Props = {
   onImportBackup: (file: File) => void;
 };
 
+type AudioPolicySnapshot = {
+  activeEndpointName: string;
+  routeKind: string;
+  outputMode: string;
+  allowFloatOutput: boolean;
+  recommendedEncoding: string;
+  outputExact: boolean;
+  outputExactDetail: string;
+  hardwareBitPerfect: boolean;
+  hardwareBitPerfectDetail: string;
+  dolbyAtmosDecoderAvailable: boolean;
+  bluetoothCodecHint?: string | null;
+  dspFormat: string;
+};
+
+type AudioOutputDevice = {
+  name: string;
+  isDefault: boolean;
+  minSampleRate: number;
+  maxSampleRate: number;
+  channels: number;
+  supportsExclusive: boolean;
+  routeKind: string;
+};
+
+type SpatialCapabilities = {
+  windowsSpatialAvailable: boolean;
+  dolbyAtmosAvailable: boolean;
+  dtsHeadphoneXAvailable: boolean;
+  windowsSonicAvailable: boolean;
+  activeEndpointName: string;
+  maxDynamicObjects: number;
+};
+
+type FlacCacheStatsLite = {
+  entryCount: number;
+  totalBytes: number;
+  budgetBytes: number;
+};
+
 function SectionSurface({
   glassMode,
   children,
@@ -251,11 +481,7 @@ function SectionSurface({
       </GlassCard>
     );
   }
-  return (
-    <div className={`ps-card ps-card-${glassMode}`}>
-      {children}
-    </div>
-  );
+  return <div className={`ps-card ps-card-${glassMode}`}>{children}</div>;
 }
 
 function ToggleRow({
@@ -372,6 +598,9 @@ function ActionRow({
   actionLabel = "Open",
   onClick,
   icon,
+  indent = false,
+  statusText,
+  statusTone,
 }: {
   glassMode: GlassMode;
   title: string;
@@ -379,12 +608,22 @@ function ActionRow({
   actionLabel?: string;
   onClick: () => void;
   icon?: ReactNode;
+  indent?: boolean;
+  statusText?: string;
+  statusTone?: "ok" | "warn" | "muted";
 }) {
   return (
-    <div className="ps-row">
+    <div className={`ps-row${indent ? " indent" : ""}`}>
       {icon && <span className="ps-row-icon">{icon}</span>}
       <div className="ps-row-text">
-        <strong>{title}</strong>
+        <div className="ps-row-title-line">
+          <strong>{title}</strong>
+          {statusText && (
+            <span className={`ps-status-pill ps-status-${statusTone ?? "muted"}`}>
+              {statusText}
+            </span>
+          )}
+        </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
       {glassMode === "liquid_glass" ? (
@@ -397,6 +636,37 @@ function ActionRow({
         </button>
       )}
     </div>
+  );
+}
+
+function CategoryRow({
+  title,
+  subtitle,
+  statusText,
+  statusTone,
+  onClick,
+}: {
+  title: string;
+  subtitle?: string;
+  statusText?: string;
+  statusTone?: "ok" | "warn" | "muted";
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="ps-category-row" onClick={onClick}>
+      <div className="ps-category-copy">
+        <span className="ps-category-title">{title}</span>
+        {subtitle && <span className="ps-category-sub">{subtitle}</span>}
+      </div>
+      <span className="ps-category-right">
+        {statusText && (
+          <span className={`ps-status-pill ps-status-${statusTone ?? "muted"}`}>
+            {statusText}
+          </span>
+        )}
+        <span className="ps-category-chevron" aria-hidden="true">›</span>
+      </span>
+    </button>
   );
 }
 
@@ -421,68 +691,35 @@ export function ProfileSettingsView({
 }: Props) {
   const [settings, setSettings] = useState<ObsidianSettings>(loadObsidianSettings);
   const [activeSubPage, setActiveSubPage] = useState<
-    null | "playback" | "audio_quality" | "native_lossless" | "downloads" | "appearance"
+    null | "playback" | "audio_quality" | "native_lossless" | "downloads" | "appearance" | "about"
   >(null);
-  const [livePolicyText, setLivePolicyText] = useState<string | null>(null);
+
+  const [policyStatus, setPolicyStatus] = useState<AudioPolicySnapshot | null>(null);
+  const [outputDevices, setOutputDevices] = useState<AudioOutputDevice[]>([]);
+  const [spatialCaps, setSpatialCaps] = useState<SpatialCapabilities | null>(null);
   const [liveNerdText, setLiveNerdText] = useState<string | null>(null);
+  const [flacCacheStats, setFlacCacheStats] = useState<FlacCacheStatsLite | null>(null);
+  const [effectiveDownloadDir, setEffectiveDownloadDir] = useState<string>("");
+  const [defaultDownloadDir, setDefaultDownloadDir] = useState<string>("");
+  const [downloadPathDraft, setDownloadPathDraft] = useState<string>("");
+  const [downloadPathSaving, setDownloadPathSaving] = useState(false);
+
+  const [pendingLosslessTier, setPendingLosslessTier] = useState<null | "lossless" | "hi_res">(null);
   const [translationLanguages, setTranslationLanguages] = useState<
     Array<{ code: string; fallbackName: string }>
   >([]);
 
-  useEffect(() => {
-    if (activeSubPage !== "appearance" || translationLanguages.length > 0) return;
-    void invoke<Array<{ code: string; fallbackName: string }>>("get_translation_languages")
-      .then((langs) => {
-        if (Array.isArray(langs) && langs.length > 0) setTranslationLanguages(langs);
-      })
-      .catch(() => {});
-  }, [activeSubPage, translationLanguages.length]);
-
-  useEffect(() => {
-    if (activeSubPage !== "audio_quality" && activeSubPage !== "playback") return;
-    const refresh = () => {
-      void invoke<{
-        activeEndpointName: string;
-        outputMode: string;
-        hardwareBitPerfect: boolean;
-        dspFormat: string;
-      }>("get_audio_output_policy_status")
-        .then((p) => {
-          const modeLabel = p.outputMode === "wasapi_exclusive" ? "WASAPI Exclusive" : "Shared";
-          setLivePolicyText(`${modeLabel} · ${p.activeEndpointName} · ${p.dspFormat}`);
-        })
-        .catch(() => {});
-      void invoke<{
-        qualityBadge: string;
-        codec?: string | null;
-        sampleRateHz?: number | null;
-        bitDepth?: number | null;
-        sourceName?: string | null;
-      }>("get_nerd_stats")
-        .then((n) => {
-          const parts = [n.qualityBadge];
-          if (n.codec) parts.push(n.codec.toUpperCase());
-          if (n.sampleRateHz) parts.push(`${(n.sampleRateHz / 1000).toFixed(1)} kHz`);
-          if (n.bitDepth) parts.push(`${n.bitDepth}-bit`);
-          if (n.sourceName) parts.push(n.sourceName);
-          setLiveNerdText(parts.join(" · "));
-        })
-        .catch(() => {});
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 2000);
-    return () => window.clearInterval(timer);
-  }, [activeSubPage]);
   const [openModal, setOpenModal] = useState<
     | null
     | "lyrics_sources"
     | "translation_language"
     | "spotify_canvas"
     | "monochrome_verify"
+    | "audio_pipeline"
     | "diagnostics"
     | "update"
-    | "about"
   >(null);
+
   type DiagnosticsSnapshot = {
     appVersion: string;
     os: string;
@@ -505,6 +742,7 @@ export function ProfileSettingsView({
     publishedAt: string;
     updateAvailable: boolean;
   };
+
   const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsSnapshot | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
@@ -516,6 +754,7 @@ export function ProfileSettingsView({
   const [monochromeRetryKey, setMonochromeRetryKey] = useState(0);
   const [translationQuery, setTranslationQuery] = useState("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
+
   type BridgeStatusLite = {
     spotifySpDcSet: boolean;
     spotifyTokenReady: boolean;
@@ -544,9 +783,75 @@ export function ProfileSettingsView({
       .catch(() => {});
   };
 
+  const refreshFlacCache = () => {
+    void invoke<FlacCacheStatsLite>("get_flac_cache_stats")
+      .then(setFlacCacheStats)
+      .catch(() => {});
+  };
+
+  const refreshAudioPipeline = () => {
+    void invoke<AudioPolicySnapshot>("get_audio_output_policy_status")
+      .then(setPolicyStatus)
+      .catch(() => {});
+    void invoke<AudioOutputDevice[]>("get_audio_output_devices")
+      .then(setOutputDevices)
+      .catch(() => {});
+    void invoke<SpatialCapabilities>("get_spatial_sound_capabilities")
+      .then(setSpatialCaps)
+      .catch(() => {});
+    void invoke<{
+      qualityBadge: string;
+      codec?: string | null;
+      sampleRateHz?: number | null;
+      bitDepth?: number | null;
+      sourceName?: string | null;
+    }>("get_nerd_stats")
+      .then((n) => {
+        const parts = [n.qualityBadge];
+        if (n.codec) parts.push(n.codec.toUpperCase());
+        if (n.sampleRateHz) parts.push(`${(n.sampleRateHz / 1000).toFixed(1)} kHz`);
+        if (n.bitDepth) parts.push(`${n.bitDepth}-bit`);
+        if (n.sourceName) parts.push(n.sourceName);
+        setLiveNerdText(parts.join(" · "));
+      })
+      .catch(() => {});
+  };
+
+  // Hydrate persisted settings & download dir from Rust backend on mount
+  useEffect(() => {
+    void hydrateObsidianSettingsFromBackend().then((res) => {
+      if (!res) return;
+      setSettings(res.settings);
+      setEffectiveDownloadDir(res.effectiveDownloadDir);
+      setDefaultDownloadDir(res.defaultDownloadDir);
+      setDownloadPathDraft(res.settings.downloadLocation || res.effectiveDownloadDir);
+    });
+    // Quiet background update check for the hub's IMPORTANT banner
+    void invoke<UpdateCheckSnapshot>("check_github_update")
+      .then(setUpdateResult)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     refreshAuthStatus();
-  }, [activeSubPage]);
+    if (activeSubPage === "downloads") {
+      refreshFlacCache();
+    }
+    if (activeSubPage === "audio_quality" || activeSubPage === "playback" || openModal === "audio_pipeline") {
+      refreshAudioPipeline();
+      const timer = window.setInterval(refreshAudioPipeline, 2500);
+      return () => window.clearInterval(timer);
+    }
+  }, [activeSubPage, openModal]);
+
+  useEffect(() => {
+    if (activeSubPage !== "appearance" || translationLanguages.length > 0) return;
+    void invoke<Array<{ code: string; fallbackName: string }>>("get_translation_languages")
+      .then((langs) => {
+        if (Array.isArray(langs) && langs.length > 0) setTranslationLanguages(langs);
+      })
+      .catch(() => {});
+  }, [activeSubPage, translationLanguages.length]);
 
   const runDiagnosticsCheck = () => {
     setDiagnosticsLoading(true);
@@ -572,7 +877,6 @@ export function ProfileSettingsView({
   }, [openModal]);
 
   // Listen for https://monochrome.st/challenge postMessage events inside the embedded iframe
-  // (mirrors Android ProfileScreen.kt:1855-1866).
   useEffect(() => {
     if (openModal !== "monochrome_verify") return;
     setMonochromeChallengeError(null);
@@ -620,41 +924,45 @@ export function ProfileSettingsView({
     native_lossless: "Native Lossless",
     downloads: "Downloads",
     appearance: "Appearance",
+    about: "About Us",
   };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-      window.dispatchEvent(new Event(OBSIDIAN_SETTINGS_EVENT));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [settings]);
-
-  const update = <K extends keyof ObsidianSettings>(key: K, value: ObsidianSettings[K]) => {
+  const commitSettings = (updater: (prev: ObsidianSettings) => ObsidianSettings) => {
     setSettings((prev) => {
-      const next = { ...prev, [key]: value };
-      if (
-        key === "automixEnabled" ||
-        key === "dynamicAnalysis" ||
-        key === "skipSilence" ||
-        key === "bitPerfect"
-      ) {
-        void invoke("set_playback_settings", {
-          settings: {
-            automixEnabled: next.automixEnabled,
-            dynamicAnalysis: next.dynamicAnalysis,
-            skipSilence: next.skipSilence,
-            bitPerfect: next.bitPerfect,
-          },
-        });
-      }
+      const next = updater(prev);
+      void persistObsidianSettings(next).then((res) => {
+        if (res) {
+          setEffectiveDownloadDir(res.effectiveDownloadDir);
+          setDefaultDownloadDir(res.defaultDownloadDir);
+        }
+      });
       return next;
     });
   };
 
+  const update = <K extends keyof ObsidianSettings>(key: K, value: ObsidianSettings[K]) => {
+    commitSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const applyStreamingQuality = (tier: StreamingQualityValue, markWarningAccepted = false) => {
+    commitSettings((prev) => ({
+      ...prev,
+      wifiQuality: tier,
+      losslessWarningAccepted: markWarningAccepted ? true : prev.losslessWarningAccepted,
+    }));
+    showToast(`Streaming quality set to ${STREAMING_QUALITY_LABELS[tier]}`);
+  };
+
+  const handleStreamingQualityChange = (tier: StreamingQualityValue) => {
+    if ((tier === "lossless" || tier === "hi_res") && !settings.losslessWarningAccepted) {
+      setPendingLosslessTier(tier);
+      return;
+    }
+    applyStreamingQuality(tier);
+  };
+
   const toggleLyricsSource = (src: string) => {
-    setSettings((prev) => {
+    commitSettings((prev) => {
       const exists = prev.lyricsSources.includes(src);
       const next = exists
         ? prev.lyricsSources.filter((s) => s !== src)
@@ -664,7 +972,7 @@ export function ProfileSettingsView({
   };
 
   const moveLyricsSource = (src: string, delta: -1 | 1) => {
-    setSettings((prev) => {
+    commitSettings((prev) => {
       const idx = prev.lyricsSources.indexOf(src);
       if (idx === -1) return prev;
       const target = idx + delta;
@@ -675,6 +983,60 @@ export function ProfileSettingsView({
       return { ...prev, lyricsSources: next };
     });
   };
+
+  const handleSaveDownloadFolder = () => {
+    const trimmed = downloadPathDraft.trim();
+    const nextVal = trimmed === defaultDownloadDir ? "" : trimmed;
+    setDownloadPathSaving(true);
+    const nextSettings = { ...settings, downloadLocation: nextVal };
+    setSettings(nextSettings);
+    void persistObsidianSettings(nextSettings)
+      .then((res) => {
+        if (res) {
+          setEffectiveDownloadDir(res.effectiveDownloadDir);
+          setDefaultDownloadDir(res.defaultDownloadDir);
+          setDownloadPathDraft(res.effectiveDownloadDir);
+          showToast("Download folder updated");
+        } else {
+          showToast("Could not validate download folder");
+        }
+      })
+      .finally(() => setDownloadPathSaving(false));
+  };
+
+  const handleResetDownloadFolder = () => {
+    setDownloadPathSaving(true);
+    const nextSettings = { ...settings, downloadLocation: "" };
+    setSettings(nextSettings);
+    void persistObsidianSettings(nextSettings)
+      .then((res) => {
+        if (res) {
+          setEffectiveDownloadDir(res.effectiveDownloadDir);
+          setDefaultDownloadDir(res.defaultDownloadDir);
+          setDownloadPathDraft(res.effectiveDownloadDir);
+          showToast("Reset to default download folder");
+        }
+      })
+      .finally(() => setDownloadPathSaving(false));
+  };
+
+  const livePolicySummary = policyStatus
+    ? `${policyStatus.outputMode === "wasapiExclusive" ? "WASAPI Exclusive" : "WASAPI Shared"} · ${policyStatus.activeEndpointName} · ${policyStatus.dspFormat}`
+    : audioSummary;
+
+  const spatialSubtitle = spatialCaps
+    ? spatialCaps.dolbyAtmosAvailable
+      ? `Dolby Atmos detected on ${spatialCaps.activeEndpointName}`
+      : spatialCaps.dtsHeadphoneXAvailable
+        ? `DTS Headphone:X detected on ${spatialCaps.activeEndpointName}`
+        : spatialCaps.windowsSonicAvailable
+          ? `Windows Sonic active on ${spatialCaps.activeEndpointName}`
+          : `Prefer Atmos / spatial mixes when available (${spatialCaps.activeEndpointName})`
+    : "Prefer Dolby Atmos / spatial mixes when available from providers";
+
+  const monochromeVerified = Boolean(authStatus?.monochromeSessionReady);
+  const flacCacheMb = flacCacheStats ? (flacCacheStats.totalBytes / (1024 * 1024)).toFixed(1) : "0.0";
+  const flacBudgetMb = flacCacheStats ? Math.round(flacCacheStats.budgetBytes / (1024 * 1024)) : 1024;
 
   return (
     <div className={`profile-view${glassMode === "liquid_glass" ? " ps-webgl-backdrop" : ""}`}>
@@ -698,156 +1060,181 @@ export function ProfileSettingsView({
                 ← Back
               </button>
             ) : (
-              <div className="eyebrow">OBSIDIAN DESKTOP · V0.1.0</div>
+              <div className="eyebrow">OBSIDIAN DESKTOP · WINDOWS</div>
             )}
             <h1>{activeSubPage ? subPageTitles[activeSubPage] : "Profile & Settings"}</h1>
           </div>
           {statusNote && <span className="ps-status-toast">{statusNote}</span>}
         </div>
 
+        {/* ═══════════════════ ROOT SETTINGS HUB ═══════════════════ */}
         {activeSubPage === null && (
           <>
-            {/* ACCOUNT (matches reference ProfileScreen.kt YouTube sign-in UX) */}
+            {/* ACCOUNT CARD (mirrors reference ProfileScreen.kt) */}
             <section className="ps-section">
-              <div className="ps-section-title">ACCOUNT</div>
               <SectionSurface glassMode={glassMode}>
-                <ActionRow
-                  glassMode={glassMode}
-                  icon={
-                    authStatus?.youtubeLoggedIn && authStatus.youtubeAccountAvatarUrl ? (
+                <div className="ps-account-card">
+                  <div className="ps-account-avatar">
+                    {authStatus?.youtubeLoggedIn && authStatus.youtubeAccountAvatarUrl ? (
                       <img
                         src={authStatus.youtubeAccountAvatarUrl}
                         alt={authStatus.youtubeAccountName || "YouTube profile"}
                         referrerPolicy="no-referrer"
-                        style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: "50%",
-                          objectFit: "cover",
-                          display: "block",
-                          border: "1px solid rgba(255,255,255,0.14)",
-                        }}
                       />
-                    ) : authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName ? (
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: "50%",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          background: "rgba(255,255,255,0.12)",
-                          color: "#fff",
-                          fontWeight: 600,
-                          fontSize: 14,
+                    ) : (
+                      <span>
+                        {authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName
+                          ? authStatus.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"
+                          : "YT"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="ps-account-copy">
+                    <strong>
+                      {authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName
+                        ? authStatus.youtubeAccountName
+                        : "Sign in with YouTube"}
+                    </strong>
+                    {authStatus?.youtubeLoggedIn ? (
+                      authStatus.youtubeNeedsRelogin ? (
+                        <small className="ps-account-warn">Session expired — sign in again</small>
+                      ) : (
+                        <small>
+                          {authStatus.youtubeAccountEmail || "Connected · syncing library & recommendations"}
+                        </small>
+                      )
+                    ) : (
+                      <small>Sync your music library, playlists & personalized feed</small>
+                    )}
+                  </div>
+                  <div className="ps-account-actions">
+                    {authStatus?.youtubeLoggedIn ? (
+                      <>
+                        <ObsidianGlassButton
+                          size="sm"
+                          disabled={authBusy !== null}
+                          onClick={() => {
+                            setAuthBusy("youtube_refresh");
+                            void invoke<BridgeStatusLite>("refresh_youtube_account")
+                              .then((next) => {
+                                setAuthStatus(next);
+                                showToast("YouTube account refreshed");
+                              })
+                              .catch((err) => showToast(String(err)))
+                              .finally(() => setAuthBusy(null));
+                          }}
+                        >
+                          {authBusy === "youtube_refresh" ? "Refreshing…" : "Refresh"}
+                        </ObsidianGlassButton>
+                        <ObsidianGlassButton
+                          size="sm"
+                          disabled={authBusy !== null}
+                          className="!text-red-400"
+                          onClick={() => {
+                            setAuthBusy("youtube_signout");
+                            void invoke<BridgeStatusLite>("sign_out_youtube_music")
+                              .then((next) => {
+                                setAuthStatus(next);
+                                showToast("Signed out of YouTube Music");
+                              })
+                              .catch((err) => showToast(String(err)))
+                              .finally(() => setAuthBusy(null));
+                          }}
+                        >
+                          {authBusy === "youtube_signout" ? "Signing out…" : "Sign Out"}
+                        </ObsidianGlassButton>
+                      </>
+                    ) : (
+                      <ObsidianGlassButton
+                        size="sm"
+                        disabled={authBusy !== null}
+                        onClick={() => {
+                          setAuthBusy("youtube");
+                          void invoke<BridgeStatusLite>("login_youtube_music")
+                            .then((next) => {
+                              setAuthStatus(next);
+                              showToast(
+                                next.youtubeAccountName
+                                  ? `Signed in as ${next.youtubeAccountName}`
+                                  : "YouTube Music connected",
+                              );
+                            })
+                            .catch((err) => showToast(String(err)))
+                            .finally(() => setAuthBusy(null));
                         }}
                       >
-                        {authStatus.youtubeAccountName.trim()[0]?.toUpperCase() || "Y"}
-                      </span>
-                    ) : undefined
-                  }
-                  title={
-                    authStatus?.youtubeLoggedIn && authStatus.youtubeAccountName
-                      ? authStatus.youtubeAccountName
-                      : "YouTube Music"
-                  }
-                  subtitle={
-                    authStatus?.youtubeNeedsRelogin
-                      ? "Session expired · Sign in again to restore library & feed"
-                      : authStatus?.youtubeLoggedIn
-                        ? authStatus.youtubeAccountEmail || "Signed in · Personalized feed & playlists active"
-                        : "Sign in with Google to load your YouTube Music library"
-                  }
-                  actionLabel={
-                    authBusy === "youtube"
-                      ? "Signing in…"
-                      : authStatus?.youtubeNeedsRelogin || authStatus?.youtubeLoggedIn
-                        ? "Re-sign in"
-                        : "Sign in"
-                  }
-                  onClick={() => {
-                    if (authBusy !== null) return;
-                    setAuthBusy("youtube");
-                    void invoke("login_youtube_music")
-                      .then(() => {
-                        refreshAuthStatus();
-                        showToast("Signed in to YouTube Music");
-                      })
-                      .catch((err) => showToast(String(err)))
-                      .finally(() => setAuthBusy(null));
-                  }}
-                />
-                {(authStatus?.youtubeLoggedIn || authStatus?.youtubeNeedsRelogin) && (
-                  <>
-                    <ActionRow
-                      glassMode={glassMode}
-                      title="Refresh Account"
-                      subtitle="Re-check YouTube Music session and sync profile details"
-                      actionLabel={authBusy === "youtube_refresh" ? "Refreshing…" : "Refresh"}
-                      onClick={() => {
-                        if (authBusy !== null) return;
-                        setAuthBusy("youtube_refresh");
-                        void invoke<BridgeStatusLite>("refresh_youtube_account")
-                          .then((next) => {
-                            setAuthStatus(next);
-                            showToast(
-                              next.youtubeNeedsRelogin
-                                ? "YouTube session expired — please sign in again"
-                                : "YouTube Music profile refreshed"
-                            );
-                          })
-                          .catch((err) => showToast(String(err)))
-                          .finally(() => setAuthBusy(null));
-                      }}
-                    />
-                    <ActionRow
-                      glassMode={glassMode}
-                      title="Sign out of YouTube Music"
-                      subtitle="Clear saved YouTube cookie and profile from this device"
-                      actionLabel={authBusy === "youtube_signout" ? "Signing out…" : "Sign out"}
-                      onClick={() => {
-                        if (authBusy !== null) return;
-                        setAuthBusy("youtube_signout");
-                        void invoke<BridgeStatusLite>("sign_out_youtube_music")
-                          .then((next) => {
-                            setAuthStatus(next);
-                            showToast("Signed out of YouTube Music");
-                          })
-                          .catch((err) => showToast(String(err)))
-                          .finally(() => setAuthBusy(null));
-                      }}
-                    />
-                  </>
-                )}
+                        {authBusy === "youtube" ? "Waiting for login…" : "Sign In"}
+                      </ObsidianGlassButton>
+                    )}
+                  </div>
+                </div>
               </SectionSurface>
             </section>
 
-            {/* SETTINGS CATEGORY PAGES (1:1 ProfileScreen.kt order) */}
+            {/* IMPORTANT: UPDATE AVAILABLE BANNER (shown only when an upstream update is available) */}
+            {updateResult?.updateAvailable && (
+              <section className="ps-section">
+                <div className="ps-section-title">IMPORTANT</div>
+                <SectionSurface glassMode={glassMode}>
+                  <ActionRow
+                    glassMode={glassMode}
+                    title="Update Available"
+                    subtitle={`Obsidian v${updateResult.latestVersion} is ready · click to see what's new`}
+                    actionLabel="View"
+                    onClick={() => setOpenModal("update")}
+                  />
+                </SectionSurface>
+              </section>
+            )}
+
+            {/* SETTINGS CATEGORY HUB */}
             <section className="ps-section">
               <SectionSurface glassMode={glassMode}>
-                {(
-                  [
-                    { key: "playback", label: "Playback" },
-                    { key: "audio_quality", label: "Audio Quality" },
-                    { key: "native_lossless", label: "Native Lossless" },
-                    { key: "downloads", label: "Downloads" },
-                    { key: "appearance", label: "Appearance" },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.key}
-                    type="button"
-                    className="ps-row ps-row-btn"
-                    onClick={() => setActiveSubPage(cat.key)}
-                  >
-                    <div className="ps-row-text">
-                      <strong>{cat.label}</strong>
-                    </div>
-                    <span className="ps-row-action">›</span>
-                  </button>
-                ))}
+                <CategoryRow
+                  title="Playback"
+                  subtitle={
+                    settings.automixEnabled
+                      ? `AutoMix on · ${Math.round(crossfadeMs / 1000)}s transition`
+                      : "Gapless Float32 DSP engine"
+                  }
+                  onClick={() => setActiveSubPage("playback")}
+                />
+                <CategoryRow
+                  title="Audio Quality"
+                  subtitle={STREAMING_QUALITY_LABELS[settings.wifiQuality]}
+                  statusText={settings.bitPerfect ? "WASAPI Exclusive" : undefined}
+                  statusTone="ok"
+                  onClick={() => setActiveSubPage("audio_quality")}
+                />
+                <CategoryRow
+                  title="Native Lossless"
+                  subtitle={`Focus: ${
+                    settings.nativeLosslessQuality === "flac_24"
+                      ? "FLAC 24-bit"
+                      : settings.nativeLosslessQuality === "flac_16"
+                        ? "FLAC 16-bit"
+                        : "Auto (Best)"
+                  }`}
+                  statusText={monochromeVerified ? "Verified" : "Unverified"}
+                  statusTone={monochromeVerified ? "ok" : "warn"}
+                  onClick={() => setActiveSubPage("native_lossless")}
+                />
+                <CategoryRow
+                  title="Downloads"
+                  subtitle={DOWNLOAD_QUALITY_LABELS[settings.downloadQuality]}
+                  onClick={() => setActiveSubPage("downloads")}
+                />
+                <CategoryRow
+                  title="Appearance"
+                  subtitle={
+                    glassMode === "liquid_glass"
+                      ? "Liquid Glass"
+                      : glassMode === "frosted"
+                        ? "Frosted Glass"
+                        : "Pure OLED"
+                  }
+                  onClick={() => setActiveSubPage("appearance")}
+                />
               </SectionSurface>
             </section>
 
@@ -858,18 +1245,17 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="Export Data (JSON)"
-                  subtitle="Backup listening history and feed to a JSON file"
+                  subtitle="Backup playlists, listening history, and app settings to JSON"
                   actionLabel="Export"
                   onClick={() => {
                     onExportBackup();
-                    setStatusNote("Backup JSON exported");
-                    setTimeout(() => setStatusNote(null), 2500);
+                    showToast("Backup exported to JSON");
                   }}
                 />
                 <ActionRow
                   glassMode={glassMode}
                   title="Import Data (JSON)"
-                  subtitle="Restore history and feed from a JSON backup file"
+                  subtitle="Restore playlists, history, and settings from a JSON backup"
                   actionLabel="Import"
                   onClick={() => importInputRef.current?.click()}
                 />
@@ -879,13 +1265,12 @@ export function ProfileSettingsView({
                   accept="application/json,.json"
                   style={{ display: "none" }}
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      onImportBackup(file);
-                      setStatusNote("Backup imported");
-                      setTimeout(() => setStatusNote(null), 2500);
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      onImportBackup(f);
+                      showToast(`Restoring ${f.name}…`);
                     }
-                    e.currentTarget.value = "";
+                    e.target.value = "";
                   }}
                 />
               </SectionSurface>
@@ -897,513 +1282,736 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
-                  title="Diagnostics & System Report"
-                  subtitle="Inspect audio engine, providers, cache, and copy a debug report"
-                  actionLabel="Inspect"
-                  onClick={() => setOpenModal("diagnostics")}
-                />
-                <ActionRow
-                  glassMode={glassMode}
                   title="Check Update"
-                  subtitle="Check GitHub releases for the latest version"
+                  subtitle={
+                    updateResult?.updateAvailable
+                      ? `Update available (v${updateResult.latestVersion})`
+                      : "Check for the latest features & releases"
+                  }
+                  statusText={updateResult?.updateAvailable ? "New" : undefined}
+                  statusTone="ok"
                   actionLabel="Check"
                   onClick={() => setOpenModal("update")}
                 />
                 <ActionRow
                   glassMode={glassMode}
                   title="About Us"
-                  subtitle="V0.1.0 • App details, licenses, and contributors"
-                  actionLabel="View"
-                  onClick={() => setOpenModal("about")}
+                  subtitle="v0.1.0 · App details, contributors, and diagnostics"
+                  actionLabel="Open"
+                  onClick={() => setActiveSubPage("about")}
                 />
               </SectionSurface>
             </section>
           </>
         )}
 
-        {/* 1. PLAYBACK SUB-PAGE */}
+        {/* ═══════════════════ 1. PLAYBACK SUB-PAGE ═══════════════════ */}
         {activeSubPage === "playback" && (
-        <section className="ps-section">
-          <SectionSurface glassMode={glassMode}>
-            <ToggleRow
-              glassMode={glassMode}
-              title="AutoMix [Beta]"
-              subtitle="Beat-matched phrase transitions and crossfading between tracks"
-              checked={settings.automixEnabled}
-              onChange={(v) => update("automixEnabled", v)}
-            />
-            {settings.automixEnabled && (
-              <>
-                <ToggleRow
-                  glassMode={glassMode}
-                  indent
-                  title="Dynamic Analysis"
-                  subtitle="Analyze BPM, key, energy curves, and vocal windows in background"
-                  checked={settings.dynamicAnalysis}
-                  onChange={(v) => update("dynamicAnalysis", v)}
-                />
-                {!settings.dynamicAnalysis && (
-                  <>
-                    <div className="ps-row indent ps-slider-row">
+          <section className="ps-section">
+            <SectionSurface glassMode={glassMode}>
+              <ToggleRow
+                glassMode={glassMode}
+                title="AutoMix"
+                badge="BETA"
+                subtitle="Seamless beat-matched crossfades between compatible tracks"
+                checked={settings.automixEnabled}
+                onChange={(v) => update("automixEnabled", v)}
+              />
+
+              {settings.automixEnabled && (
+                <>
+                  <ToggleRow
+                    glassMode={glassMode}
+                    indent
+                    title="Dynamic Analysis"
+                    subtitle="Analyze BPM, key, and energy envelope to time transitions"
+                    checked={settings.dynamicAnalysis}
+                    onChange={(v) => update("dynamicAnalysis", v)}
+                  />
+                  <div className="ps-row indent">
+                    <div className="ps-row-text">
+                      <strong>Crossfade Style</strong>
+                      <small>Transition curve applied by the dual-deck Rust mixer</small>
+                    </div>
+                    {glassMode === "liquid_glass" ? (
+                      <div className="ps-real-select">
+                        <GlassSelect
+                          label=""
+                          value={crossfadeStyle}
+                          options={[
+                            { value: "equal_power", label: "Smooth (Equal Power)" },
+                            { value: "dj_bass_swap", label: "DJ Bass Swap" },
+                            { value: "instant", label: "Instant Cut" },
+                          ]}
+                          onValueChange={(next) => {
+                            if (!next) return;
+                            onCrossfadeStyleChange(next);
+                            update("crossfadeStyle", next);
+                          }}
+                          className="!w-52 !gap-0"
+                        />
+                      </div>
+                    ) : (
+                      <select
+                        className="ps-fallback-select"
+                        aria-label="Crossfade Style"
+                        value={crossfadeStyle}
+                        onChange={(e) => {
+                          onCrossfadeStyleChange(e.target.value);
+                          update("crossfadeStyle", e.target.value);
+                        }}
+                      >
+                        <option value="equal_power">Smooth (Equal Power)</option>
+                        <option value="dj_bass_swap">DJ Bass Swap</option>
+                        <option value="instant">Instant Cut</option>
+                      </select>
+                    )}
+                  </div>
+
+                  {!settings.dynamicAnalysis && (
+                    <div className="ps-row indent">
                       <div className="ps-row-text">
                         <strong>Fallback Transition Time</strong>
-                        <small>{(crossfadeMs / 1000).toFixed(1)}s crossfade duration</small>
+                        <small>{Math.round(crossfadeMs / 1000)}s manual crossfade duration</small>
                       </div>
-                      <div className="ps-real-slider">
+                      <div className="ps-slider-wrap">
                         {glassMode === "liquid_glass" ? (
                           <RangeSlider
-                            value={crossfadeMs / 1000}
-                            min={4}
-                            max={12}
-                            step={0.5}
-                            label="Crossfade (s)"
-                            theme="dark"
-                            color="#ffffff"
+                            min={5}
+                            max={30}
+                            step={1}
+                            value={Math.max(5, Math.min(30, Math.round(crossfadeMs / 1000)))}
+                            onChange={(val) => {
+                              const ms = Math.round(val) * 1000;
+                              onCrossfadeMsChange(ms);
+                              update("crossfadeMs", ms);
+                            }}
                             size="sm"
-                            onChange={(sec) => onCrossfadeMsChange(Math.round(sec * 1000))}
+                            color="#aea69b"
                           />
                         ) : (
                           <input
                             type="range"
-                            aria-label="Fallback Transition Time"
-                            min={4000}
-                            max={12000}
-                            step={500}
-                            value={crossfadeMs}
-                            onChange={(e) => onCrossfadeMsChange(Number(e.target.value))}
+                            min={5}
+                            max={30}
+                            step={1}
+                            value={Math.max(5, Math.min(30, Math.round(crossfadeMs / 1000)))}
+                            onChange={(e) => {
+                              const ms = Number(e.target.value) * 1000;
+                              onCrossfadeMsChange(ms);
+                              update("crossfadeMs", ms);
+                            }}
                           />
                         )}
                       </div>
                     </div>
-                    <SelectRow
-                      glassMode={glassMode}
-                      title="Transition Style"
-                      subtitle="Active dual-deck DSP crossfade curve"
-                      value={crossfadeStyle}
-                      options={[
-                        { value: "gapless", label: "Gapless" },
-                        { value: "equal_power", label: "Equal power" },
-                        { value: "dj_sweep", label: "DJ sweep" },
-                        { value: "dj_bass_handoff", label: "Bass handoff" },
-                        { value: "dj_echo_ride", label: "Echo ride" },
-                      ]}
-                      onChange={onCrossfadeStyleChange}
-                    />
-                  </>
-                )}
-              </>
-            )}
-            <SelectRow
-              glassMode={glassMode}
-              title="AutoMix Performance"
-              subtitle="Trade CPU usage for beat/key analysis precision"
-              value={settings.automixPerformance}
-              options={[
-                { value: "balanced", label: "Balanced" },
-                { value: "high_accuracy", label: "High Accuracy" },
-                { value: "low_power", label: "Low Power" },
-              ]}
-              onChange={(v) => {
-                update("automixPerformance", v);
-                void invoke("set_automix_performance_mode", { mode: v }).catch(() => {});
-              }}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Skip Silence"
-              subtitle="Automatically trim silent gaps at track edges"
-              checked={settings.skipSilence}
-              onChange={(v) => update("skipSilence", v)}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Spatial Audio"
-              subtitle="Mid-Side widening & binaural headphone crossfeed"
-              checked={spatialEnabled}
-              onChange={onToggleSpatial}
-            />
-            <SelectRow
-              glassMode={glassMode}
-              title="Output Precision"
-              subtitle="Internal audio pipeline bit precision"
-              value={settings.outputPrecision}
-              options={[
-                { value: "auto", label: "Auto" },
-                { value: "float32", label: "Float32" },
-                { value: "pcm24", label: "24-bit PCM" },
-                { value: "pcm16", label: "16-bit PCM" },
-              ]}
-              onChange={(v) => update("outputPrecision", v)}
-            />
-            <ActionRow
-              glassMode={glassMode}
-              title="Audio Pipeline"
-              subtitle={liveNerdText || audioSummary}
-              actionLabel="Inspect"
-              onClick={onOpenEqualizer}
-              icon={<IconWaveform size={17} />}
-            />
-            <ActionRow
-              glassMode={glassMode}
-              title="Equalizer"
-              subtitle="16-band parametric EQ, Jadoo DSP, loudness & AutoEQ profiles"
-              actionLabel="Open"
-              onClick={onOpenEqualizer}
-            />
-          </SectionSurface>
-        </section>
-        )}
+                  )}
+                </>
+              )}
 
-        {/* 2. AUDIO QUALITY SUB-PAGE */}
-        {activeSubPage === "audio_quality" && (
-        <section className="ps-section">
-          <SectionSurface glassMode={glassMode}>
-            <ActionRow
-              glassMode={glassMode}
-              title="Sources"
-              subtitle="Monochrome, JioSaavn, YouTube, self-hosted addon & playlist import"
-              actionLabel="Manage"
-              onClick={onOpenSources}
-              icon={<IconLayers size={17} />}
-            />
-            <SelectRow
-              glassMode={glassMode}
-              title="Streaming Quality"
-              subtitle="Preferred streaming quality on network"
-              value={settings.wifiQuality}
-              options={[
-                { value: "low", label: "Low (96 kbps)" },
-                { value: "normal", label: "Normal (160 kbps)" },
-                { value: "high", label: "High (320 kbps)" },
-                { value: "lossless", label: "Lossless (16-bit FLAC)" },
-                { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
-              ]}
-              onChange={(v) => {
-                update("wifiQuality", v);
-                void invoke("set_audio_quality", { quality: v }).catch(() => {});
-              }}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Dolby Atmos"
-              subtitle="Prefer spatial / Atmos streams when device supports it"
-              checked={settings.dolbyAtmos}
-              onChange={(v) => update("dolbyAtmos", v)}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Bit-Perfect"
-              subtitle={
-                livePolicyText
-                  ? `${livePolicyText}${settings.bitPerfect ? " · DSP Bypassed" : ""}`
-                  : "Bypass OS mixer resampling via WASAPI Exclusive mode"
-              }
-              checked={settings.bitPerfect}
-              onChange={(v) => update("bitPerfect", v)}
-            />
-          </SectionSurface>
-        </section>
-        )}
-
-        {/* 2b. NATIVE LOSSLESS SUB-PAGE */}
-        {activeSubPage === "native_lossless" && (
-        <section className="ps-section">
-          <SectionSurface glassMode={glassMode}>
-            <SelectRow
-              glassMode={glassMode}
-              title="Focus Quality"
-              subtitle="Target FLAC depth for native lossless streams"
-              value={settings.nativeLosslessQuality}
-              options={[
-                { value: "auto", label: "Auto (Highest)" },
-                { value: "flac_16", label: "FLAC 16-bit / 44.1kHz" },
-                { value: "flac_24", label: "FLAC 24-bit Hi-Res" },
-              ]}
-              onChange={(v) => update("nativeLosslessQuality", v)}
-            />
-            <ActionRow
-              glassMode={glassMode}
-              title="Native Lossless Session"
-              subtitle={
-                authStatus?.monochromeSessionReady
-                  ? "Verified · Lossless session active"
-                  : "Unverified · Verify to unlock Native Lossless streams"
-              }
-              actionLabel={
-                authBusy === "monochrome"
-                  ? "Verifying…"
-                  : authStatus?.monochromeSessionReady
-                    ? "Re-verify"
-                    : "Verify"
-              }
-              onClick={() => {
-                if (authBusy !== null) return;
-                setMonochromeChallengeError(null);
-                setMonochromeRetryKey((k) => k + 1);
-                setOpenModal("monochrome_verify");
-              }}
-            />
-          </SectionSurface>
-        </section>
-        )}
-
-        {/* 3. DOWNLOADS SUB-PAGE */}
-        {activeSubPage === "downloads" && (
-        <section className="ps-section">
-          <SectionSurface glassMode={glassMode}>
-            <SelectRow
-              glassMode={glassMode}
-              title="Download Quality"
-              subtitle="Audio tier saved for offline playback"
-              value={settings.downloadQuality}
-              options={[
-                { value: "high", label: "High (320 kbps)" },
-                { value: "lossless", label: "Lossless (16-bit FLAC)" },
-                { value: "hi_res", label: "Hi-Res Lossless (24-bit)" },
-              ]}
-              onChange={(v) => {
-                update("downloadQuality", v);
-                void invoke("set_download_quality", { quality: v }).catch(() => {});
-              }}
-            />
-            <div className="ps-row">
-              <div className="ps-row-text">
-                <strong>Download Location</strong>
-                <small>{settings.downloadLocation}</small>
-              </div>
-              <ObsidianGlassInput
-                className="w-72"
-                size="sm"
-                aria-label="Download Location"
-                value={settings.downloadLocation}
-                onValueChange={(val) => update("downloadLocation", val)}
+              <SelectRow
+                glassMode={glassMode}
+                title="AutoMix Performance"
+                subtitle="CPU budget for offline BPM & beatgrid DSP analysis"
+                value={settings.automixPerformance}
+                options={[
+                  { value: "balanced", label: "Balanced" },
+                  { value: "high_accuracy", label: "High Accuracy" },
+                  { value: "low_power", label: "Low Power" },
+                ]}
+                onChange={(v) => update("automixPerformance", v)}
               />
-            </div>
-          </SectionSurface>
-        </section>
+
+              <ToggleRow
+                glassMode={glassMode}
+                title="Skip Silence"
+                subtitle="Trim leading and trailing silence below -50 dBFS (bypassed in Bit-Perfect)"
+                checked={settings.skipSilence}
+                onChange={(v) => update("skipSilence", v)}
+              />
+
+              <ToggleRow
+                glassMode={glassMode}
+                title="Spatial Audio"
+                subtitle="Enable Jadoo spatial crossfeed & virtual surround stage"
+                checked={spatialEnabled}
+                onChange={(v) => {
+                  onToggleSpatial(v);
+                  update("spatialEnabled", v);
+                }}
+              />
+
+              <SelectRow
+                glassMode={glassMode}
+                title="Output Precision"
+                subtitle="Target PCM bit depth for WASAPI audio output"
+                value={settings.outputPrecision}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "float32", label: "32-bit Float" },
+                  { value: "pcm24", label: "24-bit PCM" },
+                  { value: "pcm16", label: "16-bit PCM" },
+                ]}
+                onChange={(v) => update("outputPrecision", v)}
+              />
+
+              <ActionRow
+                glassMode={glassMode}
+                icon={<IconWaveform width={16} height={16} />}
+                title="Audio Pipeline"
+                subtitle={livePolicySummary}
+                actionLabel="Inspect"
+                onClick={() => setOpenModal("audio_pipeline")}
+              />
+
+              <ActionRow
+                glassMode={glassMode}
+                title="Equalizer"
+                subtitle="16-band parametric EQ, Jadoo psychoacoustic DSP & presets"
+                actionLabel="Open"
+                onClick={onOpenEqualizer}
+              />
+            </SectionSurface>
+          </section>
         )}
 
-        {/* 4. APPEARANCE SUB-PAGE */}
-        {activeSubPage === "appearance" && (
-        <section className="ps-section">
-          <SectionSurface glassMode={glassMode} hero>
-            <div className="ps-row ps-material-row">
-              <div className="ps-row-text">
-                <div className="ps-row-title-line">
-                  <strong>Surface Material (Fluid UI)</strong>
-                  <span className="ps-badge active">WebGL2 Live</span>
-                </div>
-                <small>Real bilalgursen/liquid-glass WebGL2 refraction shaders vs lightweight CSS or Pure OLED</small>
-              </div>
-              {glassMode === "liquid_glass" ? (
-                <GlassTabs<GlassMode>
-                  aria-label="Surface Material"
-                  size="sm"
-                  value={glassMode}
+        {/* ═══════════════════ 2. AUDIO QUALITY SUB-PAGE ═══════════════════ */}
+        {activeSubPage === "audio_quality" && (
+          <section className="ps-section">
+            <SectionSurface glassMode={glassMode}>
+              <ActionRow
+                glassMode={glassMode}
+                icon={<IconLayers width={16} height={16} />}
+                title="Sources"
+                subtitle="YouTube Music, Monochrome Lossless, JioSaavn, WebDAV, SMB & Addons"
+                actionLabel="Configure"
+                onClick={onOpenSources}
+              />
+              <SelectRow
+                glassMode={glassMode}
+                title="Streaming Quality"
+                badge="In use"
+                subtitle={liveNerdText ?? "Active desktop network streaming tier"}
+                value={settings.wifiQuality}
+                options={[
+                  { value: "low", label: "Low (64 kbps)" },
+                  { value: "normal", label: "Normal (128 kbps)" },
+                  { value: "high", label: "High (256 kbps)" },
+                  { value: "lossless", label: "Lossless (FLAC 16-bit)" },
+                  { value: "hi_res", label: "Hi-Res (FLAC 24-bit)" },
+                ]}
+                onChange={handleStreamingQualityChange}
+              />
+              <ToggleRow
+                glassMode={glassMode}
+                title="Dolby Atmos"
+                subtitle={spatialSubtitle}
+                checked={settings.dolbyAtmos}
+                onChange={(v) => update("dolbyAtmos", v)}
+              />
+              <ToggleRow
+                glassMode={glassMode}
+                title="Bit-Perfect (WASAPI Exclusive)"
+                subtitle={
+                  policyStatus
+                    ? `${policyStatus.hardwareBitPerfectDetail} (${policyStatus.activeEndpointName})`
+                    : "Bypass Windows mixer and DSP for direct hardware output"
+                }
+                checked={settings.bitPerfect}
+                onChange={(v) => update("bitPerfect", v)}
+              />
+            </SectionSurface>
+          </section>
+        )}
+
+        {/* ═══════════════════ 3. NATIVE LOSSLESS SUB-PAGE ═══════════════════ */}
+        {activeSubPage === "native_lossless" && (
+          <section className="ps-section">
+            <SectionSurface glassMode={glassMode}>
+              <SelectRow
+                glassMode={glassMode}
+                title="Focus Quality"
+                subtitle="Preferred Monochrome lossless stream target"
+                value={settings.nativeLosslessQuality}
+                options={[
+                  { value: "auto", label: "Auto (Best Available)" },
+                  { value: "flac_16", label: "FLAC 16-bit (CD)" },
+                  { value: "flac_24", label: "FLAC 24-bit (Hi-Res)" },
+                ]}
+                onChange={(v) => update("nativeLosslessQuality", v)}
+              />
+              <ActionRow
+                glassMode={glassMode}
+                title="Native Lossless Session"
+                subtitle={
+                  monochromeVerified
+                    ? "Active Monochrome session verified and persisted"
+                    : "Complete quick verification to unlock native FLAC streaming"
+                }
+                statusText={monochromeVerified ? "Verified" : "Unverified"}
+                statusTone={monochromeVerified ? "ok" : "warn"}
+                actionLabel={monochromeVerified ? "Re-verify" : "Verify"}
+                onClick={() => {
+                  setMonochromeChallengeError(null);
+                  setOpenModal("monochrome_verify");
+                }}
+              />
+            </SectionSurface>
+          </section>
+        )}
+
+        {/* ═══════════════════ 4. DOWNLOADS SUB-PAGE ═══════════════════ */}
+        {activeSubPage === "downloads" && (
+          <>
+            <section className="ps-section">
+              <SectionSurface glassMode={glassMode}>
+                <SelectRow
+                  glassMode={glassMode}
+                  title="Download Quality"
+                  subtitle="Target audio format when saving tracks offline"
+                  value={settings.downloadQuality}
                   options={[
-                    { value: "liquid_glass", label: "Liquid Glass" },
-                    { value: "frosted", label: "Frosted" },
-                    { value: "pure_oled", label: "Pure OLED" },
+                    { value: "standard", label: "Standard (~128 kbps)" },
+                    { value: "high", label: "High (256 kbps)" },
+                    { value: "lossless", label: "Lossless (FLAC 16-bit)" },
+                    { value: "hi_res", label: "Hi-Res (FLAC 24-bit)" },
                   ]}
-                  onValueChange={(mode) => {
-                    update("glassMode", mode);
-                    onGlassModeChange(mode);
+                  onChange={(v) => {
+                    update("downloadQuality", v);
+                    showToast(`Download quality set to ${DOWNLOAD_QUALITY_LABELS[v]}`);
                   }}
                 />
-              ) : (
-                <div className="ps-fallback-tabs" role="radiogroup" aria-label="Surface Material">
-                  {(["liquid_glass", "frosted", "pure_oled"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={glassMode === m ? "active" : ""}
+                <div className="ps-row ps-row-stack">
+                  <div className="ps-row-text">
+                    <strong>Download Location</strong>
+                    <small>
+                      {settings.downloadLocation.trim()
+                        ? `Custom folder · ${effectiveDownloadDir || settings.downloadLocation}`
+                        : `Default folder · ${effectiveDownloadDir || defaultDownloadDir || "%LOCALAPPDATA%\\ObsidianMusic\\downloads"}`}
+                    </small>
+                  </div>
+                  <div className="ps-path-editor">
+                    <ObsidianGlassInput
+                      value={downloadPathDraft}
+                      onChange={(e) => setDownloadPathDraft(e.target.value)}
+                      placeholder={defaultDownloadDir || "C:\\Users\\...\\ObsidianMusic\\downloads"}
+                      spellCheck={false}
+                      className="flex-1"
+                    />
+                    <ObsidianGlassButton
+                      size="sm"
+                      disabled={downloadPathSaving}
+                      onClick={handleSaveDownloadFolder}
+                    >
+                      {downloadPathSaving ? "Saving…" : "Save"}
+                    </ObsidianGlassButton>
+                    {settings.downloadLocation.trim() !== "" && (
+                      <ObsidianGlassButton
+                        size="sm"
+                        disabled={downloadPathSaving}
+                        onClick={handleResetDownloadFolder}
+                      >
+                        Reset
+                      </ObsidianGlassButton>
+                    )}
+                    <ObsidianGlassButton
+                      size="sm"
                       onClick={() => {
-                        update("glassMode", m);
-                        onGlassModeChange(m);
+                        void invoke<string>("open_downloads_folder")
+                          .then((dir) => showToast(`Opened ${dir}`))
+                          .catch((err) => showToast(String(err)));
                       }}
                     >
-                      {m === "liquid_glass" ? "Liquid Glass" : m === "frosted" ? "Frosted" : "Pure OLED"}
-                    </button>
-                  ))}
+                      Open Folder
+                    </ObsidianGlassButton>
+                  </div>
                 </div>
-              )}
-            </div>
-          </SectionSurface>
+              </SectionSurface>
+            </section>
 
-          <SectionSurface glassMode={glassMode}>
-            <ToggleRow
-              glassMode={glassMode}
-              title="Animated cover art"
-              subtitle="Looping Spotify Canvas video artwork in player & dock"
-              checked={canvasEnabled}
-              onChange={onToggleCanvas}
-            />
-            {canvasEnabled && (
-              <>
-                <ToggleRow
+            <section className="ps-section">
+              <div className="ps-section-title">OFFLINE FLAC CACHE</div>
+              <SectionSurface glassMode={glassMode}>
+                <div className="ps-row">
+                  <div className="ps-row-text">
+                    <strong>Transcoded FLAC Cache</strong>
+                    <small>
+                      {flacCacheStats
+                        ? `${flacCacheStats.entryCount} cached tracks · ${flacCacheMb} MB / ${flacBudgetMb} MB budget`
+                        : "Checking cache usage…"}
+                    </small>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => {
+                        void invoke<number>("trim_flac_cache")
+                          .then((removed) => {
+                            refreshFlacCache();
+                            showToast(removed > 0 ? `Trimmed ${removed} cached files` : "Cache already within budget");
+                          })
+                          .catch((err) => showToast(String(err)));
+                      }}
+                    >
+                      Trim
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => {
+                        void invoke<number>("clear_flac_cache")
+                          .then((removed) => {
+                            refreshFlacCache();
+                            showToast(`Cleared ${removed} cached FLAC files`);
+                          })
+                          .catch((err) => showToast(String(err)));
+                      }}
+                    >
+                      Clear Cache
+                    </ObsidianGlassButton>
+                  </div>
+                </div>
+              </SectionSurface>
+            </section>
+          </>
+        )}
+
+        {/* ═══════════════════ 5. APPEARANCE SUB-PAGE ═══════════════════ */}
+        {activeSubPage === "appearance" && (
+          <section className="ps-section">
+            <SectionSurface glassMode={glassMode}>
+              <div className="ps-row">
+                <div className="ps-row-text">
+                  <strong>Surface Theme</strong>
+                  <small>Switch between Liquid Glass refraction and pure OLED monochrome</small>
+                </div>
+                <div className="ps-theme-tabs">
+                  <GlassTabs<GlassMode>
+                    aria-label="Surface Theme"
+                    size="sm"
+                    value={glassMode}
+                    options={[
+                      { value: "liquid_glass", label: "Liquid Glass" },
+                      { value: "frosted", label: "Frosted" },
+                      { value: "pure_oled", label: "Pure OLED" },
+                    ]}
+                    onValueChange={(next) => {
+                      onGlassModeChange(next);
+                      update("glassMode", next);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <ToggleRow
+                glassMode={glassMode}
+                title="Animated cover art"
+                subtitle="Display looping video canvas on the Now Playing screen"
+                checked={canvasEnabled}
+                onChange={(v) => {
+                  onToggleCanvas(v);
+                  update("canvasEnabled", v);
+                }}
+              />
+              {canvasEnabled && (
+                <>
+                  <ToggleRow
+                    glassMode={glassMode}
+                    indent
+                    title="Canvas in Lyrics"
+                    subtitle="Keep subtle animated backdrop visible behind synced lyrics"
+                    checked={settings.canvasInLyrics}
+                    onChange={(v) => update("canvasInLyrics", v)}
+                  />
+                  <ActionRow
+                    glassMode={glassMode}
+                    indent
+                    title="Set up Spotify Canvas"
+                    subtitle={
+                      authStatus?.spotifySpDcSet
+                        ? authStatus.spotifyTokenReady
+                          ? "Connected · Spotify Canvas token active"
+                          : "Cookie saved · refreshing token automatically"
+                        : "Paste your Spotify sp_dc cookie to enable looping Canvas videos"
+                    }
+                    statusText={authStatus?.spotifySpDcSet ? "Connected" : undefined}
+                    statusTone="ok"
+                    actionLabel={authStatus?.spotifySpDcSet ? "Update" : "Set up"}
+                    onClick={() => setOpenModal("spotify_canvas")}
+                  />
+                  {authStatus?.spotifySpDcSet && (
+                    <ToggleRow
+                      glassMode={glassMode}
+                      indent
+                      title="Prioritize Video Canvas"
+                      subtitle="Prefer Spotify Canvas loops over static album artwork"
+                      checked={settings.prioritizeVideoCanvas}
+                      onChange={(v) => update("prioritizeVideoCanvas", v)}
+                    />
+                  )}
+                </>
+              )}
+
+              <ToggleRow
+                glassMode={glassMode}
+                title="Reduced effects"
+                subtitle={
+                  settings.reducedEffects
+                    ? "Blur, glass haze and 3D transitions are off"
+                    : "Blur, glass haze and 3D transitions are on"
+                }
+                checked={settings.reducedEffects}
+                onChange={(v) => update("reducedEffects", v)}
+              />
+
+              <ToggleRow
+                glassMode={glassMode}
+                title="Synced lyrics"
+                subtitle="Highlight live time-synced lyrics during playback"
+                checked={settings.syncedLyrics}
+                onChange={(v) => update("syncedLyrics", v)}
+              />
+              {settings.syncedLyrics && (
+                <>
+                  <ToggleRow
+                    glassMode={glassMode}
+                    indent
+                    title="Prioritize syllable sync"
+                    subtitle="Prefer word-by-word karaoke timing over line-level LRC"
+                    checked={settings.prioritizeSyllableSync}
+                    onChange={(v) => update("prioritizeSyllableSync", v)}
+                  />
+                  <ToggleRow
+                    glassMode={glassMode}
+                    indent
+                    title="Blur unfocused lyrics"
+                    subtitle="Softly blur inactive lines to keep focus on the active vocal"
+                    checked={settings.blurUnfocusedLyrics}
+                    onChange={(v) => update("blurUnfocusedLyrics", v)}
+                  />
+                  <ActionRow
+                    glassMode={glassMode}
+                    indent
+                    title="Lyrics sources"
+                    subtitle={`${settings.lyricsSources.length} active providers · priority order`}
+                    actionLabel="Configure"
+                    onClick={() => setOpenModal("lyrics_sources")}
+                  />
+                  <ActionRow
+                    glassMode={glassMode}
+                    indent
+                    title="Translation language"
+                    subtitle={
+                      !settings.translationLanguage || settings.translationLanguage === "Off"
+                        ? "App language (disabled)"
+                        : (translationLanguages.find(
+                            (l) =>
+                              l.code.toLowerCase() === settings.translationLanguage.toLowerCase(),
+                          )?.fallbackName ?? settings.translationLanguage)
+                    }
+                    actionLabel="Choose"
+                    onClick={() => {
+                      setTranslationQuery("");
+                      setOpenModal("translation_language");
+                    }}
+                  />
+                </>
+              )}
+
+              <SelectRow
+                glassMode={glassMode}
+                title="Lyrics Style"
+                subtitle="Visual renderer for live synced lyrics"
+                value={settings.lyricsStyle}
+                options={LYRICS_STYLE_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+                onChange={(v) => update("lyricsStyle", normalizeLyricsStyle(v))}
+              />
+              <ToggleRow
+                glassMode={glassMode}
+                title="Linear Progress Bar"
+                subtitle="Use a minimal hairline scrub bar instead of thick pill"
+                checked={settings.linearProgressBar}
+                onChange={(v) => update("linearProgressBar", v)}
+              />
+              <ToggleRow
+                glassMode={glassMode}
+                title="Live Background"
+                subtitle="Dynamic artwork-tinted aura behind player surfaces"
+                checked={settings.liveBackground}
+                onChange={(v) => update("liveBackground", v)}
+              />
+              <SelectRow
+                glassMode={glassMode}
+                title="Edge Aura"
+                subtitle="Beat-reactive rising edge wisps synced to artwork colors"
+                value={edgeAuraMode}
+                options={[
+                  { value: "off", label: "Off" },
+                  { value: "subtle", label: "Subtle" },
+                  { value: "vivid", label: "Vivid" },
+                  { value: "extreme", label: "Extreme" },
+                ]}
+                onChange={(v) => {
+                  const next = (
+                    v === "off" || v === "vivid" || v === "extreme" ? v : "subtle"
+                  ) as EdgeAuraMode;
+                  update("edgeAuraMode", next);
+                  onEdgeAuraModeChange(next);
+                }}
+              />
+              <ToggleRow
+                glassMode={glassMode}
+                title="Immersive Player Mode"
+                subtitle="Full-bleed artwork & lyric sheet when expanded"
+                checked={settings.immersivePlayerMode}
+                onChange={(v) => update("immersivePlayerMode", v)}
+              />
+              <SelectRow
+                glassMode={glassMode}
+                title="Music Change Transition"
+                subtitle="Artwork transition style synced to track changes"
+                value={settings.musicChangeTransition}
+                options={[
+                  { value: "shatter", label: "3D Shatter Wave (New)" },
+                  { value: "sketch", label: "Sketch Wave" },
+                  { value: "classic", label: "Classic Fade & Slide (Older)" },
+                ]}
+                onChange={(v) => update("musicChangeTransition", v)}
+              />
+            </SectionSurface>
+          </section>
+        )}
+
+        {/* ═══════════════════ 6. ABOUT US SUB-PAGE (mirrors AboutScreen.kt) ═══════════════════ */}
+        {activeSubPage === "about" && (
+          <>
+            <section className="ps-section">
+              <SectionSurface glassMode={glassMode}>
+                <div className="ps-about-hero">
+                  <div className="ps-about-icon" aria-hidden="true">
+                    <IconWaveform width={28} height={28} />
+                  </div>
+                  <div>
+                    <h2 className="ps-about-name">Obsidian Desktop</h2>
+                    <p className="ps-about-ver">
+                      Version 0.1.0 · Windows Native (Rust Float32 DSP + Tauri v2)
+                    </p>
+                  </div>
+                </div>
+              </SectionSurface>
+            </section>
+
+            <section className="ps-section">
+              <div className="ps-section-title">DEVELOPER</div>
+              <SectionSurface glassMode={glassMode}>
+                <ActionRow
                   glassMode={glassMode}
-                  indent
-                  title="Canvas in Lyrics"
-                  subtitle="Render looping Canvas backdrop behind synced lyrics"
-                  checked={settings.canvasInLyrics}
-                  onChange={(v) => update("canvasInLyrics", v)}
+                  title="Varun7009"
+                  subtitle="Upstream Obsidian-Music creator on GitHub"
+                  actionLabel="GitHub"
+                  onClick={() => window.open("https://github.com/Varun7009", "_blank", "noopener,noreferrer")}
                 />
                 <ActionRow
                   glassMode={glassMode}
-                  title="Set up Spotify Canvas"
-                  subtitle={
-                    authStatus?.spotifyTokenReady
-                      ? "Connected · Canvas video loops active"
-                      : authStatus?.spotifySpDcSet
-                        ? "sp_dc saved · Token ready to refresh"
-                        : "Add your sp_dc cookie to enable Canvas video loops"
+                  title="Obsidian Desktop Port"
+                  subtitle="Native Windows Rust audio engine, WASAPI Exclusive, Jadoo DSP & Liquid Glass UI"
+                  actionLabel="GitHub"
+                  onClick={() => window.open("https://github.com/Varun7009/Obsidian-Music", "_blank", "noopener,noreferrer")}
+                />
+              </SectionSurface>
+            </section>
+
+            <section className="ps-section">
+              <div className="ps-section-title">PROJECT</div>
+              <SectionSurface glassMode={glassMode}>
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Star on GitHub"
+                  subtitle="Support upstream Obsidian-Music development"
+                  actionLabel="Open"
+                  onClick={() =>
+                    window.open("https://github.com/Varun7009/Obsidian-Music", "_blank", "noopener,noreferrer")
                   }
-                  actionLabel={authStatus?.spotifyTokenReady ? "Update" : "Set up"}
-                  onClick={() => {
-                    setSpDcInput("");
-                    setOpenModal("spotify_canvas");
-                  }}
-                />
-                <ToggleRow
-                  glassMode={glassMode}
-                  indent
-                  title="Prioritize Video Canvas"
-                  subtitle="Prefer video loops over static animated artwork"
-                  checked={settings.prioritizeVideoCanvas}
-                  onChange={(v) => update("prioritizeVideoCanvas", v)}
-                />
-              </>
-            )}
-            <ToggleRow
-              glassMode={glassMode}
-              title="Reduced effects"
-              subtitle="Tone down blur passes and ambient glow for low-power GPUs"
-              checked={settings.reducedEffects}
-              onChange={(v) => update("reducedEffects", v)}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Synced lyrics"
-              subtitle="Enable line- and word-synced lyrics scrolling"
-              checked={settings.syncedLyrics}
-              onChange={(v) => update("syncedLyrics", v)}
-            />
-            {settings.syncedLyrics && (
-              <>
-                <ToggleRow
-                  glassMode={glassMode}
-                  indent
-                  title="Prioritize word-by-word sync"
-                  subtitle="Wait for syllable-synced lyrics before falling back to line-synced"
-                  checked={settings.prioritizeSyllableSync}
-                  onChange={(v) => update("prioritizeSyllableSync", v)}
-                />
-                <ToggleRow
-                  glassMode={glassMode}
-                  indent
-                  title="Blur unfocused lyrics"
-                  subtitle="Apply progressive depth blur to inactive lyric lines"
-                  checked={settings.blurUnfocusedLyrics}
-                  onChange={(v) => update("blurUnfocusedLyrics", v)}
                 />
                 <ActionRow
                   glassMode={glassMode}
-                  title="Lyrics sources"
-                  subtitle={settings.lyricsSources.join(", ")}
-                  actionLabel="Choose"
-                  onClick={() => setOpenModal("lyrics_sources")}
+                  title="Download App Logs & Diagnostics"
+                  subtitle="Inspect live audio engine, provider status, and export diagnostic report"
+                  actionLabel="Inspect"
+                  onClick={() => setOpenModal("diagnostics")}
                 />
                 <ActionRow
                   glassMode={glassMode}
-                  title="Translation language"
-                  subtitle={(() => {
-                    const current = settings.translationLanguage;
-                    if (!current || current === "Off") return "App language";
-                    const lower = current.toLowerCase();
-                    const match = translationLanguages.find(
-                      (l) =>
-                        l.code.toLowerCase() === lower ||
-                        l.fallbackName.toLowerCase() === lower,
-                    );
-                    return match ? match.fallbackName : current;
-                  })()}
-                  actionLabel="Choose"
-                  onClick={() => {
-                    setTranslationQuery("");
-                    setOpenModal("translation_language");
-                  }}
+                  title="Check for Updates"
+                  subtitle="Compare against the latest upstream release notes"
+                  actionLabel="Check"
+                  onClick={() => setOpenModal("update")}
                 />
-              </>
-            )}
-            <SelectRow
-              glassMode={glassMode}
-              title="Lyrics Style"
-              subtitle="Visual renderer for live synced lyrics"
-              value={settings.lyricsStyle}
-              options={LYRICS_STYLE_OPTIONS.map((opt) => ({
-                value: opt.value,
-                label: opt.label,
-              }))}
-              onChange={(v) => update("lyricsStyle", normalizeLyricsStyle(v))}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Linear Progress Bar"
-              subtitle="Use a minimal hairline scrub bar instead of thick pill"
-              checked={settings.linearProgressBar}
-              onChange={(v) => update("linearProgressBar", v)}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Live Background"
-              subtitle="Dynamic artwork-tinted aura behind player surfaces"
-              checked={settings.liveBackground}
-              onChange={(v) => update("liveBackground", v)}
-            />
-            <SelectRow
-              glassMode={glassMode}
-              title="Edge Aura"
-              subtitle="Beat-reactive rising edge wisps while playing"
-              value={edgeAuraMode}
-              options={[
-                { value: "off", label: "Off" },
-                { value: "subtle", label: "Subtle" },
-                { value: "vivid", label: "Vivid" },
-                { value: "extreme", label: "Extreme" },
-              ]}
-              onChange={(v) => {
-                const next = (
-                  v === "off" || v === "vivid" || v === "extreme" ? v : "subtle"
-                ) as EdgeAuraMode;
-                update("edgeAuraMode", next);
-                onEdgeAuraModeChange(next);
-              }}
-            />
-            <ToggleRow
-              glassMode={glassMode}
-              title="Immersive Player Mode"
-              subtitle="Full-bleed artwork & lyric sheet when expanded"
-              checked={settings.immersivePlayerMode}
-              onChange={(v) => update("immersivePlayerMode", v)}
-            />
-            <SelectRow
-              glassMode={glassMode}
-              title="Music Change Transition"
-              subtitle="Artwork transition style synced to track changes"
-              value={settings.musicChangeTransition}
-              options={[
-                { value: "shatter", label: "3D Shatter Wave (New)" },
-                { value: "sketch", label: "Sketch Wave" },
-                { value: "classic", label: "Classic Fade & Slide (Older)" },
-              ]}
-              onChange={(v) => update("musicChangeTransition", v)}
-            />
-          </SectionSurface>
-        </section>
+              </SectionSurface>
+            </section>
+          </>
         )}
       </div>
 
-      {/* Real WebGL2 GlassDialog */}
+      {/* ═══════════════════ ONE-TIME FLAC LOSSLESS WARNING DIALOG (MusicQualityWarningCopy.kt) ═══════════════════ */}
+      <GlassDialog
+        open={pendingLosslessTier !== null}
+        onOpenChange={(next) => !next && setPendingLosslessTier(null)}
+      >
+        <GlassDialogContent className="max-w-md">
+          {pendingLosslessTier && (() => {
+            const is24 = pendingLosslessTier === "hi_res";
+            const depthLabel = is24 ? "24 Bits" : "16 Bits";
+            const perSongMb = is24 ? 38 : 25;
+            const per30Mb = perSongMb * 30;
+            return (
+              <>
+                <GlassDialogTitle>Lossless FLAC {depthLabel} — Before You Continue</GlassDialogTitle>
+                <GlassDialogDescription>
+                  Review storage and source details before switching to local FLAC transcoding.
+                </GlassDialogDescription>
+                <div className="mt-3 flex flex-col gap-2 text-sm text-neutral-300">
+                  <p>
+                    <strong>Storage:</strong> about {perSongMb} MB per song, roughly {per30Mb} MB for 30
+                    songs. Cached tracks can be cleared anytime in Downloads settings.
+                  </p>
+                  <p>
+                    <strong>Network:</strong> streams the source audio over your network (~3–6 MB per song
+                    for YouTube sources, or native FLAC when Monochrome Lossless is verified).
+                  </p>
+                  <p className="text-neutral-400">
+                    {is24
+                      ? "Note: YouTube audio is stored lossy, so 24-bit means the file is encoded and saved at 24-bit depth unless served by a native Hi-Res source."
+                      : "Note: non-FLAC streams are transcoded to 16-bit FLAC locally for consistent DSP playback."}
+                  </p>
+                </div>
+                <GlassDialogFooter>
+                  <ObsidianGlassButton
+                    size="sm"
+                    onClick={() => setPendingLosslessTier(null)}
+                  >
+                    Cancel
+                  </ObsidianGlassButton>
+                  <ObsidianGlassButton
+                    size="sm"
+                    onClick={() => {
+                      const tier = pendingLosslessTier;
+                      setPendingLosslessTier(null);
+                      applyStreamingQuality(tier, true);
+                    }}
+                  >
+                    Got it — Use {depthLabel}
+                  </ObsidianGlassButton>
+                </GlassDialogFooter>
+              </>
+            );
+          })()}
+        </GlassDialogContent>
+      </GlassDialog>
+
+      {/* ═══════════════════ SETTINGS MODALS ═══════════════════ */}
       <GlassDialog open={openModal !== null} onOpenChange={(next) => !next && setOpenModal(null)}>
         <GlassDialogContent className="max-w-md">
           <GlassDialogTitle>
@@ -1415,11 +2023,11 @@ export function ProfileSettingsView({
                   ? "Spotify Canvas"
                   : openModal === "monochrome_verify"
                     ? "Verify Native Lossless"
-                    : openModal === "diagnostics"
-                      ? "System Diagnostics"
-                      : openModal === "update"
-                        ? "Check Update"
-                        : "About Obsidian Desktop"}
+                    : openModal === "audio_pipeline"
+                      ? "Windows Audio Pipeline"
+                      : openModal === "diagnostics"
+                        ? "System Diagnostics"
+                        : "Check Update"}
           </GlassDialogTitle>
           <GlassDialogDescription>
             {openModal === "lyrics_sources"
@@ -1430,12 +2038,65 @@ export function ProfileSettingsView({
                   ? "Paste your Spotify sp_dc cookie to enable looping Canvas video artwork. Regular playback does not need this."
                   : openModal === "monochrome_verify"
                     ? "Complete the quick check below to activate your Native Lossless session."
-                    : openModal === "diagnostics"
-                      ? "Live engine, provider, auth, and storage snapshot."
-                      : openModal === "update"
-                        ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
-                        : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
+                    : openModal === "audio_pipeline"
+                      ? "Live WASAPI endpoint, bit-perfect status, and detected Windows output devices."
+                      : openModal === "diagnostics"
+                        ? "Live engine, provider, auth, and storage snapshot."
+                        : "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."}
           </GlassDialogDescription>
+
+          {openModal === "audio_pipeline" && (
+            <div className="mt-3 flex flex-col gap-3">
+              <div className="obs-update-card">
+                <div className="obs-update-row">
+                  <span>Active Endpoint</span>
+                  <strong>{policyStatus?.activeEndpointName || "Default Windows Output"}</strong>
+                </div>
+                <div className="obs-update-row">
+                  <span>Output Mode</span>
+                  <strong>
+                    {policyStatus?.outputMode === "wasapiExclusive" ? "WASAPI Exclusive" : "WASAPI Shared"}
+                  </strong>
+                </div>
+                <div className="obs-update-row">
+                  <span>Hardware Bit-Perfect</span>
+                  <strong>{policyStatus?.hardwareBitPerfect ? "Active" : "Inactive"}</strong>
+                </div>
+                <div className="obs-update-row">
+                  <span>DSP Format</span>
+                  <strong>{policyStatus?.dspFormat || "32-bit Float"}</strong>
+                </div>
+                {liveNerdText && (
+                  <div className="obs-update-row">
+                    <span>Current Stream</span>
+                    <strong>{liveNerdText}</strong>
+                  </div>
+                )}
+              </div>
+
+              {outputDevices.length > 0 && (
+                <div className="ps-device-list">
+                  <div className="ps-section-title" style={{ marginBottom: 6 }}>
+                    DETECTED WINDOWS DEVICES ({outputDevices.length})
+                  </div>
+                  {outputDevices.map((dev) => (
+                    <div key={dev.name} className="ps-device-item">
+                      <div>
+                        <strong>
+                          {dev.name} {dev.isDefault ? "• Default" : ""}
+                        </strong>
+                        <small>
+                          {(dev.minSampleRate / 1000).toFixed(1)}–{(dev.maxSampleRate / 1000).toFixed(1)} kHz ·{" "}
+                          {dev.channels}ch · {dev.routeKind}
+                        </small>
+                      </div>
+                      {dev.supportsExclusive && <span className="ps-status-pill ps-status-ok">Exclusive</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {openModal === "monochrome_verify" && (
             <div className="mt-3 flex flex-col gap-3">
@@ -1483,15 +2144,15 @@ export function ProfileSettingsView({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <GlassButton
-                  variant="ghost"
+                <ObsidianGlassButton
+                  size="sm"
                   disabled={authBusy === "monochrome"}
                   onClick={() => setMonochromeRetryKey((k) => k + 1)}
                 >
                   Retry
-                </GlassButton>
-                <GlassButton
-                  variant="solid"
+                </ObsidianGlassButton>
+                <ObsidianGlassButton
+                  size="sm"
                   disabled={authBusy === "monochrome"}
                   onClick={() => {
                     if (authBusy !== null) return;
@@ -1508,7 +2169,7 @@ export function ProfileSettingsView({
                   }}
                 >
                   {authBusy === "monochrome" ? "Verifying…" : "Open External Window"}
-                </GlassButton>
+                </ObsidianGlassButton>
               </div>
             </div>
           )}
@@ -1523,8 +2184,8 @@ export function ProfileSettingsView({
                 spellCheck={false}
               />
               <div className="flex items-center gap-2">
-                <GlassButton
-                  variant="solid"
+                <ObsidianGlassButton
+                  size="sm"
                   disabled={authBusy !== null || !spDcInput.trim()}
                   onClick={() => {
                     if (authBusy !== null || !spDcInput.trim()) return;
@@ -1543,7 +2204,7 @@ export function ProfileSettingsView({
                   }}
                 >
                   {authBusy === "spotify" ? "Connecting…" : "Save & Connect"}
-                </GlassButton>
+                </ObsidianGlassButton>
               </div>
             </div>
           )}
@@ -1799,12 +2460,6 @@ export function ProfileSettingsView({
                 </div>
               )}
             </div>
-          )}
-
-          {openModal === "about" && (
-            <p className="mt-2 text-sm text-neutral-300">
-              Pure OLED black UI, dual-deck Float32 DSP engine, 16-band PEQ, Jadoo psychoacoustic DSP, multi-provider search (Monochrome, JioSaavn, YouTube, self-hosted addons), synced lyrics, offline FLAC cache, and Spotify Canvas.
-            </p>
           )}
 
           <GlassDialogFooter>

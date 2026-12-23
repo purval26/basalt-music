@@ -13,7 +13,12 @@ import { LocalLibraryPanel } from "./LocalLibraryPanel";
 import { TrackArt, resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
-import { ProfileSettingsView, loadObsidianSettings } from "./ProfileSettingsView";
+import {
+  ProfileSettingsView,
+  hydrateObsidianSettingsFromBackend,
+  loadObsidianSettings,
+  persistObsidianSettings,
+} from "./ProfileSettingsView";
 import { BottomNavigationDock } from "./components/BottomNavigationDock";
 import { EdgeBeatAura, type EdgeAuraMode } from "./components/EdgeBeatAura";
 import {
@@ -182,9 +187,9 @@ export default function App() {
   const [pickerTrack, setPickerTrack] = useState<PickerTrack | null>(null);
   const [path, setPath] = useState("");
   const [nextPath, setNextPath] = useState("");
-  const [crossfadeStyle, setCrossfadeStyle] = useState("equal_power");
-  const [crossfadeMs, setCrossfadeMs] = useState(6000);
-  const [spatialEnabled, setSpatialEnabled] = useState(false);
+  const [crossfadeStyle, setCrossfadeStyle] = useState(() => loadObsidianSettings().crossfadeStyle || "equal_power");
+  const [crossfadeMs, setCrossfadeMs] = useState(() => loadObsidianSettings().crossfadeMs ?? 6000);
+  const [spatialEnabled, setSpatialEnabled] = useState(() => Boolean(loadObsidianSettings().spatialEnabled));
   const [eqEnabled, setEqEnabled] = useState(false);
   const [eqGains, setEqGains] = useState([0, 0, 0]);
   const [snapshot, setSnapshot] = useState(emptySnapshot);
@@ -219,7 +224,7 @@ export default function App() {
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("playlists");
   const [activeNav, setActiveNav] = useState<NavView>("home");
   const [rightPanel, setRightPanel] = useState<RightPanel>("queue");
-  const [canvasEnabled, setCanvasEnabled] = useState(true);
+  const [canvasEnabled, setCanvasEnabled] = useState(() => loadObsidianSettings().canvasEnabled !== false);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
   const [canvasStatus, setCanvasStatus] = useState<{ needsAuth: boolean; reason: string | null }>({ needsAuth: false, reason: null });
   const [isMaximized, setIsMaximized] = useState(false);
@@ -241,6 +246,18 @@ export default function App() {
   const [flacChecks, setFlacChecks] = useState<Record<string, { busy?: boolean; label: string; ok: boolean }>>({});
   const [queueSnapshot, setQueueSnapshot] = useState<SavedQueue | null>(null);
   const [currentTrack, setCurrentTrack] = useState<LyricsTrack | null>(null);
+
+  useEffect(() => {
+    void hydrateObsidianSettingsFromBackend().then((res) => {
+      if (!res) return;
+      setCrossfadeStyle(res.settings.crossfadeStyle);
+      setCrossfadeMs(res.settings.crossfadeMs);
+      setSpatialEnabled(res.settings.spatialEnabled);
+      setCanvasEnabled(res.settings.canvasEnabled);
+      setGlassMode(res.settings.glassMode);
+      setEdgeAuraMode(res.settings.edgeAuraMode);
+    });
+  }, []);
 
   useEffect(() => {
     const cfg = loadObsidianSettings();
@@ -2120,6 +2137,14 @@ export default function App() {
                       const parsed = JSON.parse(raw);
                       if (parsed?.settings) {
                         localStorage.setItem("obsidian.settings.v1", JSON.stringify(parsed.settings));
+                        const merged = loadObsidianSettings();
+                        setCrossfadeStyle(merged.crossfadeStyle);
+                        setCrossfadeMs(merged.crossfadeMs);
+                        setSpatialEnabled(merged.spatialEnabled);
+                        setCanvasEnabled(merged.canvasEnabled);
+                        setGlassMode(merged.glassMode);
+                        setEdgeAuraMode(merged.edgeAuraMode);
+                        await persistObsidianSettings(merged);
                       }
                       await invoke("import_app_backup", { raw });
                       await refreshLibrary();

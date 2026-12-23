@@ -296,6 +296,177 @@ impl Default for PlaybackSettingsState {
     }
 }
 
+fn default_streaming_quality() -> String {
+    "hi_res".to_owned()
+}
+
+fn default_download_quality_name() -> String {
+    "lossless".to_owned()
+}
+
+fn default_native_lossless_quality() -> String {
+    "auto".to_owned()
+}
+
+fn default_automix_performance() -> String {
+    "balanced".to_owned()
+}
+
+fn default_output_precision() -> String {
+    "auto".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedAppSettings {
+    #[serde(default = "default_streaming_quality")]
+    streaming_quality: String,
+    #[serde(default = "default_download_quality_name")]
+    download_quality: String,
+    #[serde(default = "default_native_lossless_quality")]
+    native_lossless_quality: String,
+    #[serde(default)]
+    download_location: Option<String>,
+    #[serde(default = "default_true")]
+    automix_enabled: bool,
+    #[serde(default = "default_true")]
+    dynamic_analysis: bool,
+    #[serde(default = "default_automix_performance")]
+    automix_performance: String,
+    #[serde(default = "default_crossfade_ms")]
+    crossfade_ms: u64,
+    #[serde(default = "default_crossfade_style")]
+    crossfade_style: String,
+    #[serde(default)]
+    skip_silence: bool,
+    #[serde(default)]
+    spatial_enabled: bool,
+    #[serde(default)]
+    dolby_atmos: bool,
+    #[serde(default)]
+    bit_perfect: bool,
+    #[serde(default = "default_output_precision")]
+    output_precision: String,
+    #[serde(default)]
+    ui_json: Option<serde_json::Value>,
+}
+
+impl Default for PersistedAppSettings {
+    fn default() -> Self {
+        Self {
+            streaming_quality: default_streaming_quality(),
+            download_quality: default_download_quality_name(),
+            native_lossless_quality: default_native_lossless_quality(),
+            download_location: None,
+            automix_enabled: true,
+            dynamic_analysis: true,
+            automix_performance: default_automix_performance(),
+            crossfade_ms: default_crossfade_ms(),
+            crossfade_style: default_crossfade_style(),
+            skip_silence: false,
+            spatial_enabled: false,
+            dolby_atmos: false,
+            bit_perfect: false,
+            output_precision: default_output_precision(),
+            ui_json: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppSettingsResponse {
+    settings: PersistedAppSettings,
+    effective_download_dir: String,
+    default_download_dir: String,
+}
+
+struct AppSettingsState(RwLock<PersistedAppSettings>);
+
+fn app_settings_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("app_settings.json")
+}
+
+fn load_persisted_app_settings(path: &Path) -> PersistedAppSettings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PersistedAppSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_persisted_app_settings(path: &Path, settings: &PersistedAppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Failed to serialize app settings: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write app settings tmp: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit app settings: {e}"))
+}
+
+fn resolve_effective_downloads_dir(custom: Option<&str>, db: &Database) -> PathBuf {
+    if let Some(raw) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if std::fs::create_dir_all(&candidate).is_ok() {
+            return candidate;
+        }
+    }
+    let fallback = db.downloads_dir();
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn apply_app_settings_to_runtime(
+    settings: &PersistedAppSettings,
+    audio: &AudioEngine,
+    quality: Option<&QualitySettingsState>,
+    analyzer: Option<&TrackAnalyzer>,
+    playback: Option<&PlaybackSettingsState>,
+) {
+    audio.set_skip_silence(settings.skip_silence && !settings.bit_perfect);
+    audio.set_dsp_bypass(settings.bit_perfect);
+    audio.set_spatial_audio(settings.spatial_enabled);
+    let target_mode = if settings.bit_perfect {
+        AudioOutputMode::WasapiExclusive
+    } else {
+        AudioOutputMode::Shared
+    };
+    if audio.output_mode() != target_mode {
+        if let Err(error) = audio.set_output_mode(target_mode) {
+            dev_log!("persisted bit-perfect output mode switch unavailable: {error}");
+        }
+    }
+    if let Some(q) = quality {
+        if let Ok(mut guard) = q.streaming_quality.write() {
+            *guard = AudioQuality::from_name(&settings.streaming_quality);
+        }
+        if let Ok(mut guard) = q.download_quality.write() {
+            *guard = DownloadQuality::from_name(&settings.download_quality);
+        }
+        q.upgrade.on_settings_changed();
+    }
+    if let Some(a) = analyzer {
+        a.set_performance_mode(AutomixPerformanceMode::from_name(&settings.automix_performance));
+    }
+    if let Some(p) = playback {
+        if let Ok(mut guard) = p.0.write() {
+            *guard = PlaybackSettings {
+                automix_enabled: settings.automix_enabled,
+                dynamic_analysis: settings.dynamic_analysis,
+                skip_silence: settings.skip_silence,
+                bit_perfect: settings.bit_perfect,
+                crossfade_ms: settings.crossfade_ms,
+                crossfade_style: settings.crossfade_style.clone(),
+            };
+        }
+    }
+}
+
 #[derive(Default)]
 struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
 
@@ -3305,7 +3476,10 @@ async fn start_download(
             }
         };
         let ext = extension_for_stream(&stream);
-        let downloads_dir = db.downloads_dir();
+        let custom_dir = app
+            .try_state::<AppSettingsState>()
+            .and_then(|s| s.0.read().ok().and_then(|g| g.download_location.clone()));
+        let downloads_dir = resolve_effective_downloads_dir(custom_dir.as_deref(), &db);
         let target: PathBuf =
             downloads_dir.join(format!("{}.{ext}", sanitize_filename(&video_id)));
         let part_path = target.with_extension("part");
@@ -3989,6 +4163,93 @@ fn get_audio_output_policy_status(audio: State<'_, AudioEngine>) -> AudioOutputP
     let src_bits = snap.track.as_ref().map(|t| t.bits_per_sample as u8);
     let out_sr = (snap.output_sample_rate > 0).then_some(snap.output_sample_rate);
     evaluate_output_policy_status(audio.output_mode(), src_sr, src_bits, out_sr)
+}
+
+#[tauri::command]
+fn get_app_settings(
+    state: State<'_, AppSettingsState>,
+    db: State<'_, Database>,
+) -> Result<AppSettingsResponse, String> {
+    let settings = state
+        .0
+        .read()
+        .map_err(|_| "app settings state unavailable".to_owned())?
+        .clone();
+    let effective = resolve_effective_downloads_dir(settings.download_location.as_deref(), &db);
+    Ok(AppSettingsResponse {
+        settings,
+        effective_download_dir: effective.to_string_lossy().into_owned(),
+        default_download_dir: db.downloads_dir().to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+fn save_app_settings(
+    mut settings: PersistedAppSettings,
+    state: State<'_, AppSettingsState>,
+    db: State<'_, Database>,
+    audio: State<'_, AudioEngine>,
+    quality: State<'_, QualitySettingsState>,
+    analyzer: State<'_, std::sync::Arc<TrackAnalyzer>>,
+    playback: State<'_, PlaybackSettingsState>,
+) -> Result<AppSettingsResponse, String> {
+    if let Some(ref raw) = settings.download_location {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            settings.download_location = None;
+        } else {
+            let candidate = PathBuf::from(trimmed);
+            std::fs::create_dir_all(&candidate)
+                .map_err(|e| format!("Invalid download folder '{trimmed}': {e}"))?;
+            settings.download_location = Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    save_persisted_app_settings(&app_settings_path(db.data_dir()), &settings)?;
+    apply_app_settings_to_runtime(
+        &settings,
+        audio.inner(),
+        Some(quality.inner()),
+        Some(analyzer.inner().as_ref()),
+        Some(playback.inner()),
+    );
+    if let Ok(mut guard) = state.0.write() {
+        *guard = settings.clone();
+    }
+    let effective = resolve_effective_downloads_dir(settings.download_location.as_deref(), &db);
+    dev_log!(
+        "IPC save_app_settings quality={} dl={} bit_perfect={} spatial={} dir={}",
+        settings.streaming_quality,
+        settings.download_quality,
+        settings.bit_perfect,
+        settings.spatial_enabled,
+        effective.display()
+    );
+    Ok(AppSettingsResponse {
+        settings,
+        effective_download_dir: effective.to_string_lossy().into_owned(),
+        default_download_dir: db.downloads_dir().to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+fn open_downloads_folder(
+    state: State<'_, AppSettingsState>,
+    db: State<'_, Database>,
+) -> Result<String, String> {
+    let custom = state
+        .0
+        .read()
+        .ok()
+        .and_then(|g| g.download_location.clone());
+    let dir = resolve_effective_downloads_dir(custom.as_deref(), &db);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+    }
+    Ok(dir.to_string_lossy().into_owned())
 }
 
 struct DspProfilesState(RwLock<DspBackup>);
@@ -4859,6 +5120,9 @@ pub fn run() {
             set_audio_output_mode,
             get_spatial_sound_capabilities,
             get_audio_output_policy_status,
+            get_app_settings,
+            save_app_settings,
+            open_downloads_folder,
             get_dsp_profiles,
             set_dsp_device_profile,
             save_eq_preset,
@@ -4982,6 +5246,25 @@ pub fn run() {
             app.manage(flac_cache);
             let dsp_profiles = load_dsp_profiles(&dsp_profiles_path(db.data_dir()));
             app.manage(DspProfilesState(RwLock::new(dsp_profiles)));
+            let persisted_settings = load_persisted_app_settings(&app_settings_path(db.data_dir()));
+            let playback_state = PlaybackSettingsState::default();
+            let quality_state_ref = app.try_state::<QualitySettingsState>();
+            let analyzer_ref = app.try_state::<std::sync::Arc<TrackAnalyzer>>();
+            apply_app_settings_to_runtime(
+                &persisted_settings,
+                &audio,
+                quality_state_ref.as_deref(),
+                analyzer_ref.as_deref().map(|a| a.as_ref()),
+                Some(&playback_state),
+            );
+            dev_log!(
+                "restored persisted app settings (quality={}, dl={}, bit_perfect={}, spatial={})",
+                persisted_settings.streaming_quality,
+                persisted_settings.download_quality,
+                persisted_settings.bit_perfect,
+                persisted_settings.spatial_enabled
+            );
+            app.manage(AppSettingsState(RwLock::new(persisted_settings)));
             app.manage(SleepTimerState::default());
             app.manage(obsidian_providers::NerdStatsState::default());
             let auth_file = auth_bridge::auth_state_path(db.data_dir());
@@ -4989,7 +5272,7 @@ pub fn run() {
             app.manage(QueueState::new(QueueManager::from_saved(saved_queue)));
             app.manage(ActiveDownloads::default());
             app.manage(TransitionScheduler::default());
-            app.manage(PlaybackSettingsState::default());
+            app.manage(playback_state);
             app.manage(audio);
             app.manage(media);
             let mut config = ProviderConfig::default();
