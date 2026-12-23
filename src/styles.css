@@ -5248,9 +5248,9 @@ body {
   border-top: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.obsidian-app[data-glass-mode="liquid_glass"] .glass-card,
-.obsidian-app[data-glass-mode="liquid_glass"] .ps-card,
-.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-right {
+.obsidian-app[data-glass-mode="liquid_glass"] .glass-card:not([data-glass-host]),
+.obsidian-app[data-glass-mode="liquid_glass"] .ps-card:not([data-glass-host]),
+.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-right:not([data-glass-host]) {
   background: linear-gradient(
     145deg,
     rgba(34, 34, 42, 0.48) 0%,
@@ -5265,10 +5265,10 @@ body {
     0 18px 42px rgba(0, 0, 0, 0.48);
 }
 
-.obsidian-app[data-glass-mode="liquid_glass"] .home-ref-chip,
-.obsidian-app[data-glass-mode="liquid_glass"] .np-pill-btn,
-.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-dismiss,
-.obsidian-app[data-glass-mode="liquid_glass"] .dock-chip {
+.obsidian-app[data-glass-mode="liquid_glass"] .home-ref-chip:not([data-glass-host]),
+.obsidian-app[data-glass-mode="liquid_glass"] .np-pill-btn:not([data-glass-host]),
+.obsidian-app[data-glass-mode="liquid_glass"] .np-sheet-dismiss:not([data-glass-host]),
+.obsidian-app[data-glass-mode="liquid_glass"] .dock-chip:not([data-glass-host]) {
   backdrop-filter: blur(18px) saturate(1.6);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.2),
@@ -5279,7 +5279,7 @@ body {
     box-shadow 0.16s ease;
 }
 
-.obsidian-app[data-glass-mode="liquid_glass"] .home-ref-chip:not(.active) {
+.obsidian-app[data-glass-mode="liquid_glass"] .home-ref-chip:not(.active):not([data-glass-host]) {
   background: rgba(255, 255, 255, 0.09);
 }
 

@@ -74,7 +74,7 @@ const BLUR = 3
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
-    'border border-transparent bg-white/(--glass-card-tint) text-neutral-900 backdrop-blur-(--glass-card-blur) backdrop-saturate-150 dark:border-white/45 dark:bg-[#282828]/(--glass-card-tint-dark) dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+    'border border-transparent bg-white/(--glass-card-tint) text-neutral-900 backdrop-blur-(--glass-card-blur) backdrop-saturate-150 dark:border-white/45 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
   tinted: '',
 }
 
@@ -82,6 +82,12 @@ export function GlassCard({ children, material = 'clear', tint, blur = BLUR, liv
   // Rounded unless you bring your own corners: any `rounded-*` class replaces the default
   // (the stylesheet's order, not the class order, would otherwise decide which one wins).
   const corners = /(^|\s)!?rounded-/.test(className) ? '' : 'rounded-[28px]'
+  const darkBg =
+    material === 'clear'
+      ? (optics?.dark?.tintColor ?? DARK.tintColor).toLowerCase() === '#000000'
+        ? 'dark:bg-black/(--glass-card-tint-dark)'
+        : 'dark:bg-[#282828]/(--glass-card-tint-dark)'
+      : ''
   const look = {
     '--glass-card-tint': `${Math.min(1, Math.max(0, tint ?? TINT)) * 100}%`,
     '--glass-card-tint-dark': `${Math.min(1, Math.max(0, tint ?? DARK.tint)) * 100}%`,
@@ -106,7 +112,7 @@ export function GlassCard({ children, material = 'clear', tint, blur = BLUR, liv
     [optics, tint],
   )
   return (
-    <div data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
+    <div data-glass-host="" className={`${corners} ${fallback[material]} ${darkBg} ${className}`} style={{ ...look, ...style }} {...rest}>
       {/* The glass layer must be the host's first child. */}
       <GlassLayer material={material} tint={tint ?? TINT} blur={blur} live={live} swell={false} optics={glass} />
       {/* The drop shadow, under the glass: an outer box-shadow never paints inside its own box. */}

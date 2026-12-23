@@ -109,7 +109,7 @@ const OPTICS: GlassOptics = {
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
-    'border-0 bg-white/70 text-neutral-900 shadow-sm backdrop-blur-md dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+    'border-0 bg-white/70 text-neutral-900 shadow-sm backdrop-blur-md dark:bg-black/75 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
   tinted: '',
 }
 
