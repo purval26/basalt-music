@@ -2457,7 +2457,10 @@ export default function App() {
       <EdgeBeatAura
         active={!nowPlayingOpen && Boolean(effectiveCurrentTrack || snapshot.track)}
         isPlaying={snapshot.state === "playing"}
-        artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? undefined}
+        artworkUrl={
+          resolveArtworkUrl(effectiveCurrentTrack?.thumbnailUrl, effectiveCurrentTrack?.videoId) ??
+          undefined
+        }
         mode={edgeAuraMode}
       />
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { publishArtworkPalette } from "./artworkPalette";
 
 type DynamicBackgroundProps = {
   artworkUrl?: string | null;
@@ -375,6 +376,7 @@ export function DynamicBackground({
         setUseDomFallback(true);
         return;
       }
+      publishArtworkPalette(artworkUrl, blurred);
       const s = glStateRef.current;
       if (!s) return;
       setUseDomFallback(false);

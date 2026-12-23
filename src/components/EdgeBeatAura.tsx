@@ -1,16 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
-
-type RGB = [number, number, number];
+import {
+  DYNAMIC_DEFAULT_PALETTE,
+  extractDynamicArtworkPalette,
+  subscribeArtworkPalette,
+  type ArtworkPalette,
+  type RGB,
+} from "../artworkPalette";
 
 export type EdgeAuraMode = "off" | "subtle" | "vivid" | "extreme";
-
-const DEFAULT_PALETTE: RGB[] = [
-  [255, 79, 216],  // magenta
-  [123, 92, 255],  // electric violet
-  [45, 226, 230],  // cyan
-  [255, 122, 69],  // warm coral
-];
 
 interface Plume {
   side: "bottom" | "left" | "right";
@@ -80,65 +78,6 @@ function createWispyPlumes(): Plume[] {
 
 const WISPY_PLUMES = createWispyPlumes();
 
-function extractPalette(artworkUrl: string | undefined): Promise<RGB[]> {
-  return new Promise((resolve) => {
-    if (!artworkUrl) {
-      resolve(DEFAULT_PALETTE);
-      return;
-    }
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        const size = 14;
-        const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return resolve(DEFAULT_PALETTE);
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-        const candidates: Array<{ rgb: RGB; sat: number }> = [];
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const max = Math.max(r, g, b);
-          const min = Math.min(r, g, b);
-          const sat = max === 0 ? 0 : (max - min) / max;
-          if (max > 45 && sat > 0.2) {
-            candidates.push({ rgb: [r, g, b], sat });
-          }
-        }
-        candidates.sort((a, b) => b.sat - a.sat);
-        if (candidates.length < 4) {
-          resolve(DEFAULT_PALETTE);
-          return;
-        }
-        const boost = ([r, g, b]: RGB): RGB => {
-          const max = Math.max(r, g, b, 1);
-          const scale = Math.min(1.4, 245 / max);
-          return [
-            Math.min(255, Math.round(r * scale)),
-            Math.min(255, Math.round(g * scale)),
-            Math.min(255, Math.round(b * scale)),
-          ];
-        };
-        resolve([
-          boost(candidates[0].rgb),
-          boost(candidates[Math.floor(candidates.length * 0.33)].rgb),
-          boost(candidates[Math.floor(candidates.length * 0.66)].rgb),
-          boost(candidates[candidates.length - 1].rgb),
-        ]);
-      } catch {
-        resolve(DEFAULT_PALETTE);
-      }
-    };
-    img.onerror = () => resolve(DEFAULT_PALETTE);
-    img.src = artworkUrl;
-  });
-}
-
 export interface EdgeBeatAuraProps {
   active: boolean;
   isPlaying: boolean;
@@ -153,7 +92,10 @@ export function EdgeBeatAura({
   mode = "subtle",
 }: EdgeBeatAuraProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const paletteRef = useRef<RGB[]>(DEFAULT_PALETTE);
+  const targetPaletteRef = useRef<ArtworkPalette>(DYNAMIC_DEFAULT_PALETTE);
+  const displayPaletteRef = useRef<ArtworkPalette>(
+    DYNAMIC_DEFAULT_PALETTE.map((c) => [...c] as RGB) as ArtworkPalette,
+  );
   const enabled = mode !== "off" && active && isPlaying;
   const stateRef = useRef({ enabled, mode });
   const liveLevelsRef = useRef<AudioLevels>({ rms: 0, bass: 0, mid: 0, beat: 0 });
@@ -191,13 +133,17 @@ export function EdgeBeatAura({
 
   useEffect(() => {
     let cancelled = false;
-    void extractPalette(artworkUrl).then((colors) => {
+    const unsub = subscribeArtworkPalette(artworkUrl, (colors) => {
+      if (!cancelled) targetPaletteRef.current = colors;
+    });
+    void extractDynamicArtworkPalette(artworkUrl).then((colors) => {
       if (!cancelled) {
-        paletteRef.current = colors;
+        targetPaletteRef.current = colors;
       }
     });
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [artworkUrl]);
 
@@ -276,7 +222,19 @@ export function EdgeBeatAura({
 
       if (level > 0.01 && currentMode !== "off") {
         const t = (now - start) / 1000;
-        const colors = paletteRef.current;
+        const targetColors = targetPaletteRef.current;
+        const disp = displayPaletteRef.current;
+        for (let ci = 0; ci < 4; ci++) {
+          disp[ci][0] += (targetColors[ci][0] - disp[ci][0]) * 0.07;
+          disp[ci][1] += (targetColors[ci][1] - disp[ci][1]) * 0.07;
+          disp[ci][2] += (targetColors[ci][2] - disp[ci][2]) * 0.07;
+        }
+        const colors: ArtworkPalette = [
+          [Math.round(disp[0][0]), Math.round(disp[0][1]), Math.round(disp[0][2])],
+          [Math.round(disp[1][0]), Math.round(disp[1][1]), Math.round(disp[1][2])],
+          [Math.round(disp[2][0]), Math.round(disp[2][1]), Math.round(disp[2][2])],
+          [Math.round(disp[3][0]), Math.round(disp[3][1]), Math.round(disp[3][2])],
+        ];
         const breath = 0.5 + 0.5 * Math.sin(t * 2.1);
         ctx.globalCompositeOperation = "lighter";
 
