@@ -101,6 +101,7 @@ impl NerdStatsSnapshot {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 struct DecodedAudioMeta {
     sample_rate_hz: u32,
     channels: u16,

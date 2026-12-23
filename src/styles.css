@@ -7773,4 +7773,50 @@ input:focus-visible {
   color: rgba(255, 255, 255, 0.72) !important;
 }
 
+/* === M37: DIAGNOSTICS & GITHUB UPDATE CHECKER === */
+
+.obs-diag-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(240, 235, 225, 0.88);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.obs-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.obs-update-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.5px;
+}
+
+.obs-update-row span {
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.obs-update-row strong {
+  color: #f4f2ee;
+  text-align: right;
+}
+
+
 

@@ -4133,7 +4133,324 @@ fn import_dsp_backup_json(
     Ok(decoded)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppBackupPlaylist {
+    name: String,
+    #[serde(default)]
+    is_liked_songs: bool,
+    #[serde(default)]
+    tracks: Vec<TrackInput>,
+}
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppBackupPayload {
+    version: u32,
+    app_version: String,
+    exported_at_ms: u64,
+    #[serde(default)]
+    playlists: Vec<AppBackupPlaylist>,
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
+    #[serde(default)]
+    search_history: Vec<SearchHistoryEntry>,
+    #[serde(default)]
+    dsp_backup_json: Option<String>,
+    #[serde(default)]
+    settings: Option<serde_json::Value>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppBackupImportSummary {
+    playlists_restored: usize,
+    tracks_restored: usize,
+    dsp_restored: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticsReport {
+    app_version: String,
+    os: String,
+    data_dir: String,
+    opus_supported: bool,
+    providers_enabled: Vec<String>,
+    auth: auth_bridge::AuthBridgeStatus,
+    playlist_count: usize,
+    history_count: usize,
+    download_count: usize,
+    flac_cache: FlacCacheStats,
+    output_sample_rate: u32,
+    output_channels: u16,
+    formatted_report: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckResult {
+    current_version: String,
+    latest_version: String,
+    release_name: String,
+    release_notes: String,
+    release_url: String,
+    published_at: String,
+    update_available: bool,
+}
+
+#[tauri::command]
+fn export_app_backup(
+    settings_json: Option<String>,
+    db: State<'_, Database>,
+    profiles: State<'_, DspProfilesState>,
+    audio: State<'_, AudioEngine>,
+) -> Result<String, String> {
+    let playlists = db.get_playlists().map_err(|e| e.to_string())?;
+    let mut backup_playlists = Vec::with_capacity(playlists.len());
+    for pl in playlists {
+        let tracks = db.get_playlist_tracks(pl.id).unwrap_or_default();
+        let track_inputs = tracks
+            .into_iter()
+            .map(|t| TrackInput {
+                video_id: t.video_id,
+                title: t.title,
+                artist: t.artist,
+                thumbnail_url: t.thumbnail_url,
+                source: String::new(),
+            })
+            .collect();
+        backup_playlists.push(AppBackupPlaylist {
+            name: pl.name,
+            is_liked_songs: pl.is_liked_songs,
+            tracks: track_inputs,
+        });
+    }
+    let history = db.get_recent_history(500).unwrap_or_default();
+    let search_history = db.get_search_history(100).unwrap_or_default();
+    let dsp_backup_json = profiles.0.write().ok().and_then(|mut guard| {
+        guard.session_state.apply_jadoo(&audio.jadoo_dsp_settings());
+        encode_dsp_backup(&guard.session_state, &guard.eq_presets).ok()
+    });
+    let settings = settings_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let exported_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = AppBackupPayload {
+        version: 2,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        exported_at_ms,
+        playlists: backup_playlists,
+        history,
+        search_history,
+        dsp_backup_json,
+        settings,
+    };
+    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_app_backup(
+    raw: String,
+    db: State<'_, Database>,
+    profiles: State<'_, DspProfilesState>,
+) -> Result<AppBackupImportSummary, String> {
+    let parsed: AppBackupPayload =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    let existing = db.get_playlists().unwrap_or_default();
+    let mut playlists_restored = 0usize;
+    let mut tracks_restored = 0usize;
+    for pl in parsed.playlists {
+        let target_id = if pl.is_liked_songs {
+            existing
+                .iter()
+                .find(|p| p.is_liked_songs)
+                .map(|p| p.id)
+        } else {
+            existing
+                .iter()
+                .find(|p| !p.is_liked_songs && p.name.eq_ignore_ascii_case(&pl.name))
+                .map(|p| p.id)
+        };
+        let playlist_id = match target_id {
+            Some(id) => id,
+            None => {
+                if pl.name.trim().is_empty() {
+                    continue;
+                }
+                db.create_playlist(&pl.name).map_err(|e| e.to_string())?.id
+            }
+        };
+        playlists_restored += 1;
+        for track in pl.tracks {
+            if db.add_track_to_playlist(playlist_id, &track).is_ok() {
+                tracks_restored += 1;
+            }
+        }
+    }
+    let mut dsp_restored = false;
+    if let Some(dsp_raw) = parsed.dsp_backup_json {
+        if let Ok(decoded) = decode_dsp_backup(&dsp_raw) {
+            if let Ok(mut guard) = profiles.0.write() {
+                *guard = decoded;
+                let _ = save_dsp_profiles(&dsp_profiles_path(db.data_dir()), &guard);
+                dsp_restored = true;
+            }
+        }
+    }
+    Ok(AppBackupImportSummary {
+        playlists_restored,
+        tracks_restored,
+        dsp_restored,
+    })
+}
+
+#[tauri::command]
+fn get_diagnostics_report(
+    db: State<'_, Database>,
+    providers: State<'_, ProviderState>,
+    auth: State<'_, auth_bridge::AuthBridgeState>,
+    cache: State<'_, FlacCacheManager>,
+    audio: State<'_, AudioEngine>,
+) -> Result<DiagnosticsReport, String> {
+    let cfg = providers.config.read().ok().map(|c| c.clone());
+    let mut providers_enabled = Vec::new();
+    let mono_ready = cfg
+        .as_ref()
+        .and_then(|c| c.monochrome_session.as_ref())
+        .is_some_and(|s| !s.trim().is_empty());
+    if let Some(ref c) = cfg {
+        if c.enable_monochrome {
+            providers_enabled.push("Monochrome".to_owned());
+        }
+        if c.enable_jiosaavn {
+            providers_enabled.push("JioSaavn".to_owned());
+        }
+        if c.enable_youtube {
+            providers_enabled.push("YouTube".to_owned());
+        }
+        if c.addon_url.as_ref().is_some_and(|u| !u.trim().is_empty()) {
+            providers_enabled.push("Custom Addon".to_owned());
+        }
+    }
+    let auth_status = auth.status(mono_ready);
+    let playlist_count = db.get_playlists().map(|v| v.len()).unwrap_or(0);
+    let history_count = db.get_recent_history(1000).map(|v| v.len()).unwrap_or(0);
+    let download_count = db.list_downloads().map(|v| v.len()).unwrap_or(0);
+    let flac_cache = cache.stats();
+    let snap = audio.snapshot();
+    let app_version = env!("CARGO_PKG_VERSION").to_owned();
+    let os = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
+    let data_dir = db.data_dir().display().to_string();
+    let opus_supported = is_opus_decoder_available();
+    let formatted_report = format!(
+        "Obsidian Music Desktop Diagnostics\n\
+         Version: v{app_version}\n\
+         OS / Arch: {os}\n\
+         Data Dir: {data_dir}\n\
+         Opus Decoder: {}\n\
+         Audio Output: {} Hz / {} ch\n\
+         Enabled Providers: {}\n\
+         Auth: Monochrome={} | YouTube={} | Spotify Canvas={}\n\
+         Library: {} playlists | {} history entries | {} downloads\n\
+         FLAC Cache: {} entries ({} bytes)",
+        if opus_supported { "Available" } else { "Unavailable" },
+        snap.output_sample_rate,
+        snap.output_channels,
+        if providers_enabled.is_empty() { "None".to_owned() } else { providers_enabled.join(", ") },
+        auth_status.monochrome_session_ready,
+        auth_status.youtube_logged_in,
+        auth_status.spotify_token_ready,
+        playlist_count,
+        history_count,
+        download_count,
+        flac_cache.entry_count,
+        flac_cache.total_bytes,
+    );
+    Ok(DiagnosticsReport {
+        app_version,
+        os,
+        data_dir,
+        opus_supported,
+        providers_enabled,
+        auth: auth_status,
+        playlist_count,
+        history_count,
+        download_count,
+        flac_cache,
+        output_sample_rate: snap.output_sample_rate,
+        output_channels: snap.output_channels,
+        formatted_report,
+    })
+}
+
+#[tauri::command]
+async fn check_github_update() -> Result<UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    let client = shared_http_client();
+    let resp = client
+        .get("https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/update.json")
+        .header("User-Agent", format!("Obsidian-Music-Desktop/{current_version}"))
+        .send()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Update manifest returned HTTP {}", resp.status()));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse update manifest: {e}"))?;
+    let latest_version = body
+        .get("versionName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .trim_start_matches('v')
+        .to_owned();
+    let published_at = body
+        .get("releaseDate")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let release_url = body
+        .get("downloadUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/update.json")
+        .to_owned();
+    let mut notes = Vec::new();
+    if let Some(items) = body.get("changelog").and_then(|v| v.as_array()) {
+        for item in items {
+            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !title.is_empty() {
+                if desc.is_empty() {
+                    notes.push(format!("• {title}"));
+                } else {
+                    notes.push(format!("• {title}: {desc}"));
+                }
+            }
+        }
+    }
+    if let Some(extra) = body.get("additionalNotes").and_then(|v| v.as_str()) {
+        if !extra.trim().is_empty() {
+            notes.push(extra.trim().to_owned());
+        }
+    }
+    let release_notes = notes.join("\n\n");
+    let update_available = latest_version != "unknown" && latest_version != current_version;
+    Ok(UpdateCheckResult {
+        current_version,
+        latest_version: latest_version.clone(),
+        release_name: format!("Obsidian v{latest_version}"),
+        release_notes,
+        release_url,
+        published_at,
+        update_available,
+    })
+}
 
 #[tauri::command]
 fn is_opus_supported() -> bool {
@@ -4548,6 +4865,10 @@ pub fn run() {
             delete_eq_preset,
             export_dsp_backup_json,
             import_dsp_backup_json,
+            export_app_backup,
+            import_app_backup,
+            get_diagnostics_report,
+            check_github_update,
             get_sleep_timer_status,
             get_nerd_stats,
             set_sleep_timer,

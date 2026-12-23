@@ -2100,30 +2100,31 @@ export default function App() {
                 onOpenEqualizer={() => setActiveNav("audio")}
                 onOpenSources={() => setActiveNav("sources")}
                 onExportBackup={() => {
-                  const payload = {
-                    version: 1,
-                    exportedAt: new Date().toISOString(),
-                    settings: (() => {
-                      try { return JSON.parse(localStorage.getItem("obsidian.settings.v1") || "{}"); } catch { return {}; }
-                    })(),
-                    playlists,
-                    history,
-                  };
-                  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = "obsidian-backup.json";
-                  a.click();
-                  URL.revokeObjectURL(url);
+                  const settingsJson = localStorage.getItem("obsidian.settings.v1");
+                  void invoke<string>("export_app_backup", { settingsJson })
+                    .then((jsonText) => {
+                      const blob = new Blob([jsonText], { type: "application/json" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `obsidian-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    })
+                    .catch((e) => setCommandError(`Export failed: ${String(e)}`));
                 }}
                 onImportBackup={(file) => {
-                  file.text().then((raw) => {
-                    const parsed = JSON.parse(raw);
-                    if (parsed?.settings) {
-                      localStorage.setItem("obsidian.settings.v1", JSON.stringify(parsed.settings));
-                    }
-                  }).catch((e) => setCommandError(`Import failed: ${String(e)}`));
+                  file
+                    .text()
+                    .then(async (raw) => {
+                      const parsed = JSON.parse(raw);
+                      if (parsed?.settings) {
+                        localStorage.setItem("obsidian.settings.v1", JSON.stringify(parsed.settings));
+                      }
+                      await invoke("import_app_backup", { raw });
+                      await refreshLibrary();
+                    })
+                    .catch((e) => setCommandError(`Import failed: ${String(e)}`));
                 }}
               />
             </section>

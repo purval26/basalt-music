@@ -479,9 +479,38 @@ export function ProfileSettingsView({
     | "translation_language"
     | "spotify_canvas"
     | "monochrome_verify"
+    | "diagnostics"
     | "update"
     | "about"
   >(null);
+  type DiagnosticsSnapshot = {
+    appVersion: string;
+    os: string;
+    dataDir: string;
+    opusSupported: boolean;
+    providersEnabled: string[];
+    playlistCount: number;
+    historyCount: number;
+    downloadCount: number;
+    outputSampleRate: number;
+    outputChannels: number;
+    formattedReport: string;
+  };
+  type UpdateCheckSnapshot = {
+    currentVersion: string;
+    latestVersion: string;
+    releaseName: string;
+    releaseNotes: string;
+    releaseUrl: string;
+    publishedAt: string;
+    updateAvailable: boolean;
+  };
+  const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsSnapshot | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckSnapshot | null>(null);
+  const [updateLoading, setUpdateLoading] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [monochromeChallengeError, setMonochromeChallengeError] = useState<string | null>(null);
   const [monochromeChallengeInteractive, setMonochromeChallengeInteractive] = useState(false);
   const [monochromeRetryKey, setMonochromeRetryKey] = useState(0);
@@ -518,6 +547,29 @@ export function ProfileSettingsView({
   useEffect(() => {
     refreshAuthStatus();
   }, [activeSubPage]);
+
+  const runDiagnosticsCheck = () => {
+    setDiagnosticsLoading(true);
+    setDiagnosticsError(null);
+    void invoke<DiagnosticsSnapshot>("get_diagnostics_report")
+      .then(setDiagnosticsReport)
+      .catch((err) => setDiagnosticsError(String(err)))
+      .finally(() => setDiagnosticsLoading(false));
+  };
+
+  const runUpdateCheck = () => {
+    setUpdateLoading(true);
+    setUpdateError(null);
+    void invoke<UpdateCheckSnapshot>("check_github_update")
+      .then(setUpdateResult)
+      .catch((err) => setUpdateError(String(err)))
+      .finally(() => setUpdateLoading(false));
+  };
+
+  useEffect(() => {
+    if (openModal === "diagnostics") runDiagnosticsCheck();
+    if (openModal === "update") runUpdateCheck();
+  }, [openModal]);
 
   // Listen for https://monochrome.st/challenge postMessage events inside the embedded iframe
   // (mirrors Android ProfileScreen.kt:1855-1866).
@@ -845,8 +897,15 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
+                  title="Diagnostics & System Report"
+                  subtitle="Inspect audio engine, providers, cache, and copy a debug report"
+                  actionLabel="Inspect"
+                  onClick={() => setOpenModal("diagnostics")}
+                />
+                <ActionRow
+                  glassMode={glassMode}
                   title="Check Update"
-                  subtitle="Check for the latest features & updates"
+                  subtitle="Check GitHub releases for the latest version"
                   actionLabel="Check"
                   onClick={() => setOpenModal("update")}
                 />
@@ -1356,9 +1415,11 @@ export function ProfileSettingsView({
                   ? "Spotify Canvas"
                   : openModal === "monochrome_verify"
                     ? "Verify Native Lossless"
-                    : openModal === "update"
-                      ? "Check Update"
-                      : "About Obsidian Desktop"}
+                    : openModal === "diagnostics"
+                      ? "System Diagnostics"
+                      : openModal === "update"
+                        ? "Check Update"
+                        : "About Obsidian Desktop"}
           </GlassDialogTitle>
           <GlassDialogDescription>
             {openModal === "lyrics_sources"
@@ -1369,9 +1430,11 @@ export function ProfileSettingsView({
                   ? "Paste your Spotify sp_dc cookie to enable looping Canvas video artwork. Regular playback does not need this."
                   : openModal === "monochrome_verify"
                     ? "Complete the quick check below to activate your Native Lossless session."
-                    : openModal === "update"
-                      ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
-                      : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
+                    : openModal === "diagnostics"
+                      ? "Live engine, provider, auth, and storage snapshot."
+                      : openModal === "update"
+                        ? "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."
+                        : "Native Rust & Tauri v2 desktop port of Obsidian-Music."}
           </GlassDialogDescription>
 
           {openModal === "monochrome_verify" && (
@@ -1650,10 +1713,92 @@ export function ProfileSettingsView({
             );
           })()}
 
+          {openModal === "diagnostics" && (
+            <div className="mt-3 flex flex-col gap-3">
+              {diagnosticsLoading && (
+                <p className="text-sm text-neutral-300">Collecting live diagnostics…</p>
+              )}
+              {diagnosticsError && (
+                <p className="text-sm text-red-400">{diagnosticsError}</p>
+              )}
+              {diagnosticsReport && (
+                <>
+                  <pre className="obs-diag-pre">{diagnosticsReport.formattedReport}</pre>
+                  <div className="flex items-center gap-2">
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(diagnosticsReport.formattedReport)
+                          .then(() => showToast("Diagnostics copied to clipboard"));
+                      }}
+                    >
+                      Copy Report
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => {
+                        const blob = new Blob([diagnosticsReport.formattedReport], { type: "text/plain" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `obsidian-diagnostics-${new Date().toISOString().slice(0, 10)}.txt`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      Save .txt
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton size="sm" onClick={runDiagnosticsCheck}>
+                      Refresh
+                    </ObsidianGlassButton>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {openModal === "update" && (
-            <p className="mt-2 text-sm text-neutral-300">
-              Auto-updater channel integration is queued for the release milestone.
-            </p>
+            <div className="mt-3 flex flex-col gap-3">
+              {updateLoading && (
+                <p className="text-sm text-neutral-300">Checking GitHub releases…</p>
+              )}
+              {updateError && (
+                <p className="text-sm text-red-400">{updateError}</p>
+              )}
+              {updateResult && (
+                <div className="obs-update-card">
+                  <div className="obs-update-row">
+                    <span>Desktop Version</span>
+                    <strong>v{updateResult.currentVersion}</strong>
+                  </div>
+                  <div className="obs-update-row">
+                    <span>Latest Upstream Release</span>
+                    <strong>v{updateResult.latestVersion} ({updateResult.releaseName})</strong>
+                  </div>
+                  {updateResult.publishedAt && (
+                    <div className="obs-update-row">
+                      <span>Published</span>
+                      <strong>{updateResult.publishedAt.slice(0, 10)}</strong>
+                    </div>
+                  )}
+                  {updateResult.releaseNotes && (
+                    <pre className="obs-diag-pre">{updateResult.releaseNotes}</pre>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => window.open(updateResult.releaseUrl, "_blank", "noopener,noreferrer")}
+                    >
+                      View Release on GitHub ↗
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton size="sm" onClick={runUpdateCheck}>
+                      Re-check
+                    </ObsidianGlassButton>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {openModal === "about" && (
