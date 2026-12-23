@@ -767,6 +767,12 @@ impl MusicProvider for AddonProvider {
                         .or(x["thumbnail"].as_str())
                         .map(str::to_owned),
                     item_type: Some("song".into()),
+                    isrc: x["isrc"]
+                        .as_str()
+                        .or_else(|| x["ISRC"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                     ..Default::default()
                 })
             })

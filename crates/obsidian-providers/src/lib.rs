@@ -1,3 +1,4 @@
+pub mod matcher;
 pub mod remote_tester;
 pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_server, test_smb, test_webdav};
 pub mod nerd_stats;
@@ -105,6 +106,8 @@ pub struct TrackCandidate {
     pub album_id: Option<String>,
     #[serde(default)]
     pub artist_id: Option<String>,
+    #[serde(default)]
+    pub isrc: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -202,6 +205,7 @@ impl Default for TrackCandidate {
             item_type: None,
             album_id: None,
             artist_id: None,
+            isrc: None,
         }
     }
 }
@@ -740,33 +744,10 @@ fn dedupe_by_id(items: Vec<TrackCandidate>) -> Vec<TrackCandidate> {
     out
 }
 
-const ALTERED_RECORDING_KEYWORDS: &[&str] = &[
-    "remix", "mix", "live", "acoustic", "instrumental", "karaoke",
-    "slowed", "reverb", "speed", "sped", "unplugged",
-    "orchestral", "cover", "covers", "tribute", "parody",
-    "remake", "mashup", "lofi", "lo-fi", "flip", "rework",
-    "session", "dance", "club", "bass boosted", "8d",
-];
-
-pub fn extract_altered_versions(title: &str) -> std::collections::BTreeSet<&'static str> {
-    let norm = fold_match_text(title);
-    let tokens: std::collections::HashSet<&str> = norm.split_whitespace().collect();
-    let raw_low = title.to_lowercase();
-    let mut found = std::collections::BTreeSet::new();
-    for &kw in ALTERED_RECORDING_KEYWORDS {
-        if kw.contains(' ') || kw.contains('-') {
-            if raw_low.contains(kw) || norm.contains(&kw.replace('-', " ")) {
-                found.insert(kw);
-            }
-        } else if tokens.contains(kw) {
-            found.insert(kw);
-        }
-    }
-    found
-}
+pub use matcher::extract_altered_versions;
 
 pub fn has_altered_version_mismatch(query: &str, title: &str) -> bool {
-    extract_altered_versions(query) != extract_altered_versions(title)
+    matcher::extract_altered_versions(query) != matcher::extract_altered_versions(title)
 }
 
 impl SourceResolver {
@@ -1544,24 +1525,18 @@ impl SourceResolver {
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
         let query_list = build_sibling_queries(&candidate.title, &candidate.artist);
-        let expected = fold_match_text(&candidate.title);
-        let target_altered = extract_altered_versions(&candidate.title);
-        let artist_hint = fold_match_text(&candidate.artist);
-        let primary_artist_hint = fold_match_text(extract_primary_artist(&candidate.artist));
-        let has_artist_hint = !artist_hint.is_empty() && artist_hint != "youtube";
-        let expected_duration_ms = candidate.duration_ms;
-        let mut siblings = vec![candidate.clone()];
+        let mut siblings: Vec<(TrackCandidate, i32)> = vec![(candidate.clone(), 10_000)];
         if direct_youtube_only {
             if let Some(vid) = candidate.video_id.as_deref().filter(|s| !s.is_empty()) {
                 let mut yt_candidate = candidate.clone();
                 yt_candidate.source_kind = SourceKind::YouTube;
                 yt_candidate.provider_id = vid.to_owned();
                 yt_candidate.id = vid.to_owned();
-                siblings = vec![yt_candidate];
+                siblings = vec![(yt_candidate, 10_000)];
             } else {
-                siblings.retain(|item| item.source_kind == SourceKind::YouTube);
+                siblings.retain(|(item, _)| item.source_kind == SourceKind::YouTube);
                 if siblings.is_empty() {
-                    siblings.push(candidate.clone());
+                    siblings.push((candidate.clone(), 10_000));
                 }
             }
         }
@@ -1572,15 +1547,15 @@ impl SourceResolver {
             if !direct_youtube_only && !quality.permits(provider.kind()) {
                 continue;
             }
-            let mut matched_for_provider = Vec::new();
+            let mut matched_for_provider: Vec<(TrackCandidate, i32)> = Vec::new();
             let mut last_total = 0usize;
             for query in &query_list {
                 match provider.search(query).await {
                     Ok(matches) => {
                         last_total = matches.len();
-                        let matched: Vec<TrackCandidate> = matches
+                        let mut scored: Vec<(TrackCandidate, i32)> = matches
                             .into_iter()
-                            .filter(|item| {
+                            .filter_map(|item| {
                                 // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
                                 if item.source_kind == SourceKind::YouTube {
                                     let pid = if item.provider_id.is_empty() {
@@ -1593,37 +1568,16 @@ impl SourceResolver {
                                             ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
                                         })
                                     {
-                                        return false;
+                                        return None;
                                     }
                                 }
-                                if !titles_match(&item.title, &expected) {
-                                    return false;
-                                }
-                                if extract_altered_versions(&item.title) != target_altered {
-                                    return false;
-                                }
-                                if expected_duration_ms > 0 && item.duration_ms > 0 {
-                                    let diff = item.duration_ms.abs_diff(expected_duration_ms);
-                                    if diff > 15_000 {
-                                        return false;
-                                    }
-                                }
-                                if !has_artist_hint {
-                                    return true;
-                                }
-                                let item_artist = fold_match_text(&item.artist);
-                                if item_artist.is_empty() || item_artist == "youtube" {
-                                    return true;
-                                }
-                                item_artist.contains(&artist_hint)
-                                    || artist_hint.contains(&item_artist)
-                                    || (!primary_artist_hint.is_empty()
-                                        && (item_artist.contains(&primary_artist_hint)
-                                            || primary_artist_hint.contains(&item_artist)))
+                                let score = matcher::score_candidate(&item, candidate)?;
+                                Some((item, score))
                             })
                             .collect();
-                        if !matched.is_empty() {
-                            matched_for_provider = matched;
+                        scored.sort_by(|a, b| b.1.cmp(&a.1));
+                        if !scored.is_empty() {
+                            matched_for_provider = scored;
                             break;
                         }
                     }
@@ -1645,7 +1599,7 @@ impl SourceResolver {
             siblings.extend(matched_for_provider);
         }
         let mut seen_siblings = std::collections::HashSet::<(SourceKind, String)>::new();
-        siblings.retain(|item| {
+        siblings.retain(|(item, _)| {
             let key = item
                 .video_id
                 .as_deref()
@@ -1655,7 +1609,12 @@ impl SourceResolver {
                 .to_owned();
             seen_siblings.insert((item.source_kind, key))
         });
-        siblings.sort_by_key(|item| source_rank(item.source_kind));
+        siblings.sort_by(|(a, sa), (b, sb)| {
+            source_rank(a.source_kind)
+                .cmp(&source_rank(b.source_kind))
+                .then_with(|| sb.cmp(sa))
+        });
+        let siblings: Vec<TrackCandidate> = siblings.into_iter().map(|(item, _)| item).collect();
         crate::dev_log!("resolve siblings queued: count={}", siblings.len());
         let mut best: Option<ResolvedStream> = None;
         let mut auth_blocked = std::collections::HashSet::<SourceKind>::new();
@@ -1926,6 +1885,7 @@ mod tests {
             item_type: Some("song".into()),
             album_id: None,
             artist_id: None,
+            isrc: None,
         };
         let remix = TrackCandidate {
             id: "m1".into(),
@@ -1942,6 +1902,7 @@ mod tests {
             item_type: Some("song".into()),
             album_id: None,
             artist_id: None,
+            isrc: None,
         };
         assert!(has_altered_version_mismatch(&target.title, &remix.title));
     }

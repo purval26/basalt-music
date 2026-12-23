@@ -1641,6 +1641,7 @@ fn collect_radio_panel_items(
                             item_type: Some("song".into()),
                             artist_id: None,
                             album_id: None,
+                            isrc: None,
                         });
                     }
                 }

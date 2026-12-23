@@ -488,6 +488,7 @@ mod tests {
             item_type: Some(item_type.into()),
             album_id: album_id.map(str::to_string),
             artist_id: None,
+            isrc: None,
         }
     }
 

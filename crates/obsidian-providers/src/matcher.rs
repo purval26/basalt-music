@@ -1,0 +1,700 @@
+use std::collections::{BTreeSet, HashSet};
+
+use crate::{AudioQualityTier, TrackCandidate};
+
+pub const DURATION_LIMIT_SEC: u64 = 40;
+pub const VIDEO_DURATION_LIMIT_SEC: u64 = 75;
+pub const AUDIO_DURATION_SLACK_SEC: u64 = 35;
+
+pub const KNOWN_DISTRIBUTOR_LABELS: &[&str] = &[
+    "t-series", "tseries", "zee music", "zeemusic", "sony music", "sonymusic",
+    "yrf", "yash raj", "yashraj", "tips official", "tips music", "tipsofficial", "tipsmusic",
+    "speed records", "speedrecords", "saregama", "aditya music", "adityamusic",
+    "lahari music", "laharimusic", "geet mp3", "geetmp3", "desire music", "white hill",
+    "whitehill", "eros now", "erosnow", "shemaroo", "venus", "ishtar", "pen movies",
+    "pen music", "think music", "thinkmusic", "anand audio", "anandaudio", "muzik247",
+    "manorama music", "sathyam videos", "divo", "times music", "timesmusic",
+    "universal music", "universalmusic", "warner music", "warnermusic", "svf",
+    "junglee music", "jungleemusic", "desi music factory", "vyrl", "jjust music",
+    "filmi gaane", "filmigaane", "bollywood classics", "bollywoodclassics",
+    "goldmines", "ultra bollywood", "ultramusic", "rajshri", "worldwide records", "wave music",
+];
+
+pub const VERSION_KEYWORDS: &[&str] = &[
+    "remix", "mix", "live", "acoustic", "instrumental", "karaoke",
+    "slowed", "reverb", "speed", "sped", "edit", "unplugged",
+    "orchestral", "extended", "clean", "radio", "cover", "covers",
+    "tribute", "parody", "remake", "mashup", "lofi", "lo-fi",
+    "flip", "rework", "session", "dance", "club", "bass boosted", "8d",
+];
+
+pub const ALTERED_RECORDING_KEYWORDS: &[&str] = &[
+    "remix", "mix", "live", "acoustic", "instrumental", "karaoke",
+    "slowed", "reverb", "speed", "sped", "unplugged",
+    "orchestral", "cover", "covers", "tribute", "parody",
+    "remake", "mashup", "lofi", "lo-fi", "flip", "rework",
+    "session", "dance", "club", "bass boosted", "8d",
+];
+
+const STRIP_KEYWORDS: &[&str] = &[
+    "official", "audio", "video", "music", "lyric", "lyrics", "hd", "4k", "hq", "full",
+];
+
+pub fn has_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x309F   // Hiragana
+                | 0x30A0..=0x30FF // Katakana
+                | 0x3400..=0x4DBF // CJK Unified Ext A
+                | 0x4E00..=0x9FFF // CJK Unified
+                | 0xAC00..=0xD7AF // Hangul Syllables
+                | 0x1100..=0x11FF // Hangul Jamo
+                | 0xF900..=0xFAFF // CJK Compatibility
+        )
+    })
+}
+
+pub fn has_cyrillic(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0400..=0x04FF | 0x0500..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F
+        )
+    })
+}
+
+pub fn normalize_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut last_space = true;
+    for ch in input.trim().replace('_', " ").to_lowercase().chars() {
+        let folded = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'ď' | 'đ' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'į' => 'i',
+            'ł' => 'l',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+            'ř' => 'r',
+            'ś' | 'š' | 'ş' => 's',
+            'ť' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            '\'' | '\u{2019}' | '\u{02BC}' | '`' => continue,
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        if folded == ' ' {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(folded);
+            last_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn alphanumeric_only(s: &str) -> String {
+    normalize_text(s)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+pub fn is_distributor_label(artist: &str) -> bool {
+    let alpha = alphanumeric_only(artist);
+    if alpha.is_empty() {
+        return false;
+    }
+    KNOWN_DISTRIBUTOR_LABELS.iter().any(|label| {
+        let la: String = label.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        alpha == la || alpha.contains(&la)
+    }) || alpha.ends_with("vevo")
+        || alpha.ends_with("records")
+        || alpha.ends_with("official")
+        || alpha.ends_with("company")
+}
+
+fn strip_bracketed_video_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let open = chars[i];
+        let close = match open {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            _ => None,
+        };
+        if let Some(close_ch) = close {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close_ch) {
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let il = inner.trim().to_ascii_lowercase();
+                let is_noise = il.starts_with("official")
+                    || il.starts_with("lyric")
+                    || il.starts_with("full ")
+                    || il.starts_with("with ")
+                    || il.starts_with("feat")
+                    || il.starts_with("ft.")
+                    || il.starts_with("ft ")
+                    || il.starts_with("from ")
+                    || matches!(
+                        il.as_str(),
+                        "video"
+                            | "audio"
+                            | "hd"
+                            | "4k"
+                            | "hq"
+                            | "visualizer"
+                            | "remaster"
+                            | "remastered"
+                            | "extended"
+                            | "deluxe"
+                            | "deluxe edition"
+                            | "deluxe version"
+                            | "bonus track"
+                            | "radio edit"
+                            | "single version"
+                            | "original mix"
+                    );
+                if is_noise {
+                    out.push(' ');
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(open);
+        i += 1;
+    }
+    out
+}
+
+fn strip_trailing_remaster_dash(input: &str) -> String {
+    for sep in [" - ", " – ", " — "] {
+        if let Some(pos) = input.rfind(sep) {
+            let tail = input[pos + sep.len()..].trim().to_ascii_lowercase();
+            let is_remaster = tail.contains("remaster")
+                || tail == "radio edit"
+                || tail == "single version"
+                || tail == "original mix"
+                || (tail.ends_with(" mix") && tail.chars().take(4).all(|c| c.is_ascii_digit()));
+            if is_remaster && pos > 0 {
+                return input[..pos].trim().to_owned();
+            }
+        }
+    }
+    input.to_owned()
+}
+
+pub fn clean_title(title: &str, artist: &str) -> String {
+    let t = strip_trailing_remaster_dash(&strip_bracketed_video_tags(&title.replace('_', " ")));
+    let first_section = t
+        .split(|c| matches!(c, '|' | '•' | '·' | '/'))
+        .next()
+        .map(str::trim)
+        .unwrap_or(&t);
+
+    let dash_parts: Vec<&str> = first_section
+        .split(" - ")
+        .flat_map(|p| p.split(" – "))
+        .flat_map(|p| p.split(" — "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let candidate_title = if dash_parts.len() == 2 {
+        let p0 = dash_parts[0];
+        let p1 = dash_parts[1];
+        let a_norm = normalize_text(artist);
+        let p0_norm = normalize_text(p0);
+        let p1_norm = normalize_text(p1);
+        if !a_norm.is_empty()
+            && (p0_norm == a_norm || p0_norm.contains(&a_norm) || a_norm.contains(&p0_norm))
+        {
+            p1
+        } else if !a_norm.is_empty()
+            && (p1_norm == a_norm || p1_norm.contains(&a_norm) || a_norm.contains(&p1_norm))
+        {
+            p0
+        } else {
+            p0
+        }
+    } else {
+        first_section
+    };
+
+    let lower = candidate_title.to_lowercase();
+    let stripped = lower
+        .replace("subtitulado al espanol", " ")
+        .replace("subtitulado al español", " ")
+        .replace("subtitulado en espanol", " ")
+        .replace("subtitulado en español", " ")
+        .replace("subtitulada al espanol", " ")
+        .replace("subtitulada en espanol", " ")
+        .replace("traducida al espanol", " ")
+        .replace("traducido al espanol", " ")
+        .replace("con letra", " ")
+        .replace("sub. espanol", " ")
+        .replace("sub espanol", " ")
+        .replace("full song", " ");
+
+    let cleaned = stripped
+        .split_whitespace()
+        .filter(|w| !matches!(*w, "song" | "lyrical"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if cleaned.is_empty() {
+        title.trim().to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn is_initials_prefix(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 12 {
+        return false;
+    }
+    let mut letter_count = 0usize;
+    let mut dot_count = 0usize;
+    for c in trimmed.chars() {
+        if c.is_ascii_alphabetic() {
+            letter_count += 1;
+        } else if c == '.' {
+            dot_count += 1;
+        } else if !c.is_whitespace() {
+            return false;
+        }
+    }
+    dot_count >= 1 && dot_count <= 4 && letter_count >= 1 && letter_count <= 5
+}
+
+fn strip_topic_suffix(artist: &str) -> String {
+    let s = artist.replace('_', " ");
+    let low = s.to_ascii_lowercase();
+    if let Some(pos) = low.rfind("- topic") {
+        let head = s[..pos].trim();
+        if !head.is_empty() {
+            return head.to_owned();
+        }
+    }
+    s
+}
+
+fn split_artists(artist: &str) -> Vec<String> {
+    let cleaned = strip_topic_suffix(artist);
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut chars = cleaned.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, ',' | ';' | '&' | '/' | '•' | '|') {
+            let p = current.trim().to_owned();
+            if !p.is_empty() {
+                parts.push(p);
+            }
+            current.clear();
+        } else {
+            current.push(c);
+        }
+    }
+    let p = current.trim().to_owned();
+    if !p.is_empty() {
+        parts.push(p);
+    }
+
+    let mut out = Vec::new();
+    for seg in parts {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let mut buf = Vec::new();
+        for w in words {
+            let wl = w.to_ascii_lowercase();
+            if matches!(wl.as_str(), "feat" | "feat." | "ft" | "ft." | "featuring" | "with" | "and" | "x") {
+                if !buf.is_empty() {
+                    out.push(buf.join(" "));
+                    buf.clear();
+                }
+            } else {
+                buf.push(w);
+            }
+        }
+        if !buf.is_empty() {
+            out.push(buf.join(" "));
+        }
+    }
+    out
+}
+
+pub fn primary_artist(artist: &str) -> String {
+    let parts = split_artists(artist);
+    if parts.is_empty() {
+        return String::new();
+    }
+    let merged = if parts.len() > 1 && is_initials_prefix(&parts[0]) {
+        format!("{} {}", parts[0], parts[1])
+    } else {
+        parts[0].clone()
+    };
+    merged.trim().trim_end_matches('.').to_owned()
+}
+
+pub fn artist_names(artist: &str) -> HashSet<String> {
+    split_artists(artist)
+        .into_iter()
+        .map(|s| normalize_text(&s))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn same_artist(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let aa = alphanumeric_only(a);
+    let ba = alphanumeric_only(b);
+    if aa.is_empty() || ba.is_empty() {
+        return false;
+    }
+    if aa == ba {
+        return true;
+    }
+    if aa.len() > 3 && ba.len() > 3 && (aa.contains(&ba) || ba.contains(&aa)) {
+        return true;
+    }
+    a.len() > 3 && b.len() > 3 && (a.contains(b) || b.contains(a))
+}
+
+pub fn artist_score(wanted: &str, got: &str) -> Option<i32> {
+    let want = artist_names(wanted);
+    let have = artist_names(got);
+    if want.is_empty() || have.is_empty() {
+        return Some(0);
+    }
+    let overlap = want
+        .iter()
+        .filter(|w| have.iter().any(|h| same_artist(w, h)))
+        .count();
+    if overlap > 0 {
+        Some((overlap as i32) * 100)
+    } else {
+        None
+    }
+}
+
+pub struct TitleParts {
+    pub words: Vec<String>,
+    pub versions: BTreeSet<&'static str>,
+}
+
+impl TitleParts {
+    pub fn core(&self) -> String {
+        self.words.join(" ")
+    }
+}
+
+pub fn parse_title(title: &str) -> TitleParts {
+    let norm = normalize_text(title);
+    let mut words = Vec::new();
+    let mut versions = BTreeSet::new();
+    for token in norm.split_whitespace() {
+        if let Some(&v) = VERSION_KEYWORDS.iter().find(|&&kw| kw == token) {
+            versions.insert(v);
+        } else if !STRIP_KEYWORDS.contains(&token) {
+            words.push(token.to_owned());
+        }
+    }
+    let raw_low = title.to_lowercase();
+    for &kw in VERSION_KEYWORDS {
+        if (kw.contains(' ') || kw.contains('-'))
+            && (raw_low.contains(kw) || norm.contains(&kw.replace('-', " ")))
+        {
+            versions.insert(kw);
+        }
+    }
+    TitleParts { words, versions }
+}
+
+pub fn is_severe_mismatch(
+    expected_sec: Option<u64>,
+    actual_sec: Option<u64>,
+    allow_video_drift: bool,
+) -> bool {
+    let (Some(exp), Some(act)) = (expected_sec, actual_sec) else {
+        return false;
+    };
+    let limit = if allow_video_drift {
+        VIDEO_DURATION_LIMIT_SEC
+    } else {
+        DURATION_LIMIT_SEC
+    };
+    act.abs_diff(exp) > limit
+}
+
+pub fn duration_score(
+    wanted_sec: Option<u64>,
+    got_sec: Option<u64>,
+    allow_video_drift: bool,
+) -> Option<i32> {
+    let (Some(w), Some(g)) = (wanted_sec, got_sec) else {
+        return Some(0);
+    };
+    if is_severe_mismatch(Some(w), Some(g), allow_video_drift) {
+        return None;
+    }
+    let diff = w.abs_diff(g);
+    let max_slack = if allow_video_drift {
+        VIDEO_DURATION_LIMIT_SEC
+    } else {
+        AUDIO_DURATION_SLACK_SEC
+    };
+    if diff > max_slack {
+        return None;
+    }
+    Some(((max_slack - diff) * 10) as i32)
+}
+
+pub fn extract_altered_versions(title: &str) -> BTreeSet<&'static str> {
+    let norm = normalize_text(title);
+    let tokens: HashSet<&str> = norm.split_whitespace().collect();
+    let raw_low = title.to_lowercase();
+    let mut found = BTreeSet::new();
+    for &kw in ALTERED_RECORDING_KEYWORDS {
+        if kw.contains(' ') || kw.contains('-') {
+            if raw_low.contains(kw) || norm.contains(&kw.replace('-', " ")) {
+                found.insert(kw);
+            }
+        } else if tokens.contains(kw) {
+            found.insert(kw);
+        }
+    }
+    found
+}
+
+pub fn score_candidate(candidate: &TrackCandidate, target: &TrackCandidate) -> Option<i32> {
+    let t_isrc = target.isrc.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let c_isrc = candidate.isrc.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let has_both_isrc = t_isrc.is_some() && c_isrc.is_some();
+    let same_isrc = has_both_isrc && t_isrc.unwrap().eq_ignore_ascii_case(c_isrc.unwrap());
+    if has_both_isrc && !same_isrc {
+        return None;
+    }
+
+    let clean_target = clean_title(&target.title, &target.artist);
+    let clean_cand = clean_title(&candidate.title, &candidate.artist);
+    let wanted = parse_title(&target.title);
+    let wanted_clean = parse_title(&clean_target);
+    let got = parse_title(&candidate.title);
+    let got_clean = parse_title(&clean_cand);
+
+    let wc = wanted.core();
+    let wcc = wanted_clean.core();
+    let gc = got.core();
+    let gcc = got_clean.core();
+    if (gc.is_empty() && gcc.is_empty()) || (wc.is_empty() && wcc.is_empty()) {
+        return None;
+    }
+
+    let is_title_match = if wc == gc
+        || wcc == gc
+        || (!gcc.is_empty() && (wc == gcc || wcc == gcc))
+    {
+        true
+    } else if wc.len() <= 3 || gc.len() <= 3 {
+        false
+    } else if !wcc.is_empty()
+        && (wcc.contains(&gc)
+            || gc.contains(&wcc)
+            || (gcc.len() > 3 && (wcc.contains(&gcc) || gcc.contains(&wcc))))
+    {
+        true
+    } else {
+        wc.contains(&gc) || gc.contains(&wc)
+    };
+    if !is_title_match {
+        return None;
+    }
+
+    if wanted.versions != got.versions
+        && wanted_clean.versions != got.versions
+        && wanted_clean.versions != got_clean.versions
+    {
+        return None;
+    }
+
+    // Script isolation (CJK & Cyrillic)
+    let t_cjk = has_cjk(&target.title) || has_cjk(&target.artist);
+    let c_cjk = has_cjk(&candidate.title) || has_cjk(&candidate.artist);
+    if t_cjk != c_cjk {
+        return None;
+    }
+    let t_cyr = has_cyrillic(&target.title) || has_cyrillic(&target.artist);
+    let c_cyr = has_cyrillic(&candidate.title) || has_cyrillic(&candidate.artist);
+    if t_cyr != c_cyr {
+        return None;
+    }
+
+    let target_artist_blank = target.artist.trim().is_empty()
+        || target.artist.trim().eq_ignore_ascii_case("youtube");
+    let cand_artist_blank = candidate.artist.trim().is_empty()
+        || candidate.artist.trim().eq_ignore_ascii_case("youtube");
+    let is_target_label = !target_artist_blank && is_distributor_label(&target.artist);
+    let is_cand_label = !cand_artist_blank && is_distributor_label(&candidate.artist);
+
+    let cand_artist_tokens = artist_names(&candidate.artist);
+    let target_artist_tokens = artist_names(&target.artist);
+    let target_title_norm = normalize_text(&target.title);
+    let cand_title_norm = normalize_text(&candidate.title);
+    let title_words_set: HashSet<String> = wanted
+        .words
+        .iter()
+        .chain(wanted_clean.words.iter())
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    let artist_in_target_title = cand_artist_tokens.iter().any(|a| {
+        a.len() >= 3
+            && !title_words_set.contains(a)
+            && (target_title_norm.contains(a.as_str())
+                || a.split_whitespace()
+                    .any(|p| p.len() >= 4 && !title_words_set.contains(p) && target_title_norm.contains(p)))
+    });
+
+    let target_artist_in_cand_title = target_artist_tokens.iter().any(|a| {
+        a.len() >= 3
+            && (cand_title_norm.contains(a.as_str())
+                || a.split_whitespace()
+                    .any(|p| p.len() >= 4 && cand_title_norm.contains(p)))
+    });
+
+    let credited = artist_score(&target.artist, &candidate.artist);
+    let has_artist_match = credited.is_some() || (is_cand_label && target_artist_in_cand_title);
+    let is_video_cand = candidate.title.to_ascii_lowercase().contains("video")
+        || candidate.item_type.as_deref() == Some("video");
+    let allow_video_drift = has_artist_match || is_video_cand;
+
+    let target_sec = (target.duration_ms > 0).then_some(target.duration_ms / 1000);
+    let cand_sec = (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000);
+    if is_severe_mismatch(target_sec, cand_sec, allow_video_drift) {
+        return None;
+    }
+    let dur_score = duration_score(target_sec, cand_sec, allow_video_drift)?;
+
+    let artist_val = if cand_artist_blank {
+        if !target_artist_blank && !is_target_label {
+            return None;
+        }
+        0
+    } else if is_target_label {
+        if !artist_in_target_title {
+            return None;
+        }
+        100
+    } else if is_cand_label {
+        if let Some(s) = credited {
+            s
+        } else if target_artist_in_cand_title {
+            100
+        } else {
+            return None;
+        }
+    } else if target_artist_blank {
+        if !artist_in_target_title {
+            return None;
+        }
+        100
+    } else if let Some(s) = credited {
+        s
+    } else if target_artist_in_cand_title {
+        100
+    } else {
+        return None;
+    };
+
+    let isrc_bonus = if same_isrc { 500 } else { 0 };
+    let quality_bonus = match candidate.source_kind {
+        crate::SourceKind::Monochrome | crate::SourceKind::Addon => {
+            if matches!(target.source_kind, crate::SourceKind::YouTube) {
+                let _ = AudioQualityTier::Lossless;
+            }
+            0
+        }
+        _ => 0,
+    };
+    Some(1000 + isrc_bonus + artist_val + dur_score + quality_bonus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SourceKind;
+
+    fn cand(title: &str, artist: &str, duration_sec: u64, isrc: Option<&str>) -> TrackCandidate {
+        TrackCandidate {
+            id: "1".into(),
+            title: title.into(),
+            artist: artist.into(),
+            duration_ms: duration_sec * 1000,
+            source_kind: SourceKind::Monochrome,
+            isrc: isrc.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn isrc_mismatch_rejects_and_match_gives_500_bonus() {
+        let target = cand("Kesariya", "Arijit Singh", 268, Some("INS182201234"));
+        let mismatch = cand("Kesariya", "Arijit Singh", 268, Some("USXX00009999"));
+        let same = cand("Kesariya", "Arijit Singh", 268, Some("INS182201234"));
+        let missing = cand("Kesariya", "Arijit Singh", 268, None);
+
+        assert_eq!(score_candidate(&mismatch, &target), None);
+        let s_same = score_candidate(&same, &target).expect("same ISRC matches");
+        let s_missing = score_candidate(&missing, &target).expect("missing ISRC still matches");
+        assert_eq!(s_same - s_missing, 500);
+    }
+
+    #[test]
+    fn severe_duration_mismatch_rejects_audio_and_allows_video_drift() {
+        assert!(is_severe_mismatch(Some(200), Some(245), false));
+        assert!(!is_severe_mismatch(Some(200), Some(245), true));
+        assert!(is_severe_mismatch(Some(200), Some(280), true));
+        assert_eq!(duration_score(Some(200), Some(200), false), Some(350));
+        assert_eq!(duration_score(Some(200), Some(236), false), None);
+    }
+
+    #[test]
+    fn script_isolation_rejects_cjk_and_cyrillic_cross_matches() {
+        let target = cand("Star", "Test Artist", 200, None);
+        let cjk = cand("Star 光", "Test Artist", 200, None);
+        let cyr = cand("Star привет", "Test Artist", 200, None);
+        assert_eq!(score_candidate(&cjk, &target), None);
+        assert_eq!(score_candidate(&cyr, &target), None);
+    }
+
+    #[test]
+    fn distributor_label_requires_real_artist_in_title() {
+        let target = cand("Kesariya - Arijit Singh (Official Video)", "Sony Music India", 268, None);
+        let right = cand("Kesariya", "Arijit Singh", 268, None);
+        let wrong = cand("Kesariya", "Random Cover Guy", 268, None);
+        assert!(score_candidate(&right, &target).is_some());
+        assert_eq!(score_candidate(&wrong, &target), None);
+    }
+
+    #[test]
+    fn initials_prefix_is_merged_and_clean_title_handles_dashes() {
+        assert_eq!(primary_artist("K.J • Yesudas"), "K.J Yesudas");
+        assert_eq!(clean_title("The Weeknd - Blinding Lights (Official Video)", "The Weeknd"), "blinding lights");
+        assert_eq!(clean_title("Kesariya - Arijit Singh | Brahmastra", "Arijit Singh"), "kesariya");
+    }
+}

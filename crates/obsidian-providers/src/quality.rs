@@ -335,6 +335,7 @@ mod tests {
                 item_type: None,
                 album_id: None,
                 artist_id: None,
+                isrc: None,
             },
             url: String::new(),
             mime_type: "audio/webm".to_owned(),

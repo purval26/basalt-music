@@ -241,6 +241,11 @@ pub fn parse_search_response(root: &Value, limit: usize) -> Vec<TrackCandidate> 
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let isrc = obj["isrc"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         out.push(TrackCandidate {
             id: id.clone(),
             title: title.to_owned(),
@@ -252,6 +257,7 @@ pub fn parse_search_response(root: &Value, limit: usize) -> Vec<TrackCandidate> 
             video_id: None,
             thumbnail_url,
             item_type: Some("song".into()),
+            isrc,
             ..Default::default()
         });
     }
