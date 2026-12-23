@@ -115,7 +115,6 @@ type Props = {
   onGoToArtist?: () => void;
   onGoToAlbum?: () => void;
   onStartRadio?: () => void;
-  onOpenEqualizer?: () => void;
   onUpgradeQuality?: () => void;
   onOriginalAudio?: () => void;
   onDownloadTrack?: () => void;
@@ -172,7 +171,6 @@ export function NowPlayingSheet({
   onGoToArtist,
   onGoToAlbum,
   onStartRadio,
-  onOpenEqualizer,
   onUpgradeQuality,
   onOriginalAudio,
   onDownloadTrack,
@@ -1087,28 +1085,6 @@ export function NowPlayingSheet({
                       )}
                     </GlassMenuSubContent>
                   </GlassMenuSub>
-
-                  {onOpenEqualizer && (
-                    <GlassMenuItem
-                      onSelect={() => {
-                        onClose();
-                        onOpenEqualizer();
-                      }}
-                    >
-                      <IconSliders size={16} />
-                      <span>Equalizer &amp; DSP</span>
-                    </GlassMenuItem>
-                  )}
-
-                  <GlassMenuItem
-                    onSelect={() => {
-                      onClose();
-                      onOpenSources();
-                    }}
-                  >
-                    <IconSliders size={16} />
-                    <span>Sources &amp; Sync</span>
-                  </GlassMenuItem>
                 </GlassMenuContent>
               </GlassMenu>
             </div>

@@ -1963,7 +1963,6 @@ export default function App() {
         canvasStatus={canvasStatus}
         onToggleCanvas={() => setCanvasEnabled((v) => !v)}
         onOpenSources={() => setActiveNav("sources")}
-        onOpenEqualizer={() => setActiveNav("audio")}
         onSeekChange={(ms) => {
           setPendingSeek(null);
           setSeekDraft(ms);
