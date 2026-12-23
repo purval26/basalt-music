@@ -546,6 +546,32 @@ fn set_download_quality(quality: String, state: State<'_, QualitySettingsState>)
     parsed
 }
 
+const BUFFERING_WATCHDOG_TIMEOUT_MS: u64 = 14_000;
+const MAX_BUFFERING_STALLS: u8 = 2;
+const MAX_CONSECUTIVE_TRACK_ERRORS: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BufferingStallAction {
+    None,
+    FallbackToYouTube,
+    RefreshStream,
+}
+
+fn select_buffering_stall_action(is_alternative: bool, stall_count: u8) -> BufferingStallAction {
+    if stall_count >= MAX_BUFFERING_STALLS {
+        return BufferingStallAction::None;
+    }
+    if is_alternative {
+        BufferingStallAction::FallbackToYouTube
+    } else {
+        BufferingStallAction::RefreshStream
+    }
+}
+
+fn should_advance_on_terminal_error(consecutive_errors: u8, has_next: bool) -> bool {
+    consecutive_errors < MAX_CONSECUTIVE_TRACK_ERRORS && has_next
+}
+
 #[derive(Clone)]
 struct ActiveStream {
     candidate: TrackCandidate,
@@ -556,6 +582,8 @@ struct ActiveStream {
     last_error_handled: Option<String>,
     last_position_ms: u64,
     stable_since: Option<std::time::Instant>,
+    buffering_since: Option<std::time::Instant>,
+    stall_count: u8,
 }
 
 struct ActiveStreamState {
@@ -563,6 +591,7 @@ struct ActiveStreamState {
     active: Mutex<Option<ActiveStream>>,
     recovering: AtomicBool,
     play_request_seq: std::sync::atomic::AtomicU64,
+    consecutive_track_errors: std::sync::atomic::AtomicU8,
 }
 
 impl ActiveStreamState {
@@ -584,6 +613,7 @@ impl Default for ActiveStreamState {
             active: Mutex::new(None),
             recovering: AtomicBool::new(false),
             play_request_seq: std::sync::atomic::AtomicU64::new(0),
+            consecutive_track_errors: std::sync::atomic::AtomicU8::new(0),
         }
     }
 }
@@ -624,9 +654,10 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
     if snap.state == PlaybackState::Playing {
         let mut stable_ms = None;
         let mut preview_fallback_reason = None;
+        let mut stall_reason = None;
+        let mut is_advancing = false;
         if let Ok(mut guard) = active_state.active.lock() {
             if let Some(ref mut active) = *guard {
-                active.last_position_ms = snap.position_ms;
                 let is_alternative = active.source_kind != SourceKind::YouTube
                     && !active.direct_youtube
                     && !PlaybackFallback::should_skip_fallback(Some(&active.cache_key), &active.url);
@@ -639,17 +670,55 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
                         "Alternative source served preview duration ({}ms); falling back to YouTube",
                         snap.duration_ms
                     ));
-                } else {
+                } else if snap.position_ms != active.last_position_ms {
+                    is_advancing = true;
+                    active.last_position_ms = snap.position_ms;
+                    active.buffering_since = None;
+                    active.stall_count = 0;
                     let since = active
                         .stable_since
                         .get_or_insert_with(std::time::Instant::now);
                     stable_ms = Some(since.elapsed().as_millis() as u64);
+                } else {
+                    active.stable_since = None;
+                    let since = active
+                        .buffering_since
+                        .get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed().as_millis() as u64 >= BUFFERING_WATCHDOG_TIMEOUT_MS {
+                        let action =
+                            select_buffering_stall_action(is_alternative, active.stall_count);
+                        active.buffering_since = None;
+                        match action {
+                            BufferingStallAction::FallbackToYouTube => {
+                                active.stall_count = active.stall_count.saturating_add(1);
+                                stall_reason = Some(
+                                    "Playback stalled >14s on alternative source; falling back to YouTube"
+                                        .to_owned(),
+                                );
+                            }
+                            BufferingStallAction::RefreshStream => {
+                                active.stall_count = active.stall_count.saturating_add(1);
+                                stall_reason =
+                                    Some("Playback stalled >14s; refreshing stream".to_owned());
+                            }
+                            BufferingStallAction::None => {}
+                        }
+                    }
                 }
             }
         }
         if let Some(reason) = preview_fallback_reason {
             let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true);
             return;
+        }
+        if let Some(reason) = stall_reason {
+            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true);
+            return;
+        }
+        if is_advancing {
+            active_state
+                .consecutive_track_errors
+                .store(0, Ordering::Release);
         }
         if let Some(ms) = stable_ms {
             if let Ok(mut retry) = active_state.retry_state.lock() {
@@ -659,6 +728,7 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
     } else if let Ok(mut guard) = active_state.active.lock() {
         if let Some(ref mut active) = *guard {
             active.stable_since = None;
+            active.buffering_since = None;
         }
     }
 }
@@ -713,6 +783,31 @@ fn trigger_stream_fallback_inner(
             snapshot.cache_key,
             decision.attempt
         );
+        let has_next = app
+            .try_state::<QueueState>()
+            .and_then(|q| q.manager.read().ok().map(|m| m.peek_next().is_some()))
+            .unwrap_or(false);
+        let prev_errors = active_state
+            .consecutive_track_errors
+            .load(Ordering::Acquire);
+        if should_advance_on_terminal_error(prev_errors, has_next) {
+            active_state
+                .consecutive_track_errors
+                .fetch_add(1, Ordering::AcqRel);
+            let advance_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = navigate_next(&advance_app, true).await {
+                    dev_log!("terminal error auto-advance failed: {err}");
+                }
+            });
+        } else {
+            if let Some(audio) = app.try_state::<AudioEngine>() {
+                audio.pause();
+            }
+            if let Some(media) = app.try_state::<MediaControls>() {
+                media.status(PlaybackState::Paused);
+            }
+        }
         return false;
     }
 
@@ -794,6 +889,8 @@ fn trigger_stream_fallback_inner(
                                         last_error_handled: None,
                                         last_position_ms: resume_pos,
                                         stable_since: None,
+                                        buffering_since: None,
+                                        stall_count: 0,
                                     });
                                 }
                             }
@@ -1192,6 +1289,8 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
                 last_error_handled: None,
                 last_position_ms: 0,
                 stable_since: None,
+                buffering_since: None,
+                stall_count: 0,
             });
         }
     }
@@ -2266,6 +2365,8 @@ async fn resolve_and_play(
                 last_error_handled: None,
                 last_position_ms: 0,
                 stable_since: None,
+                buffering_since: None,
+                stall_count: 0,
             });
         }
     }
@@ -5765,7 +5866,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_fallback_for_preview_duration;
+    use super::{
+        select_buffering_stall_action, should_advance_on_terminal_error,
+        should_fallback_for_preview_duration, BufferingStallAction,
+    };
 
     #[test]
     fn preview_fallback_matches_android_2087_and_allows_short_tracks() {
@@ -5779,5 +5883,33 @@ mod tests {
         assert!(!should_fallback_for_preview_duration(false, 30_000, 200_000));
         // Full-length stream -> do NOT fallback
         assert!(!should_fallback_for_preview_duration(true, 180_000, 200_000));
+    }
+
+    #[test]
+    fn buffering_stall_action_respects_alternative_and_max_stalls() {
+        assert_eq!(
+            select_buffering_stall_action(true, 0),
+            BufferingStallAction::FallbackToYouTube
+        );
+        assert_eq!(
+            select_buffering_stall_action(false, 1),
+            BufferingStallAction::RefreshStream
+        );
+        assert_eq!(
+            select_buffering_stall_action(true, 2),
+            BufferingStallAction::None
+        );
+        assert_eq!(
+            select_buffering_stall_action(false, 2),
+            BufferingStallAction::None
+        );
+    }
+
+    #[test]
+    fn terminal_error_advances_up_to_two_consecutive_failures() {
+        assert!(should_advance_on_terminal_error(0, true));
+        assert!(should_advance_on_terminal_error(1, true));
+        assert!(!should_advance_on_terminal_error(2, true));
+        assert!(!should_advance_on_terminal_error(0, false));
     }
 }
