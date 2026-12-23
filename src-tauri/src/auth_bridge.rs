@@ -1518,7 +1518,6 @@ pub struct DesktopPoTokenProvider {
 }
 
 impl DesktopPoTokenProvider {
-    #[allow(dead_code)]
     pub fn new(app: AppHandle, auth: AuthBridgeState) -> Self {
         Self { app, auth }
     }

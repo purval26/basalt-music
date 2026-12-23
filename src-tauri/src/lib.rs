@@ -5943,6 +5943,12 @@ pub fn run() {
             let saved_auth = auth_bridge::load_persisted_auth(&auth_file);
             if let Some(auth_state) = app.try_state::<auth_bridge::AuthBridgeState>() {
                 auth_state.restore_persisted(&saved_auth);
+                obsidian_providers::set_youtube_po_token_provider(Some(Arc::new(
+                    auth_bridge::DesktopPoTokenProvider::new(
+                        app.handle().clone(),
+                        auth_state.inner().clone(),
+                    ),
+                )));
             }
             if saved_auth.monochrome_session.is_some() {
                 config.monochrome_session = saved_auth.monochrome_session.clone();
