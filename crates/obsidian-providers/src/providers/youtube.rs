@@ -382,6 +382,180 @@ fn parse_json_u64(v: &Value) -> Option<u64> {
         .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
 }
 
+const CLIENT_FAILURE_COOLDOWN_MS: u64 = 3 * 60 * 1000;
+const GLOBAL_RATE_LIMIT_COOLDOWN_MS: u64 = 10 * 60 * 1000;
+
+#[derive(Clone, Copy)]
+struct PlayerClientSpec {
+    key: &'static str,
+    version: &'static str,
+    client_id: &'static str,
+    supports_cookie: bool,
+    requires_po_token: bool,
+}
+
+const PLAYER_CLIENTS: &[PlayerClientSpec] = &[
+    PlayerClientSpec { key: "VISIONOS", version: "1.02", client_id: "101", supports_cookie: false, requires_po_token: false },
+    PlayerClientSpec { key: "IOS", version: "20.10.4", client_id: "5", supports_cookie: false, requires_po_token: false },
+    PlayerClientSpec { key: "ANDROID_VR", version: "1.65.10", client_id: "28", supports_cookie: false, requires_po_token: false },
+    PlayerClientSpec { key: "ANDROID_MUSIC", version: "8.39.42", client_id: "21", supports_cookie: true, requires_po_token: false },
+    PlayerClientSpec { key: "WEB_REMIX", version: "1.20260707.12.00", client_id: "67", supports_cookie: true, requires_po_token: true },
+    PlayerClientSpec { key: "TVHTML5", version: "7.20260707.07.00", client_id: "7", supports_cookie: true, requires_po_token: false },
+    PlayerClientSpec { key: "ANDROID", version: "21.26.364", client_id: "3", supports_cookie: true, requires_po_token: false },
+    PlayerClientSpec { key: "WEB", version: "2.20260708.00.00", client_id: "1", supports_cookie: true, requires_po_token: true },
+];
+
+#[allow(dead_code)]
+fn is_youtube_media_host(url: &str) -> bool {
+    let Some(host) = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    host.ends_with("googlevideo.com") || host.ends_with("youtube.com") || host.ends_with("youtu.be")
+}
+
+fn enrich_player_payload(body: &mut Value, po_token: Option<&str>, signature_timestamp: Option<u64>) {
+    if let Some(pot) = po_token.map(str::trim).filter(|s| !s.is_empty()) {
+        body["serviceIntegrityDimensions"] = serde_json::json!({ "poToken": pot });
+    }
+    if let Some(sts) = signature_timestamp {
+        body["playbackContext"] = serde_json::json!({
+            "contentPlaybackContext": {
+                "html5Preference": "HTML5_PREF_WANTS",
+                "signatureTimestamp": sts,
+            }
+        });
+    }
+}
+
+#[derive(Default)]
+struct ClientHealth {
+    preferred_client: Option<String>,
+    cooldown_until_ms: HashMap<String, u64>,
+    global_rate_limit_until_ms: u64,
+}
+
+impl ClientHealth {
+    fn mark_healthy(&mut self, key: &str) {
+        self.preferred_client = Some(key.to_owned());
+        self.cooldown_until_ms.remove(key);
+    }
+
+    fn mark_failed(&mut self, key: &str, now_ms: u64) {
+        self.cooldown_until_ms
+            .insert(key.to_owned(), now_ms.saturating_add(CLIENT_FAILURE_COOLDOWN_MS));
+        if self.preferred_client.as_deref() == Some(key) {
+            self.preferred_client = None;
+        }
+    }
+
+    fn record_global_rate_limit(&mut self, retry_after_secs: Option<u64>, now_ms: u64) {
+        let dur_ms = retry_after_secs
+            .map(|s| s.saturating_mul(1000))
+            .unwrap_or(GLOBAL_RATE_LIMIT_COOLDOWN_MS);
+        self.global_rate_limit_until_ms = now_ms.saturating_add(dur_ms);
+    }
+
+    fn is_rate_limited(&self, now_ms: u64) -> bool {
+        now_ms < self.global_rate_limit_until_ms
+    }
+
+    fn is_cooled_down(&self, key: &str, now_ms: u64) -> bool {
+        self.cooldown_until_ms
+            .get(key)
+            .is_some_and(|&until| now_ms < until)
+    }
+}
+
+fn ordered_clients(
+    has_session: bool,
+    po_token_available: bool,
+    health: &ClientHealth,
+    now_ms: u64,
+) -> Vec<&'static PlayerClientSpec> {
+    let promote = |mut list: Vec<&'static PlayerClientSpec>| {
+        if let Some(pref) = health.preferred_client.as_deref() {
+            if let Some(pos) = list.iter().position(|c| {
+                c.key == pref && (po_token_available || !c.requires_po_token)
+            }) {
+                let first = list.remove(pos);
+                list.insert(0, first);
+            }
+        }
+        list
+    };
+
+    if has_session {
+        let mut cookie_base: Vec<&'static PlayerClientSpec> = PLAYER_CLIENTS
+            .iter()
+            .filter(|c| c.supports_cookie)
+            .collect();
+        if !po_token_available {
+            cookie_base.sort_by_key(|c| c.requires_po_token);
+        }
+        let promoted_cookie = promote(cookie_base);
+        let mut active_cookie: Vec<&'static PlayerClientSpec> = promoted_cookie
+            .iter()
+            .copied()
+            .filter(|c| !health.is_cooled_down(c.key, now_ms) && (po_token_available || !c.requires_po_token))
+            .collect();
+        if active_cookie.is_empty() {
+            let fallback = promoted_cookie
+                .iter()
+                .copied()
+                .filter(|c| !c.requires_po_token)
+                .min_by_key(|c| health.cooldown_until_ms.get(c.key).copied().unwrap_or(0))
+                .or_else(|| {
+                    promoted_cookie
+                        .iter()
+                        .copied()
+                        .min_by_key(|c| health.cooldown_until_ms.get(c.key).copied().unwrap_or(0))
+                });
+            if let Some(fb) = fallback {
+                active_cookie.push(fb);
+            }
+        }
+        let active_anon: Vec<&'static PlayerClientSpec> = PLAYER_CLIENTS
+            .iter()
+            .filter(|c| !c.supports_cookie && !health.is_cooled_down(c.key, now_ms))
+            .collect();
+        active_cookie.extend(active_anon);
+        return active_cookie;
+    }
+
+    let mut anon_base: Vec<&'static PlayerClientSpec> = PLAYER_CLIENTS
+        .iter()
+        .filter(|c| c.key != "ANDROID_MUSIC")
+        .collect();
+    if !po_token_available {
+        anon_base.sort_by_key(|c| c.requires_po_token);
+    }
+    let promoted = promote(anon_base);
+    let active: Vec<&'static PlayerClientSpec> = promoted
+        .iter()
+        .copied()
+        .filter(|c| !health.is_cooled_down(c.key, now_ms) && (po_token_available || !c.requires_po_token))
+        .collect();
+    if !active.is_empty() {
+        return active;
+    }
+    promoted
+        .iter()
+        .copied()
+        .filter(|c| !c.requires_po_token)
+        .min_by_key(|c| health.cooldown_until_ms.get(c.key).copied().unwrap_or(0))
+        .or_else(|| {
+            promoted
+                .iter()
+                .copied()
+                .min_by_key(|c| health.cooldown_until_ms.get(c.key).copied().unwrap_or(0))
+        })
+        .into_iter()
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct YouTubeProvider {
     client: reqwest::Client,
@@ -389,6 +563,7 @@ pub struct YouTubeProvider {
     prober: StreamHealthProber,
     decipher_client: std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<innertube_rs::Innertube>>>,
     visitor_cache: std::sync::Arc<RwLock<VisitorDataCache>>,
+    client_health: std::sync::Arc<RwLock<ClientHealth>>,
 }
 impl YouTubeProvider {
     pub fn new(breaker: std::sync::Arc<GlobalBotBreaker>) -> Self {
@@ -398,6 +573,7 @@ impl YouTubeProvider {
             prober: StreamHealthProber::default(),
             decipher_client: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             visitor_cache: std::sync::Arc::new(RwLock::new(VisitorDataCache::default())),
+            client_health: std::sync::Arc::new(RwLock::new(ClientHealth::default())),
         }
     }
 
@@ -487,6 +663,10 @@ impl YouTubeProvider {
             body["videoId"] = Value::String(id.to_owned());
             body["contentCheckOk"] = Value::Bool(true);
             body["racyCheckOk"] = Value::Bool(true);
+        }
+        if endpoint == "player" {
+            let active_po_token = po_token_override();
+            enrich_player_payload(&mut body, active_po_token.as_deref(), None);
         }
         let headers = media_headers(client);
         let host = if client == "WEB_REMIX" {
@@ -1567,8 +1747,23 @@ impl MusicProvider for YouTubeProvider {
             crate::dev_log!("YouTube skipped non-video ID: {id}");
             return Ok(None);
         }
+        let now_ms = now_unix_ms();
+        let has_session = cookie_override().is_some();
+        let po_token_available = po_token_override().is_some();
+        let clients_to_try = if let Ok(health) = self.client_health.read() {
+            if health.is_rate_limited(now_ms) {
+                return Err(ProviderError::Unavailable(
+                    "YouTube rate-limit cooldown active".into(),
+                ));
+            }
+            ordered_clients(has_session, po_token_available, &health, now_ms)
+        } else {
+            PLAYER_CLIENTS.iter().collect()
+        };
         let mut saw_bot_or_limit = false;
-        for (name, ver, client_id) in CLIENTS {
+        let mut invalidated_visitor = false;
+        for spec in clients_to_try {
+            let (name, ver, client_id) = (spec.key, spec.version, spec.client_id);
             let v = match self
                 .call("player", Value::Null, name, ver, client_id, id)
                 .await
@@ -1576,11 +1771,31 @@ impl MusicProvider for YouTubeProvider {
                 Ok(value) => value,
                 Err(error) => {
                     let msg = error.to_string();
-                    if msg.contains("403")
-                        || msg.contains("429")
-                        || msg.to_ascii_lowercase().contains("bot")
+                    if msg.contains("429") {
+                        if let Ok(mut health) = self.client_health.write() {
+                            health.record_global_rate_limit(None, now_unix_ms());
+                        }
+                        self.breaker
+                            .record_failure(c.video_id.as_deref().unwrap_or(id))
+                            .await;
+                        return Err(ProviderError::Unavailable(
+                            "YouTube rate limited (429)".into(),
+                        ));
+                    }
+                    if msg.contains("400") && msg.contains("FAILED_PRECONDITION") && !invalidated_visitor {
+                        invalidated_visitor = true;
+                        if let Ok(mut cache) = self.visitor_cache.write() {
+                            cache.invalidate();
+                        }
+                    }
+                    if msg.contains("401")
+                        || msg.contains("403")
+                        || is_bot_check_message(&msg)
                     {
                         saw_bot_or_limit = true;
+                        if let Ok(mut health) = self.client_health.write() {
+                            health.mark_failed(name, now_unix_ms());
+                        }
                     }
                     crate::dev_log!(
                         "YouTube player client failed: video_id={id} client={name} error={msg}"
@@ -1592,6 +1807,9 @@ impl MusicProvider for YouTubeProvider {
             let reason = v["playabilityStatus"]["reason"].as_str().unwrap_or("");
             if status == Some("LOGIN_REQUIRED") || is_bot_check_message(reason) {
                 saw_bot_or_limit = true;
+                if let Ok(mut health) = self.client_health.write() {
+                    health.mark_failed(name, now_unix_ms());
+                }
             }
             if status != Some("OK") {
                 crate::dev_log!(
@@ -1653,6 +1871,9 @@ impl MusicProvider for YouTubeProvider {
                     match self.prober.probe(&stream.url, &stream.headers).await {
                         Ok(()) => match self.android_style_probe(&stream, &actual_client).await {
                             Ok(()) => {
+                                if let Ok(mut health) = self.client_health.write() {
+                                    health.mark_healthy(name);
+                                }
                                 self.breaker.record_success().await;
                                 return Ok(Some(stream));
                             }
@@ -2605,5 +2826,63 @@ mod tests {
         cache.store("US", Some("CgtFresh".into()), 10_000);
         cache.invalidate();
         assert_eq!(cache.get("US", 10_500), None);
+    }
+
+    #[test]
+    fn recognizes_youtube_media_hosts() {
+        assert!(is_youtube_media_host("https://rr1---sn-abc.googlevideo.com/videoplayback"));
+        assert!(is_youtube_media_host("https://www.youtube.com/watch?v=4NRXx6U8ABQ"));
+        assert!(is_youtube_media_host("https://youtu.be/4NRXx6U8ABQ"));
+        assert!(!is_youtube_media_host("https://example.com/audio.m4a"));
+        assert!(!is_youtube_media_host("not-a-url"));
+    }
+
+    #[test]
+    fn ordered_clients_prioritizes_tiers_and_respects_cooldowns() {
+        let mut health = ClientHealth::default();
+        let anon_no_pot: Vec<&str> = ordered_clients(false, false, &health, 10_000)
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert!(!anon_no_pot.contains(&"ANDROID_MUSIC"));
+        assert_eq!(anon_no_pot[0], "VISIONOS");
+        assert!(!anon_no_pot.contains(&"WEB_REMIX"));
+        assert!(!anon_no_pot.contains(&"WEB"));
+
+        health.mark_failed("VISIONOS", 10_000);
+        health.mark_healthy("ANDROID_VR");
+        let after_rotation: Vec<&str> = ordered_clients(false, false, &health, 11_000)
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(after_rotation[0], "ANDROID_VR");
+        assert!(!after_rotation.contains(&"VISIONOS"));
+
+        let signed_in: Vec<&str> = ordered_clients(true, true, &health, 11_000)
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(signed_in[0], "ANDROID_MUSIC");
+        assert!(signed_in.contains(&"WEB_REMIX"));
+        assert!(signed_in.contains(&"IOS"));
+
+        health.record_global_rate_limit(Some(60), 1_000);
+        assert!(health.is_rate_limited(60_999));
+        assert!(!health.is_rate_limited(61_000));
+    }
+
+    #[test]
+    fn enriches_player_payload_with_po_token_and_signature_timestamp() {
+        let mut body = serde_json::json!({});
+        enrich_player_payload(&mut body, Some("PoTok123"), Some(20123));
+        assert_eq!(body["serviceIntegrityDimensions"]["poToken"], "PoTok123");
+        assert_eq!(
+            body["playbackContext"]["contentPlaybackContext"]["html5Preference"],
+            "HTML5_PREF_WANTS"
+        );
+        assert_eq!(
+            body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+            20123
+        );
     }
 }
