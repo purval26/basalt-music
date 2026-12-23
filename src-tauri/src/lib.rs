@@ -596,6 +596,18 @@ struct StreamFallbackPayload {
     reason: String,
 }
 
+fn should_fallback_for_preview_duration(
+    is_alternative: bool,
+    duration_ms: u64,
+    expected_duration_ms: u64,
+) -> bool {
+    if !is_alternative || !(1..=45_000).contains(&duration_ms) {
+        return false;
+    }
+    let expected_sec = expected_duration_ms / 1000;
+    expected_sec > 45 || expected_sec == 0
+}
+
 fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
     let Some(active_state) = app.try_state::<ActiveStreamState>() else {
         return;
@@ -609,14 +621,33 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
     }
     if snap.state == PlaybackState::Playing {
         let mut stable_ms = None;
+        let mut preview_fallback_reason = None;
         if let Ok(mut guard) = active_state.active.lock() {
             if let Some(ref mut active) = *guard {
                 active.last_position_ms = snap.position_ms;
-                let since = active
-                    .stable_since
-                    .get_or_insert_with(std::time::Instant::now);
-                stable_ms = Some(since.elapsed().as_millis() as u64);
+                let is_alternative = active.source_kind != SourceKind::YouTube
+                    && !active.direct_youtube
+                    && !PlaybackFallback::should_skip_fallback(Some(&active.cache_key), &active.url);
+                if should_fallback_for_preview_duration(
+                    is_alternative,
+                    snap.duration_ms,
+                    active.candidate.duration_ms,
+                ) {
+                    preview_fallback_reason = Some(format!(
+                        "Alternative source served preview duration ({}ms); falling back to YouTube",
+                        snap.duration_ms
+                    ));
+                } else {
+                    let since = active
+                        .stable_since
+                        .get_or_insert_with(std::time::Instant::now);
+                    stable_ms = Some(since.elapsed().as_millis() as u64);
+                }
             }
+        }
+        if let Some(reason) = preview_fallback_reason {
+            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true);
+            return;
         }
         if let Some(ms) = stable_ms {
             if let Ok(mut retry) = active_state.retry_state.lock() {
@@ -5706,4 +5737,23 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_fallback_for_preview_duration;
+
+    #[test]
+    fn preview_fallback_matches_android_2087_and_allows_short_tracks() {
+        // Alternative source serving <=45s when target is full-length or unknown -> fallback
+        assert!(should_fallback_for_preview_duration(true, 30_000, 200_000));
+        assert!(should_fallback_for_preview_duration(true, 45_000, 0));
+        // Genuinely short track (expected <=45s) -> do NOT fallback
+        assert!(!should_fallback_for_preview_duration(true, 30_000, 30_000));
+        assert!(!should_fallback_for_preview_duration(true, 45_000, 45_000));
+        // Native YouTube (not alternative) -> do NOT fallback
+        assert!(!should_fallback_for_preview_duration(false, 30_000, 200_000));
+        // Full-length stream -> do NOT fallback
+        assert!(!should_fallback_for_preview_duration(true, 180_000, 200_000));
+    }
 }

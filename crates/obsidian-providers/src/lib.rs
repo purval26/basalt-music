@@ -1645,6 +1645,25 @@ impl SourceResolver {
                 }
                 match provider.resolve(&sibling).await {
                     Ok(Some(stream)) => {
+                        if matcher::is_preview_url(&stream.url) {
+                            crate::dev_log!(
+                                "resolved stream rejected as preview URL: source={:?} title={:?}",
+                                provider.kind(),
+                                candidate.title
+                            );
+                            continue;
+                        }
+                        let stream_sec =
+                            (sibling.duration_ms > 0).then_some(sibling.duration_ms / 1000);
+                        let target_sec =
+                            (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000);
+                        if matcher::is_preview_duration(stream_sec, target_sec) {
+                            crate::dev_log!(
+                                "resolved stream too short ({stream_sec:?}s vs target {target_sec:?}s); skipping preview: source={:?}",
+                                provider.kind()
+                            );
+                            continue;
+                        }
                         if self.cooldowns.host_blocked(&stream.url).await
                             || self.cooldowns.url_blocked(&stream.url).await
                         {

@@ -5,6 +5,45 @@ use crate::{AudioQualityTier, TrackCandidate};
 pub const DURATION_LIMIT_SEC: u64 = 40;
 pub const VIDEO_DURATION_LIMIT_SEC: u64 = 75;
 pub const AUDIO_DURATION_SLACK_SEC: u64 = 35;
+pub const MIN_FULL_TRACK_SEC: u64 = 45;
+
+const PREVIEW_MARKERS: &[&str] = &[
+    "preview", "sample", "snippet", "teaser", "ringtone", "30s", "30sec",
+];
+
+pub fn is_preview_snippet(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    PREVIEW_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+pub fn is_preview_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("p.scdn.co")
+        || lower.contains("audio-preview")
+        || lower.contains("dzcdn.net/preview")
+        || lower.contains("/preview/")
+        || lower.contains("preview.mp3")
+        || lower.contains("preview-")
+}
+
+pub fn is_preview_duration(
+    stream_duration_sec: Option<u64>,
+    target_duration_sec: Option<u64>,
+) -> bool {
+    match stream_duration_sec {
+        Some(d) if d <= MIN_FULL_TRACK_SEC => match target_duration_sec {
+            None => true,
+            Some(t) => t > MIN_FULL_TRACK_SEC,
+        },
+        _ => false,
+    }
+}
 
 pub const KNOWN_DISTRIBUTOR_LABELS: &[&str] = &[
     "t-series", "tseries", "zee music", "zeemusic", "sony music", "sonymusic",
@@ -532,6 +571,19 @@ pub fn score_candidate(candidate: &TrackCandidate, target: &TrackCandidate) -> O
         return None;
     }
 
+    if is_preview_snippet(&candidate.title)
+        || is_preview_snippet(&candidate.provider_id)
+        || is_preview_snippet(&candidate.id)
+    {
+        return None;
+    }
+
+    let target_sec_for_preview = (target.duration_ms > 0).then_some(target.duration_ms / 1000);
+    let cand_sec_for_preview = (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000);
+    if is_preview_duration(cand_sec_for_preview, target_sec_for_preview) {
+        return None;
+    }
+
     // Script isolation (CJK & Cyrillic)
     let t_cjk = has_cjk(&target.title) || has_cjk(&target.artist);
     let c_cjk = has_cjk(&candidate.title) || has_cjk(&candidate.artist);
@@ -696,5 +748,27 @@ mod tests {
         assert_eq!(primary_artist("K.J • Yesudas"), "K.J Yesudas");
         assert_eq!(clean_title("The Weeknd - Blinding Lights (Official Video)", "The Weeknd"), "blinding lights");
         assert_eq!(clean_title("Kesariya - Arijit Singh | Brahmastra", "Arijit Singh"), "kesariya");
+    }
+
+    #[test]
+    fn preview_rejection_matches_android_and_allows_genuinely_short_tracks() {
+        assert!(is_preview_snippet("Kesariya (30s Preview)"));
+        assert!(!is_preview_snippet("Kesariya (Official Audio)"));
+        assert!(is_preview_url("https://p.scdn.co/mp3-preview/abc123"));
+        assert!(is_preview_url("https://cdn.example/preview.mp3"));
+        assert!(!is_preview_url("https://cdn.example/track.flac"));
+
+        // Reject <=45s preview when target is full-length or unknown
+        assert!(is_preview_duration(Some(30), Some(200)));
+        assert!(is_preview_duration(Some(45), None));
+        let full_target = cand("Intro", "Artist", 200, None);
+        let preview_cand = cand("Intro", "Artist", 30, None);
+        assert_eq!(score_candidate(&preview_cand, &full_target), None);
+
+        // Allow genuinely short tracks (interludes <= 45s) when target is also <= 45s
+        assert!(!is_preview_duration(Some(30), Some(30)));
+        let short_target = cand("Interlude", "Artist", 32, None);
+        let short_cand = cand("Interlude", "Artist", 30, None);
+        assert!(score_candidate(&short_cand, &short_target).is_some());
     }
 }
