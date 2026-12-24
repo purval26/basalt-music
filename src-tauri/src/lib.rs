@@ -545,14 +545,170 @@ fn get_audio_quality(state: State<'_, QualitySettingsState>) -> AudioQuality {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-fn set_audio_quality(quality: String, state: State<'_, QualitySettingsState>) -> AudioQuality {
-    let parsed = AudioQuality::from_name(&quality);
-    if let Ok(mut guard) = state.streaming_quality.write() {
-        *guard = parsed;
+fn should_reload_active_on_quality_change(
+    prev: AudioQuality,
+    next: AudioQuality,
+    playing_tier: AudioQualityTier,
+    playing_source: SourceKind,
+) -> bool {
+    if prev == next {
+        return false;
     }
+    if next == AudioQuality::MonochromeLossless
+        && playing_tier == AudioQualityTier::HiResLossless
+        && playing_source == SourceKind::Monochrome
+    {
+        return false;
+    }
+    if next == AudioQuality::Lossless
+        && matches!(
+            playing_tier,
+            AudioQualityTier::Lossless | AudioQualityTier::HiResLossless
+        )
+        && playing_source != SourceKind::Monochrome
+    {
+        return false;
+    }
+    true
+}
+
+fn is_already_original_youtube(direct_youtube: bool, source_kind: SourceKind) -> bool {
+    direct_youtube && source_kind == SourceKind::YouTube
+}
+
+#[tauri::command]
+fn set_audio_quality(
+    app: AppHandle,
+    quality: String,
+    state: State<'_, QualitySettingsState>,
+    providers: State<'_, ProviderState>,
+) -> AudioQuality {
+    let parsed = AudioQuality::from_name(&quality);
+    let prev = if let Ok(mut guard) = state.streaming_quality.write() {
+        let old = *guard;
+        *guard = parsed;
+        old
+    } else {
+        AudioQuality::default()
+    };
     state.upgrade.on_settings_changed();
-    dev_log!("IPC set_audio_quality quality={parsed:?}");
+    dev_log!("IPC set_audio_quality prev={prev:?} quality={parsed:?}");
+
+    let active_snapshot = app.try_state::<ActiveStreamState>().and_then(|st| {
+        let seq = st.play_request_seq.load(Ordering::Acquire);
+        let guard = st.active.lock().ok()?;
+        let active = guard.as_ref()?;
+        if !should_reload_active_on_quality_change(
+            prev,
+            parsed,
+            active.stream.quality,
+            active.source_kind,
+        ) {
+            return None;
+        }
+        Some((
+            active.candidate.clone(),
+            active.cache_key.clone(),
+            active.last_position_ms,
+            active.direct_youtube,
+            seq,
+        ))
+    });
+
+    if let Some((candidate, cache_key, last_pos, direct_youtube, req_seq)) = active_snapshot {
+        state.upgrade.forget(&cache_key);
+        let resolver = providers.resolver.read().ok().map(|g| Arc::clone(&*g));
+        let up_mgr = Arc::clone(&state.upgrade);
+        if let Some(resolver) = resolver {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                resolver.invalidate_cached_stream(&cache_key).await;
+                let resolved = resolver
+                    .resolve_for_quality(
+                        &candidate,
+                        parsed,
+                        !direct_youtube && parsed.is_lossless(),
+                        direct_youtube,
+                    )
+                    .await;
+                handle_monochrome_session_required(&app_clone, &resolver);
+                let still_current = app_clone
+                    .try_state::<ActiveStreamState>()
+                    .filter(|st| st.is_current_play_seq(req_seq))
+                    .and_then(|st| {
+                        st.active
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|a| a.cache_key == cache_key))
+                    })
+                    .unwrap_or(false);
+                if !still_current {
+                    return;
+                }
+                if let Ok(new_stream) = resolved {
+                    if let Some(audio) = app_clone.try_state::<AudioEngine>() {
+                        let live_pos = audio.snapshot().position_ms.max(last_pos);
+                        let audio_clone = (*audio).clone();
+                        let swap_url = new_stream.url.clone();
+                        let swap_headers = new_stream.headers.clone();
+                        let swap_res = tokio::task::spawn_blocking(move || {
+                            audio_clone.hot_swap_url(swap_url, swap_headers)
+                        })
+                        .await
+                        .map_err(|e| format!("quality hot-swap task failed: {e}"))
+                        .and_then(|inner| inner);
+                        let applied_pos = match swap_res {
+                            Ok(aligned_ms) => Ok(aligned_ms.max(live_pos)),
+                            Err(err) if err.contains("aborted") => Err(err),
+                            Err(_) => {
+                                let start_ms = if live_pos > 1_500 { live_pos } else { 0 };
+                                audio
+                                    .play_url_for_track(
+                                        new_stream.url.clone(),
+                                        new_stream.headers.clone(),
+                                        start_ms,
+                                        Some(candidate_video_id(&candidate)),
+                                    )
+                                    .map(|()| live_pos)
+                            }
+                        };
+                        if let Ok(resume_pos) = applied_pos {
+                            up_mgr.confirm_upgrade_applied(&cache_key, new_stream.quality, parsed);
+                            record_nerd_stats_remote(&app_clone, &new_stream);
+                            if let Some(st) = app_clone.try_state::<ActiveStreamState>() {
+                                if let Ok(mut g) = st.active.lock() {
+                                    if let Some(ref mut active) = *g {
+                                        if active.cache_key == cache_key {
+                                            active.stream = new_stream.clone();
+                                            active.url = new_stream.url.clone();
+                                            active.source_kind = new_stream.source_kind;
+                                            active.last_position_ms = resume_pos;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = app_clone.emit(
+                                "quality-upgraded",
+                                QualityUpgradedPayload {
+                                    cache_key: cache_key.clone(),
+                                    source_kind: new_stream.source_kind,
+                                    quality: new_stream.quality,
+                                    codec: new_stream.codec.clone(),
+                                    resume_position_ms: resume_pos,
+                                },
+                            );
+                            dev_log!(
+                                "Live quality switch applied: key={cache_key} target={parsed:?} source={:?} quality={:?}",
+                                new_stream.source_kind,
+                                new_stream.quality
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     parsed
 }
 
@@ -4819,10 +4975,11 @@ async fn manual_upgrade_current_track(
             return Ok(false);
         };
         let seq = active_state.play_request_seq.load(Ordering::Acquire);
-        let guard = active_state.active.lock().map_err(|e| e.to_string())?;
-        let Some(active) = guard.as_ref() else {
+        let mut guard = active_state.active.lock().map_err(|e| e.to_string())?;
+        let Some(active) = guard.as_mut() else {
             return Ok(false);
         };
+        active.direct_youtube = false;
         (
             active.candidate.clone(),
             active.stream.clone(),
@@ -4850,6 +5007,8 @@ async fn manual_upgrade_current_track(
         .map_err(|e| e.to_string())?;
     let up_mgr = Arc::clone(&quality_state.upgrade);
     up_mgr.ask_by_hand(&cache_key);
+    up_mgr.clear_unapplied_upgrade(&cache_key, &playing_stream.url);
+    resolver.invalidate_cached_stream(&cache_key).await;
     if !up_mgr.begin_probe(&cache_key) {
         return Ok(false);
     }
@@ -4907,6 +5066,7 @@ async fn manual_upgrade_current_track(
                                         active.stream = better.clone();
                                         active.url = better.url.clone();
                                         active.source_kind = better.source_kind;
+                                        active.direct_youtube = false;
                                         active.last_position_ms = resume_pos;
                                     }
                                 }
@@ -4952,6 +5112,123 @@ async fn manual_upgrade_current_track(
         stats.on_lossless_race_end(&cache_key);
     }
     res
+}
+
+#[tauri::command]
+async fn revert_to_original_audio(
+    app: AppHandle,
+    audio: State<'_, AudioEngine>,
+    providers: State<'_, ProviderState>,
+    quality_state: State<'_, QualitySettingsState>,
+) -> Result<bool, String> {
+    let (candidate, cache_key, last_pos, req_seq) = {
+        let Some(active_state) = app.try_state::<ActiveStreamState>() else {
+            return Ok(false);
+        };
+        let seq = active_state.play_request_seq.load(Ordering::Acquire);
+        let guard = active_state.active.lock().map_err(|e| e.to_string())?;
+        let Some(active) = guard.as_ref() else {
+            return Ok(false);
+        };
+        if is_already_original_youtube(active.direct_youtube, active.source_kind) {
+            return Ok(false);
+        }
+        (
+            active.candidate.clone(),
+            active.cache_key.clone(),
+            active.last_position_ms,
+            seq,
+        )
+    };
+    let live_pos = audio.snapshot().position_ms.max(last_pos);
+    let up_mgr = Arc::clone(&quality_state.upgrade);
+    up_mgr.forget(&cache_key);
+    up_mgr.refuse(&cache_key);
+
+    let resolver = providers
+        .resolver
+        .read()
+        .map(|g| Arc::clone(&*g))
+        .map_err(|e| e.to_string())?;
+    resolver.invalidate_cached_stream(&cache_key).await;
+
+    let target_quality = quality_state
+        .streaming_quality
+        .read()
+        .map(|g| *g)
+        .unwrap_or_default();
+    let yt_stream = resolver
+        .resolve_for_quality(&candidate, target_quality, false, true)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let still_current = app
+        .try_state::<ActiveStreamState>()
+        .filter(|st| st.is_current_play_seq(req_seq))
+        .and_then(|st| {
+            st.active
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| a.cache_key == cache_key))
+        })
+        .unwrap_or(false);
+    if !still_current {
+        return Ok(false);
+    }
+
+    let audio_clone = (*audio).clone();
+    let swap_url = yt_stream.url.clone();
+    let swap_headers = yt_stream.headers.clone();
+    let swap_result = tokio::task::spawn_blocking(move || {
+        audio_clone.hot_swap_url(swap_url, swap_headers)
+    })
+    .await
+    .map_err(|e| format!("original-audio hot-swap task failed: {e}"))
+    .and_then(|inner| inner);
+
+    let resume_pos = match swap_result {
+        Ok(aligned_ms) => aligned_ms.max(live_pos),
+        Err(err) if err.contains("aborted") => return Ok(false),
+        Err(err) => {
+            dev_log!("revert_to_original_audio hot-swap failed ({err}), falling back to position-preserving play_url_for_track");
+            let start_ms = if live_pos > 1_500 { live_pos } else { 0 };
+            audio.play_url_for_track(
+                yt_stream.url.clone(),
+                yt_stream.headers.clone(),
+                start_ms,
+                Some(candidate_video_id(&candidate)),
+            )?;
+            live_pos
+        }
+    };
+
+    record_nerd_stats_remote(&app, &yt_stream);
+    if let Some(st) = app.try_state::<ActiveStreamState>() {
+        if let Ok(mut g) = st.active.lock() {
+            if let Some(ref mut active) = *g {
+                if active.cache_key == cache_key {
+                    active.stream = yt_stream.clone();
+                    active.url = yt_stream.url.clone();
+                    active.source_kind = yt_stream.source_kind;
+                    active.direct_youtube = true;
+                    active.last_error_handled = None;
+                    active.last_position_ms = resume_pos;
+                }
+            }
+        }
+    }
+    let _ = app.emit(
+        "stream-fallback",
+        StreamFallbackPayload {
+            cache_key: cache_key.clone(),
+            attempt: 0,
+            direct_youtube: true,
+            source_kind: yt_stream.source_kind,
+            resume_position_ms: resume_pos,
+            reason: "original_audio".to_string(),
+        },
+    );
+    Ok(true)
 }
 
 #[tauri::command]
@@ -6568,6 +6845,7 @@ pub fn run() {
             set_download_quality,
             recover_playback_stream,
             manual_upgrade_current_track,
+            revert_to_original_audio,
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,
@@ -6987,5 +7265,63 @@ mod tests {
             select_initial_stream_plan(None, SourceKind::YouTube, AudioQuality::High),
             InitialStreamPlan::DirectFullResolve
         );
+    }
+
+    #[test]
+    fn quality_change_reload_decision_handles_tier_transitions() {
+        use super::should_reload_active_on_quality_change;
+        use obsidian_providers::{AudioQuality, AudioQualityTier, SourceKind};
+        // No-op when setting is unchanged
+        assert!(!should_reload_active_on_quality_change(
+            AudioQuality::MonochromeLossless,
+            AudioQuality::MonochromeLossless,
+            AudioQualityTier::Lossless,
+            SourceKind::Monochrome,
+        ));
+        // Lossless -> High must reload to downgrade
+        assert!(should_reload_active_on_quality_change(
+            AudioQuality::MonochromeLossless,
+            AudioQuality::High,
+            AudioQualityTier::HiResLossless,
+            SourceKind::Monochrome,
+        ));
+        // High -> MonochromeLossless on lossy YouTube must reload to upgrade
+        assert!(should_reload_active_on_quality_change(
+            AudioQuality::High,
+            AudioQuality::MonochromeLossless,
+            AudioQualityTier::High,
+            SourceKind::YouTube,
+        ));
+        // MonochromeLossless -> Lossless while playing Monochrome must reload (Lossless excludes Monochrome)
+        assert!(should_reload_active_on_quality_change(
+            AudioQuality::MonochromeLossless,
+            AudioQuality::Lossless,
+            AudioQualityTier::Lossless,
+            SourceKind::Monochrome,
+        ));
+        // Lossless -> MonochromeLossless when already Hi-Res Monochrome needs no reload
+        assert!(!should_reload_active_on_quality_change(
+            AudioQuality::Lossless,
+            AudioQuality::MonochromeLossless,
+            AudioQualityTier::HiResLossless,
+            SourceKind::Monochrome,
+        ));
+        // High -> Low reloads to honor lower bitrate cap
+        assert!(should_reload_active_on_quality_change(
+            AudioQuality::High,
+            AudioQuality::Low,
+            AudioQualityTier::High,
+            SourceKind::YouTube,
+        ));
+    }
+
+    #[test]
+    fn original_youtube_guard_detects_already_direct_youtube() {
+        use super::is_already_original_youtube;
+        use obsidian_providers::SourceKind;
+        assert!(is_already_original_youtube(true, SourceKind::YouTube));
+        assert!(!is_already_original_youtube(false, SourceKind::YouTube));
+        assert!(!is_already_original_youtube(true, SourceKind::Monochrome));
+        assert!(!is_already_original_youtube(false, SourceKind::JioSaavn));
     }
 }

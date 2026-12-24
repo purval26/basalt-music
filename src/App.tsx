@@ -2375,18 +2375,26 @@ export default function App() {
         sleepEndOfTrack={sleepEndOfTrack}
         onSetSleepEndOfTrack={setSleepEndOfTrack}
         onUpgradeQuality={() => {
-          void invoke<boolean>("recover_playback_stream", { forceDirectYoutube: false })
-            .then((ok) => {
-              setStreamNotice(ok ? "Checking higher quality stream…" : "Already at best available quality");
+          setStreamNotice("Searching for higher quality…");
+          void invoke<boolean>("manual_upgrade_current_track")
+            .then((upgraded) => {
+              if (!upgraded) {
+                setStreamNotice("Already at best available quality");
+              }
             })
-            .catch(() => {});
+            .catch((err) => {
+              setStreamNotice(typeof err === "string" ? err : "Could not upgrade stream quality");
+            });
         }}
         onOriginalAudio={() => {
-          void invoke<boolean>("recover_playback_stream", { forceDirectYoutube: true })
-            .then((ok) => {
-              setStreamNotice(ok ? "Switching to direct YouTube audio…" : "Already playing direct audio");
+          setStreamNotice("Switching to original YouTube audio…");
+          void invoke<boolean>("revert_to_original_audio")
+            .then((reverted) => {
+              setStreamNotice(reverted ? "Switched to Original Audio" : "Already playing Original Audio");
             })
-            .catch(() => {});
+            .catch((err) => {
+              setStreamNotice(typeof err === "string" ? err : "Could not switch to Original Audio");
+            });
         }}
         onToggleLike={
           effectiveCurrentTrack
