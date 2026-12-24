@@ -1527,11 +1527,11 @@ fn spawn_background_quality_upgrade(
         .unwrap_or(false);
     tauri::async_runtime::spawn(async move {
         let res = resolver
-            .resolve_for_quality(&candidate, target_quality, true, false)
+            .upgrade_for(&candidate, &initial_stream, target_quality, wants_dolby)
             .await;
         handle_monochrome_session_required(&up_app, &resolver);
         match res {
-            Ok(better)
+            Some(better)
                 if obsidian_providers::worth_swapping(
                     &better,
                     &initial_stream,
@@ -5089,11 +5089,11 @@ async fn manual_upgrade_current_track(
         stats.on_lossless_race_start(&cache_key);
     }
     let resolved = resolver
-        .resolve_for_quality(&candidate, target_quality, true, false)
+        .upgrade_for(&candidate, &playing_stream, target_quality, wants_dolby)
         .await;
     handle_monochrome_session_required(&app, &resolver);
     let res = match resolved {
-        Ok(better)
+        Some(better)
             if obsidian_providers::worth_swapping(
                 &better,
                 &playing_stream,
@@ -5167,7 +5167,7 @@ async fn manual_upgrade_current_track(
                 }
             }
         }
-        Ok(rejected) => {
+        Some(rejected) => {
             dev_log!(
                 "manual upgrade skipped (not worth swapping or duration mismatch): key={cache_key} source={:?} quality={:?}",
                 rejected.source_kind,
@@ -5176,9 +5176,9 @@ async fn manual_upgrade_current_track(
             up_mgr.finish_probe(&cache_key, None);
             Ok(false)
         }
-        Err(err) => {
+        None => {
             up_mgr.finish_probe(&cache_key, None);
-            Err(err.to_string())
+            Ok(false)
         }
     };
     if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {

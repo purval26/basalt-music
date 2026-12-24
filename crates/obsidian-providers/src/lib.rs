@@ -785,6 +785,142 @@ fn candidate_cache_key(candidate: &TrackCandidate) -> String {
     candidate.id.clone()
 }
 
+pub const PLAYBACK_SOURCE_BUDGET_MS: u64 = 10_000;
+
+fn is_stream_preferable(
+    candidate: &ResolvedStream,
+    current: &ResolvedStream,
+    wants_dolby: bool,
+    wants_lossless: bool,
+    max_tier: AudioQualityTier,
+) -> bool {
+    let cur_over = current.quality > max_tier;
+    let new_over = candidate.quality > max_tier;
+    match (cur_over, new_over) {
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => {
+            is_better_quality(
+                &candidate.claimed_format(),
+                Some(&current.claimed_format()),
+                wants_dolby,
+                wants_lossless,
+            ) || candidate.quality > current.quality
+        }
+        (true, true) => candidate.quality < current.quality,
+    }
+}
+
+/// Races `count` stream-resolution probes concurrently with per-probe budget,
+/// early cancellation when the top target tier is reached, and bounded sibling
+/// grace windows (`LOSSLESS_SIBLING_GRACE_MS` / `PARTIAL_BEST_SIBLING_GRACE_MS`).
+/// Mirrors `SourceResolver.kt:resolveCandidateBatch` & `resolveBestUpgradeStream`.
+pub async fn race_stream_candidates<F, Fut>(
+    count: usize,
+    wants_dolby: bool,
+    wants_lossless: bool,
+    max_tier: AudioQualityTier,
+    sibling_grace_after_lossless_ms: u64,
+    sibling_grace_after_any_match_ms: u64,
+    per_candidate_budget_ms: u64,
+    probe: F,
+) -> Option<ResolvedStream>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Option<ResolvedStream>>,
+{
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+
+    if count == 0 {
+        return None;
+    }
+    let budget = Duration::from_millis(per_candidate_budget_ms.max(1));
+    let mut futs = FuturesUnordered::new();
+    for idx in 0..count {
+        let fut = probe(idx);
+        futs.push(async move {
+            let res = tokio::time::timeout(budget, fut).await.ok().flatten();
+            (idx, res)
+        });
+    }
+
+    let mut best_idx = usize::MAX;
+    let mut best_stream: Option<ResolvedStream> = None;
+    let mut grace_deadline: Option<Instant> = None;
+
+    while !futs.is_empty() {
+        let next_item = match grace_deadline {
+            None => futs.next().await,
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remaining, futs.next()).await {
+                    Ok(item) => item,
+                    Err(_) => break,
+                }
+            }
+        };
+        let Some((idx, stream_opt)) = next_item else {
+            break;
+        };
+        let Some(stream) = stream_opt else {
+            continue;
+        };
+
+        let should_take = match best_stream.as_ref() {
+            None => true,
+            Some(current) => {
+                let strictly_better = is_stream_preferable(
+                    &stream,
+                    current,
+                    wants_dolby,
+                    wants_lossless,
+                    max_tier,
+                );
+                let current_strictly_better = !strictly_better
+                    && is_stream_preferable(
+                        current,
+                        &stream,
+                        wants_dolby,
+                        wants_lossless,
+                        max_tier,
+                    );
+                strictly_better || (!current_strictly_better && idx < best_idx)
+            }
+        };
+        if should_take {
+            best_idx = idx;
+            best_stream = Some(stream);
+        }
+
+        let Some(top) = best_stream.as_ref() else {
+            continue;
+        };
+        let top_tier = quality_tier_of(&top.claimed_format()).max(top.quality);
+        let reached_top_tier = (!wants_lossless && !wants_dolby)
+            || (wants_dolby && top.is_dolby_atmos)
+            || (!wants_dolby && top_tier >= max_tier);
+        if reached_top_tier {
+            break;
+        }
+
+        let grace_ms = if !wants_dolby && top_tier == AudioQualityTier::Lossless {
+            sibling_grace_after_lossless_ms
+        } else {
+            sibling_grace_after_any_match_ms
+        };
+        let candidate_deadline = Instant::now() + Duration::from_millis(grace_ms);
+        grace_deadline = Some(match grace_deadline {
+            Some(existing) => existing.min(candidate_deadline),
+            None => candidate_deadline,
+        });
+    }
+
+    best_stream
+}
+
 pub struct SourceResolver {
     providers: Vec<Arc<dyn MusicProvider>>,
     pub breaker: Arc<GlobalBotBreaker>,
@@ -1600,6 +1736,221 @@ impl SourceResolver {
         .await
     }
 
+    async fn validate_resolved_stream(
+        &self,
+        provider_kind: SourceKind,
+        sibling: &TrackCandidate,
+        target: &TrackCandidate,
+        stream: ResolvedStream,
+    ) -> Option<ResolvedStream> {
+        if matcher::is_preview_url(&stream.url) {
+            crate::dev_log!(
+                "resolved stream rejected as preview URL: source={:?} title={:?}",
+                provider_kind,
+                target.title
+            );
+            return None;
+        }
+        let stream_sec = stream
+            .duration_sec
+            .or_else(|| (sibling.duration_ms > 0).then_some(sibling.duration_ms / 1000));
+        let target_sec = (target.duration_ms > 0).then_some(target.duration_ms / 1000);
+        if matcher::is_preview_duration(stream_sec, target_sec) {
+            crate::dev_log!(
+                "resolved stream too short ({stream_sec:?}s vs target {target_sec:?}s); skipping preview: source={:?}",
+                provider_kind
+            );
+            return None;
+        }
+        if self.cooldowns.host_blocked(&stream.url).await
+            || self.cooldowns.url_blocked(&stream.url).await
+        {
+            crate::dev_log!(
+                "resolved URL skipped due to cooldown: source={:?}",
+                provider_kind
+            );
+            return None;
+        }
+        // YouTube, Monochrome, and Addon already pre-flight probe their stream URLs
+        // inside provider.resolve(); only probe providers that do not self-probe (JioSaavn).
+        if stream.source_kind == SourceKind::JioSaavn {
+            if let Err(error) = self
+                .prober
+                .probe_with_cooldowns(&stream.url, &stream.headers, Some(&self.cooldowns))
+                .await
+            {
+                self.cooldowns.record_url_failure(&stream.url).await;
+                crate::dev_log!(
+                    "stream rejected before selection: source={:?} quality={:?} error={error}",
+                    stream.source_kind,
+                    stream.quality
+                );
+                return None;
+            }
+            crate::dev_log!(
+                "candidate stream probe passed: source={:?} quality={:?}",
+                stream.source_kind,
+                stream.quality
+            );
+        }
+        if stream.source_kind == SourceKind::Monochrome {
+            self.monochrome_session_required
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+        crate::dev_log!(
+            "provider stream resolved: source={:?} quality={:?}",
+            stream.source_kind,
+            stream.quality
+        );
+        Some(stream)
+    }
+
+    /// Dedicated parallel upgrade resolver (mirrors `SourceResolver.kt:upgradeFor`).
+    /// Skips `playing.source_kind` (`served_by`) and providers incapable of beating
+    /// the playing tier (e.g. YouTube, or JioSaavn when already HIGH+), racing all
+    /// remaining eligible providers concurrently with a 28 s per-source budget and
+    /// cancelling slower providers immediately upon reaching the top tier.
+    pub async fn upgrade_for(
+        &self,
+        candidate: &TrackCandidate,
+        playing: &ResolvedStream,
+        target_quality: AudioQuality,
+        wants_dolby: bool,
+    ) -> Option<ResolvedStream> {
+        if candidate.title.trim().is_empty() {
+            return None;
+        }
+        let wants_lossless = target_quality.is_lossless();
+        if playing.is_dolby_atmos {
+            return None;
+        }
+        if !wants_dolby && !wants_lossless {
+            return None;
+        }
+        let current_tier = quality_tier_of(&playing.claimed_format()).max(playing.quality);
+        if !wants_dolby && current_tier == AudioQualityTier::HiResLossless {
+            return None;
+        }
+        let eligible_providers: Vec<&Arc<dyn MusicProvider>> = self
+            .providers
+            .iter()
+            .filter(|p| {
+                p.kind() != playing.source_kind
+                    && target_quality.permits(p.kind())
+                    && is_source_capable_of_beating(p.kind(), current_tier, wants_dolby, wants_lossless)
+            })
+            .collect();
+        if eligible_providers.is_empty() {
+            return None;
+        }
+        let query_list = matcher::build_queries(&candidate.title, &candidate.artist);
+        let max_tier = target_quality.max_tier();
+        race_stream_candidates(
+            eligible_providers.len(),
+            wants_dolby,
+            wants_lossless,
+            max_tier,
+            LOSSLESS_SIBLING_GRACE_MS,
+            PARTIAL_BEST_SIBLING_GRACE_MS,
+            UPGRADE_SOURCE_BUDGET_MS,
+            |provider_idx| {
+                let provider = Arc::clone(eligible_providers[provider_idx]);
+                let query_list = &query_list;
+                async move {
+                    let kind = provider.kind();
+                    let mut attempted_ids = std::collections::HashSet::<String>::new();
+                    for query in query_list {
+                        let matches = match provider.search(query).await {
+                            Ok(m) => m,
+                            Err(err) => {
+                                crate::dev_log!(
+                                    "upgrade search failed: source={:?} query={:?} err={err}",
+                                    kind,
+                                    query
+                                );
+                                continue;
+                            }
+                        };
+                        let mut scored: Vec<(TrackCandidate, i32)> = matches
+                            .into_iter()
+                            .filter_map(|item| {
+                                let score = matcher::score_candidate(&item, candidate)?;
+                                Some((item, score))
+                            })
+                            .collect();
+                        scored.sort_by(|a, b| b.1.cmp(&a.1));
+                        let to_probe: Vec<TrackCandidate> = scored
+                            .into_iter()
+                            .take(4)
+                            .map(|(item, _)| item)
+                            .filter(|item| {
+                                let id = if item.provider_id.is_empty() {
+                                    item.id.clone()
+                                } else {
+                                    item.provider_id.clone()
+                                };
+                                attempted_ids.insert(id)
+                            })
+                            .collect();
+                        if to_probe.is_empty() {
+                            continue;
+                        }
+                        let batch_best = race_stream_candidates(
+                            to_probe.len(),
+                            wants_dolby,
+                            wants_lossless,
+                            max_tier,
+                            LOSSLESS_SIBLING_GRACE_MS,
+                            PARTIAL_BEST_SIBLING_GRACE_MS,
+                            UPGRADE_SOURCE_BUDGET_MS,
+                            |cand_idx| {
+                                let provider = Arc::clone(&provider);
+                                let sibling = to_probe[cand_idx].clone();
+                                async move {
+                                    match provider.resolve(&sibling).await {
+                                        Ok(Some(stream)) => {
+                                            let verified = self
+                                                .validate_resolved_stream(kind, &sibling, candidate, stream)
+                                                .await?;
+                                            if !worth_swapping(&verified, playing, wants_dolby, wants_lossless)
+                                                || !same_recording_as(
+                                                    verified.effective_duration_sec(),
+                                                    playing.effective_duration_sec(),
+                                                )
+                                            {
+                                                return None;
+                                            }
+                                            Some(verified)
+                                        }
+                                        Ok(None) => None,
+                                        Err(err) => {
+                                            let msg = err.to_string();
+                                            if kind == SourceKind::Monochrome
+                                                && (msg.contains("401")
+                                                    || msg.contains("403")
+                                                    || msg.to_ascii_lowercase().contains("session required"))
+                                            {
+                                                self.monochrome_session_required
+                                                    .store(true, std::sync::atomic::Ordering::Release);
+                                            }
+                                            None
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        .await;
+                        if batch_best.is_some() {
+                            return batch_best;
+                        }
+                    }
+                    None
+                }
+            },
+        )
+        .await
+    }
+
     pub async fn resolve_for_quality(
         &self,
         candidate: &TrackCandidate,
@@ -1780,164 +2131,116 @@ impl SourceResolver {
         });
         let siblings: Vec<TrackCandidate> = siblings.into_iter().map(|(item, _)| item).collect();
         crate::dev_log!("resolve siblings queued: count={}", siblings.len());
-        let mut best: Option<ResolvedStream> = None;
-        let mut auth_blocked = std::collections::HashSet::<SourceKind>::new();
+        let mut source_groups: Vec<(SourceKind, Vec<TrackCandidate>)> = Vec::new();
         for sibling in siblings {
-            if auth_blocked.contains(&sibling.source_kind) {
-                continue;
+            if let Some((_, list)) = source_groups.iter_mut().find(|(k, _)| *k == sibling.source_kind) {
+                if list.len() < 3 {
+                    list.push(sibling);
+                }
+            } else {
+                source_groups.push((sibling.source_kind, vec![sibling]));
             }
-            // Once we have a verified stream at this or a better source rank, skip
-            // remaining siblings of the same/lower rank (e.g., don't probe 5 extra
-            // YouTube videos after the first one already resolved cleanly).
-            // Only allow Monochrome (rank 1) to upgrade a lossy rank-0 Addon stream.
-            if let Some(current) = best.as_ref() {
-                let sib_rank = source_rank(sibling.source_kind);
-                let cur_rank = source_rank(current.source_kind);
-                let current_tier = quality_tier_of(&current.claimed_format()).max(current.quality);
-                let can_beat = is_source_capable_of_beating(
-                    sibling.source_kind,
-                    current_tier,
-                    false,
-                    quality.is_lossless(),
-                );
-                let can_upgrade_addon_via_monochrome = cur_rank == source_rank(SourceKind::Addon)
-                    && current_tier < AudioQualityTier::Lossless
-                    && sibling.source_kind == SourceKind::Monochrome;
-                if !can_beat || (sib_rank >= cur_rank && !can_upgrade_addon_via_monochrome) {
-                    continue;
-                }
-            }
-            for provider in &self.providers {
-                if provider.kind() != sibling.source_kind {
-                    continue;
-                }
-                if provider.kind() == SourceKind::YouTube && !self.breaker.allow().await {
-                    continue;
-                }
-                match provider.resolve(&sibling).await {
-                    Ok(Some(stream)) => {
-                        if matcher::is_preview_url(&stream.url) {
-                            crate::dev_log!(
-                                "resolved stream rejected as preview URL: source={:?} title={:?}",
-                                provider.kind(),
-                                candidate.title
-                            );
-                            continue;
+        }
+        let max_tier = quality.max_tier();
+        let wants_lossless = quality.is_lossless();
+        let best = race_stream_candidates(
+            source_groups.len(),
+            false,
+            wants_lossless,
+            max_tier,
+            LOSSLESS_SIBLING_GRACE_MS,
+            PARTIAL_BEST_SIBLING_GRACE_MS,
+            PLAYBACK_SOURCE_BUDGET_MS,
+            |group_idx| {
+                let (kind, group_siblings) = &source_groups[group_idx];
+                let kind = *kind;
+                let group_siblings = group_siblings.clone();
+                async move {
+                    if kind == SourceKind::YouTube && !self.breaker.allow().await {
+                        return None;
+                    }
+                    let matching_providers: Vec<Arc<dyn MusicProvider>> = self
+                        .providers
+                        .iter()
+                        .filter(|p| p.kind() == kind)
+                        .cloned()
+                        .collect();
+                    if matching_providers.is_empty() {
+                        return None;
+                    }
+                    let mut group_best: Option<ResolvedStream> = None;
+                    let mut auth_blocked = false;
+                    for sibling in group_siblings {
+                        if auth_blocked {
+                            break;
                         }
-                        let stream_sec =
-                            (sibling.duration_ms > 0).then_some(sibling.duration_ms / 1000);
-                        let target_sec =
-                            (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000);
-                        if matcher::is_preview_duration(stream_sec, target_sec) {
-                            crate::dev_log!(
-                                "resolved stream too short ({stream_sec:?}s vs target {target_sec:?}s); skipping preview: source={:?}",
-                                provider.kind()
-                            );
-                            continue;
-                        }
-                        if self.cooldowns.host_blocked(&stream.url).await
-                            || self.cooldowns.url_blocked(&stream.url).await
-                        {
-                            crate::dev_log!(
-                                "resolved URL skipped due to cooldown: source={:?}",
-                                provider.kind()
-                            );
-                            continue;
-                        }
-                        // YouTube, Monochrome, and Addon already pre-flight probe their stream URLs
-                        // inside provider.resolve(); only probe providers that do not self-probe (JioSaavn).
-                        if stream.source_kind == SourceKind::JioSaavn {
-                            if let Err(error) = self
-                                .prober
-                                .probe_with_cooldowns(&stream.url, &stream.headers, Some(&self.cooldowns))
-                                .await
-                            {
-                                self.cooldowns.record_url_failure(&stream.url).await;
-                                crate::dev_log!("stream rejected before selection: source={:?} quality={:?} error={error}", stream.source_kind, stream.quality);
-                                continue;
-                            }
-                            crate::dev_log!(
-                                "candidate stream probe passed: source={:?} quality={:?}",
-                                stream.source_kind,
-                                stream.quality
-                            );
-                        }
-                        if stream.source_kind == SourceKind::Monochrome {
-                            self.monochrome_session_required
-                                .store(false, std::sync::atomic::Ordering::Release);
-                        }
-                        crate::dev_log!(
-                            "provider stream resolved: source={:?} quality={:?}",
-                            stream.source_kind,
-                            stream.quality
-                        );
-                        let max_tier = quality.max_tier();
-                        let should_replace = match best.as_ref() {
-                            None => true,
-                            Some(current) => {
-                                let cur_over = current.quality > max_tier;
-                                let new_over = stream.quality > max_tier;
-                                match (cur_over, new_over) {
-                                    (true, false) => true,
-                                    (false, true) => false,
-                                    (false, false) => {
-                                        stream.quality > current.quality
-                                            || is_better_quality(
-                                                &stream.claimed_format(),
-                                                Some(&current.claimed_format()),
-                                                false,
-                                                quality.is_lossless(),
-                                            )
+                        for provider in &matching_providers {
+                            match provider.resolve(&sibling).await {
+                                Ok(Some(stream)) => {
+                                    let Some(verified) = self
+                                        .validate_resolved_stream(kind, &sibling, candidate, stream)
+                                        .await
+                                    else {
+                                        continue;
+                                    };
+                                    let should_replace = match group_best.as_ref() {
+                                        None => true,
+                                        Some(current) => is_stream_preferable(
+                                            &verified,
+                                            current,
+                                            false,
+                                            wants_lossless,
+                                            max_tier,
+                                        ),
+                                    };
+                                    if should_replace {
+                                        group_best = Some(verified);
                                     }
-                                    (true, true) => stream.quality < current.quality,
+                                    if group_best
+                                        .as_ref()
+                                        .is_some_and(|s| s.quality >= max_tier && s.quality <= max_tier)
+                                    {
+                                        return group_best;
+                                    }
+                                }
+                                Ok(None) => crate::dev_log!(
+                                    "provider had no playable match: source={:?}",
+                                    kind
+                                ),
+                                Err(error) => {
+                                    let msg = error.to_string();
+                                    if msg.contains("401")
+                                        || msg.contains("403")
+                                        || msg.to_ascii_lowercase().contains("session required")
+                                    {
+                                        if kind == SourceKind::Monochrome {
+                                            self.monochrome_session_required
+                                                .store(true, std::sync::atomic::Ordering::Release);
+                                        }
+                                        crate::dev_log!(
+                                            "provider skipped for remainder of resolve (auth/session): source={:?} error={msg}",
+                                            kind
+                                        );
+                                        auth_blocked = true;
+                                        break;
+                                    } else {
+                                        crate::dev_log!(
+                                            "provider resolution failed: source={:?} error={msg}",
+                                            kind
+                                        );
+                                    }
                                 }
                             }
-                        };
-                        if should_replace {
-                            best = Some(stream);
                         }
-                        if best
-                            .as_ref()
-                            .is_some_and(|s| s.quality == max_tier)
-                        {
+                        if group_best.is_some() && !wants_lossless {
                             break;
                         }
                     }
-                    Ok(None) => crate::dev_log!(
-                        "provider had no playable match: source={:?}",
-                        provider.kind()
-                    ),
-                    Err(error) => {
-                        let msg = error.to_string();
-                        if msg.contains("401")
-                            || msg.contains("403")
-                            || msg.to_ascii_lowercase().contains("session required")
-                        {
-                            if provider.kind() == SourceKind::Monochrome {
-                                self.monochrome_session_required
-                                    .store(true, std::sync::atomic::Ordering::Release);
-                            }
-                            crate::dev_log!(
-                                "provider skipped for remainder of resolve (auth/session): source={:?} error={msg}",
-                                provider.kind()
-                            );
-                            auth_blocked.insert(provider.kind());
-                        } else {
-                            crate::dev_log!(
-                                "provider resolution failed: source={:?} error={msg}",
-                                provider.kind()
-                            );
-                        }
-                    }
+                    group_best
                 }
-            }
-            if best
-                .as_ref()
-                .is_some_and(|s| s.quality == quality.max_tier())
-            {
-                break;
-            }
-        }
+            },
+        )
+        .await;
         let stream = best.ok_or_else(|| {
             ProviderError::Unavailable("no provider resolved a playable stream".into())
         })?;
@@ -2278,6 +2581,206 @@ mod tests {
         assert!(same_recording_as(Some(206), Some(210)));
         assert!(!same_recording_as(Some(215), Some(210)));
         assert!(!same_recording_as(Some(195), Some(210)));
+    }
+
+    #[tokio::test]
+    async fn race_stream_candidates_cancels_slow_sibling_after_grace_and_exits_early_on_top_tier() {
+        let mk_stream = |url: &str, quality: AudioQualityTier, bits: u16, rate: u32| ResolvedStream {
+            url: url.to_owned(),
+            source_kind: SourceKind::Monochrome,
+            quality,
+            codec: "flac".to_owned(),
+            bitrate: if quality == AudioQualityTier::HiResLossless { 2800 } else { 900 },
+            sample_rate_hz: Some(rate),
+            bit_depth: Some(bits),
+            ..Default::default()
+        };
+
+        // 1. Top tier (HiResLossless) returns immediately without waiting for slow sibling or grace.
+        let t0 = Instant::now();
+        let top = race_stream_candidates(
+            2,
+            false,
+            true,
+            AudioQualityTier::HiResLossless,
+            200,
+            300,
+            5_000,
+            |idx| {
+                let s = mk_stream("https://fast.invalid/hires.flac", AudioQualityTier::HiResLossless, 24, 96_000);
+                async move {
+                    if idx == 0 {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        None
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        Some(s)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(top.as_ref().map(|s| s.quality), Some(AudioQualityTier::HiResLossless));
+        assert!(t0.elapsed() < Duration::from_millis(180), "should cancel slow sibling immediately on top tier");
+
+        // 2. Lossless hit waits only for grace window, then cancels stalled sibling.
+        let t1 = Instant::now();
+        let graced = race_stream_candidates(
+            2,
+            false,
+            true,
+            AudioQualityTier::HiResLossless,
+            40,
+            80,
+            5_000,
+            |idx| {
+                let s = mk_stream("https://fast.invalid/cd.flac", AudioQualityTier::Lossless, 16, 44_100);
+                async move {
+                    if idx == 0 {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        None
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        Some(s)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(graced.as_ref().map(|s| s.quality), Some(AudioQualityTier::Lossless));
+        assert!(t1.elapsed() < Duration::from_millis(250), "should stop after lossless grace window");
+
+        // 3. Better sibling arriving within grace window upgrades the winner.
+        let upgraded = race_stream_candidates(
+            2,
+            false,
+            true,
+            AudioQualityTier::HiResLossless,
+            150,
+            200,
+            5_000,
+            |idx| {
+                let cd = mk_stream("https://cd.invalid/cd.flac", AudioQualityTier::Lossless, 16, 44_100);
+                let hires = mk_stream("https://hires.invalid/hi.flac", AudioQualityTier::HiResLossless, 24, 96_000);
+                async move {
+                    if idx == 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        Some(cd)
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        Some(hires)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(upgraded.as_ref().map(|s| s.quality), Some(AudioQualityTier::HiResLossless));
+    }
+
+    #[tokio::test]
+    async fn upgrade_for_skips_served_by_and_races_higher_tier_providers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StubProvider {
+            kind: SourceKind,
+            delay_ms: u64,
+            hits: Arc<AtomicUsize>,
+            stream: Option<ResolvedStream>,
+        }
+
+        #[async_trait::async_trait]
+        impl MusicProvider for StubProvider {
+            fn kind(&self) -> SourceKind {
+                self.kind
+            }
+            async fn search(&self, _query: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+                self.hits.fetch_add(1, Ordering::SeqCst);
+                if self.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+                }
+                Ok(vec![TrackCandidate {
+                    id: format!("{:?}-1", self.kind),
+                    title: "Midnight City".into(),
+                    artist: "M83".into(),
+                    duration_ms: 243_000,
+                    source_kind: self.kind,
+                    provider_id: format!("{:?}-1", self.kind),
+                    ..Default::default()
+                }])
+            }
+            async fn resolve(&self, _candidate: &TrackCandidate) -> Result<Option<ResolvedStream>, ProviderError> {
+                if self.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+                }
+                Ok(self.stream.clone())
+            }
+        }
+
+        let jio_hits = Arc::new(AtomicUsize::new(0));
+        let addon_hits = Arc::new(AtomicUsize::new(0));
+        let mono_hits = Arc::new(AtomicUsize::new(0));
+
+        let mono_stream = ResolvedStream {
+            url: "https://mono.invalid/midnight.flac".into(),
+            source_kind: SourceKind::Monochrome,
+            quality: AudioQualityTier::HiResLossless,
+            codec: "flac".into(),
+            bitrate: 2800,
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            duration_sec: Some(243),
+            ..Default::default()
+        };
+
+        let resolver = SourceResolver::new(vec![
+            Arc::new(StubProvider {
+                kind: SourceKind::JioSaavn,
+                delay_ms: 0,
+                hits: Arc::clone(&jio_hits),
+                stream: None,
+            }),
+            Arc::new(StubProvider {
+                kind: SourceKind::Addon,
+                delay_ms: 1_500,
+                hits: Arc::clone(&addon_hits),
+                stream: None,
+            }),
+            Arc::new(StubProvider {
+                kind: SourceKind::Monochrome,
+                delay_ms: 10,
+                hits: Arc::clone(&mono_hits),
+                stream: Some(mono_stream),
+            }),
+        ]);
+
+        let candidate = TrackCandidate {
+            id: "yt-1".into(),
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            duration_ms: 243_000,
+            source_kind: SourceKind::JioSaavn,
+            provider_id: "jio-1".into(),
+            ..Default::default()
+        };
+        let playing = ResolvedStream {
+            url: "https://jio.invalid/midnight.mp4".into(),
+            source_kind: SourceKind::JioSaavn,
+            quality: AudioQualityTier::High,
+            codec: "aac".into(),
+            bitrate: 320,
+            duration_sec: Some(243),
+            ..Default::default()
+        };
+
+        let started = Instant::now();
+        let upgraded = resolver
+            .upgrade_for(&candidate, &playing, AudioQuality::MonochromeLossless, false)
+            .await;
+        assert_eq!(upgraded.as_ref().map(|s| s.source_kind), Some(SourceKind::Monochrome));
+        assert_eq!(upgraded.as_ref().map(|s| s.quality), Some(AudioQualityTier::HiResLossless));
+        assert_eq!(jio_hits.load(Ordering::SeqCst), 0, "served_by JioSaavn must be skipped");
+        assert!(mono_hits.load(Ordering::SeqCst) >= 1);
+        assert!(started.elapsed() < Duration::from_millis(600), "must cancel slow Addon once HiRes is reached");
     }
 }
 pub use providers::youtube::{
