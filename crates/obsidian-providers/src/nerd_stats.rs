@@ -44,16 +44,55 @@ impl NerdStatsSnapshot {
     pub fn classify(mut self) -> Self {
         let mime = self.mime_type.as_deref().unwrap_or("").to_ascii_lowercase();
         let codec = self.codec.as_deref().unwrap_or("").to_ascii_lowercase();
+
+        let demuxed_is_atmos = is_dolby_atmos_mime(&mime) || is_dolby_atmos_mime(&codec);
+        let demuxed_is_lossless = is_lossless_mime(&mime) || is_lossless_mime(&codec);
+        let demuxed_is_lossy =
+            !demuxed_is_lossless && (is_known_lossy_mime(&mime) || is_known_lossy_mime(&codec));
+
+        // Reconcile demuxed container/codec facts against claimed metadata (mirrors Android NerdStats.kt).
+        if let Some(claimed) = self.claimed.as_mut() {
+            if claimed.is_lossless && demuxed_is_lossy {
+                claimed.is_lossless = false;
+                claimed.bit_depth = None;
+                if let Some(ref c) = self.codec {
+                    if !c.is_empty() {
+                        claimed.codec = Some(c.clone());
+                    }
+                }
+                if self.bitrate_kbps.is_some() {
+                    claimed.kbps = self.bitrate_kbps;
+                }
+                if self.sample_rate_hz.is_some() {
+                    claimed.sample_rate_hz = self.sample_rate_hz;
+                }
+            } else if demuxed_is_lossless && !claimed.is_lossless {
+                claimed.is_lossless = true;
+                if let Some(ref c) = self.codec {
+                    if !c.is_empty() {
+                        claimed.codec = Some(c.clone());
+                    }
+                }
+                if self.bit_depth.is_some() {
+                    claimed.bit_depth = self.bit_depth;
+                }
+                if self.sample_rate_hz.is_some() {
+                    claimed.sample_rate_hz = self.sample_rate_hz;
+                }
+                if self.channels.is_some() {
+                    claimed.channels = self.channels;
+                }
+            }
+        }
+
         let claimed = self.claimed.as_ref();
 
-        self.is_dolby_atmos = is_dolby_atmos_mime(&mime)
-            || codec.contains("ec-3")
-            || codec.contains("eac3")
-            || claimed.is_some_and(|c| c.is_dolby_atmos);
+        self.is_dolby_atmos =
+            demuxed_is_atmos || claimed.is_some_and(|c| c.is_dolby_atmos);
 
-        self.is_lossless = if is_lossless_mime(&mime) || codec.contains("flac") || codec.contains("alac") || codec.contains("pcm") {
+        self.is_lossless = if demuxed_is_lossless {
             true
-        } else if is_known_lossy_mime(&mime) || self.is_dolby_atmos {
+        } else if demuxed_is_lossy || self.is_dolby_atmos {
             false
         } else {
             claimed.is_some_and(|c| c.is_lossless)
@@ -67,11 +106,14 @@ impl NerdStatsSnapshot {
             && (resolved_bit_depth.unwrap_or(0) > 16 || resolved_sample_rate.unwrap_or(0) > 48_000);
 
         if self.pcm_data_rate_kbps.is_none() {
-            if let (Some(sr), Some(ch), Some(bits)) =
-                (resolved_sample_rate, self.channels.or_else(|| claimed.and_then(|c| c.channels)), resolved_bit_depth)
-            {
+            if let (Some(sr), Some(ch), Some(bits)) = (
+                resolved_sample_rate,
+                self.channels.or_else(|| claimed.and_then(|c| c.channels)),
+                resolved_bit_depth,
+            ) {
                 if sr > 0 && ch > 0 && bits > 0 {
-                    self.pcm_data_rate_kbps = Some((sr as u64 * ch as u64 * bits as u64 / 1000) as u32);
+                    self.pcm_data_rate_kbps =
+                        Some((sr as u64 * ch as u64 * bits as u64 / 1000) as u32);
                 }
             }
         }
@@ -236,24 +278,38 @@ impl NerdStatsState {
     }
 }
 
-fn is_lossless_mime(mime: &str) -> bool {
-    mime.contains("flac") || mime.contains("alac") || mime.contains("wav") || mime.contains("pcm")
+pub fn is_lossless_mime(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    lower.contains("flac")
+        || lower.contains("alac")
+        || lower.contains("wav")
+        || lower.contains("pcm")
 }
 
-fn is_known_lossy_mime(mime: &str) -> bool {
-    mime.contains("opus")
-        || mime.contains("mp4a")
-        || mime.contains("aac")
-        || mime.contains("mpeg")
-        || mime.contains("mp3")
-        || mime.contains("vorbis")
+pub fn is_known_lossy_mime(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    if is_lossless_mime(&lower) {
+        return false;
+    }
+    lower.contains("opus")
+        || lower.contains("mp4a")
+        || lower.contains("aac")
+        || lower.contains("mpeg")
+        || lower.contains("mp3")
+        || lower.contains("vorbis")
+        || lower.contains("m4a")
+        || ((lower.contains("eac3") || lower.contains("ec-3")) && !is_dolby_atmos_mime(&lower))
 }
 
-fn is_dolby_atmos_mime(mime: &str) -> bool {
-    mime.contains("eac3-joc")
-        || mime.contains("eac3")
-        || mime.contains("ac4")
-        || mime.contains("true-hd")
+pub fn is_dolby_atmos_mime(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    lower.contains("eac3-joc")
+        || (lower.contains("eac3") && lower.contains("joc"))
+        || lower.contains("ac4")
+        || lower.contains("ac-4")
+        || lower.contains("true-hd")
+        || lower.contains("truehd")
+        || lower.contains("atmos")
 }
 
 #[cfg(test)]
@@ -331,5 +387,74 @@ mod tests {
 
         state.on_lossless_race_end("track-2");
         assert!(!state.current().racing_lossless);
+    }
+
+    #[test]
+    fn plain_eac3_is_not_dolby_atmos_and_demuxed_reconciles_claimed() {
+        // Plain E-AC-3 (5.1 surround without JOC) must NOT be tagged as Dolby Atmos
+        assert!(!is_dolby_atmos_mime("audio/eac3"));
+        assert!(!is_dolby_atmos_mime("audio/ec-3"));
+        assert!(is_dolby_atmos_mime("audio/eac3-joc"));
+        assert!(is_dolby_atmos_mime("audio/eac3+joc"));
+        assert!(is_dolby_atmos_mime("audio/ac-4"));
+        assert!(is_dolby_atmos_mime("audio/truehd"));
+        assert!(is_dolby_atmos_mime("audio/dolby-atmos"));
+
+        let plain_eac3 = NerdStatsSnapshot {
+            mime_type: Some("audio/eac3".to_owned()),
+            codec: Some("ec-3".to_owned()),
+            bitrate_kbps: Some(384),
+            ..Default::default()
+        }
+        .classify();
+        assert!(!plain_eac3.is_dolby_atmos);
+        assert!(!plain_eac3.is_lossless);
+        assert_eq!(plain_eac3.quality_badge, "High Quality");
+
+        // Demuxed lossy overrides a falsely claimed lossless format
+        let downgraded = NerdStatsSnapshot {
+            mime_type: Some("audio/mp4a-latm".to_owned()),
+            codec: Some("aac".to_owned()),
+            bitrate_kbps: Some(256),
+            sample_rate_hz: Some(44_100),
+            claimed: Some(ClaimedStreamFormat {
+                codec: Some("flac".to_owned()),
+                kbps: Some(1411),
+                bit_depth: Some(24),
+                sample_rate_hz: Some(96_000),
+                is_lossless: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .classify();
+        assert!(!downgraded.is_lossless);
+        assert_eq!(downgraded.quality_badge, "High Quality");
+        let c = downgraded.claimed.as_ref().expect("claimed present");
+        assert!(!c.is_lossless);
+        assert_eq!(c.bit_depth, None);
+
+        // Demuxed lossless upgrades a claimed lossy format
+        let upgraded = NerdStatsSnapshot {
+            mime_type: Some("audio/flac".to_owned()),
+            codec: Some("flac".to_owned()),
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            channels: Some(2),
+            claimed: Some(ClaimedStreamFormat {
+                codec: Some("aac".to_owned()),
+                kbps: Some(256),
+                is_lossless: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .classify();
+        assert!(upgraded.is_lossless);
+        assert!(upgraded.is_hi_res);
+        assert_eq!(upgraded.quality_badge, "Hi-Res Lossless");
+        let c2 = upgraded.claimed.as_ref().expect("claimed present");
+        assert!(c2.is_lossless);
+        assert_eq!(c2.bit_depth, Some(24));
     }
 }

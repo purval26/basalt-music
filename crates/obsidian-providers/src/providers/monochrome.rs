@@ -274,6 +274,7 @@ pub fn parse_search_response(root: &Value, limit: usize) -> Vec<TrackCandidate> 
             thumbnail_url,
             item_type: Some("song".into()),
             isrc,
+            is_lossless: true,
             ..Default::default()
         });
     }
@@ -410,7 +411,9 @@ impl MonochromeProvider {
             mime_type,
             codec,
             bitrate,
+            duration_sec: (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000),
             headers: HashMap::from([("User-Agent".into(), UA.into())]),
+            ..Default::default()
         })
     }
 }

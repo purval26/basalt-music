@@ -413,10 +413,12 @@ impl MusicProvider for JioSaavnProvider {
             mime_type: "audio/mp4".into(),
             codec: "aac".into(),
             bitrate: reported_kbps * 1000,
+            duration_sec: (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000),
             headers: HashMap::from([
                 ("User-Agent".into(), UA.into()),
                 ("X-Forwarded-For".into(), "49.36.0.1".into()),
             ]),
+            ..Default::default()
         }))
     }
 }

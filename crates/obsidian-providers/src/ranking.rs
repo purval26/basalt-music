@@ -489,6 +489,7 @@ mod tests {
             album_id: album_id.map(str::to_string),
             artist_id: None,
             isrc: None,
+            ..Default::default()
         }
     }
 

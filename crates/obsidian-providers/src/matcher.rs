@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 
-use crate::{AudioQualityTier, TrackCandidate};
+use crate::TrackCandidate;
 
 pub const DURATION_LIMIT_SEC: u64 = 40;
 pub const VIDEO_DURATION_LIMIT_SEC: u64 = 75;
@@ -674,16 +674,9 @@ pub fn score_candidate(candidate: &TrackCandidate, target: &TrackCandidate) -> O
     };
 
     let isrc_bonus = if same_isrc { 500 } else { 0 };
-    let quality_bonus = match candidate.source_kind {
-        crate::SourceKind::Monochrome | crate::SourceKind::Addon => {
-            if matches!(target.source_kind, crate::SourceKind::YouTube) {
-                let _ = AudioQualityTier::Lossless;
-            }
-            0
-        }
-        _ => 0,
-    };
-    Some(1000 + isrc_bonus + artist_val + dur_score + quality_bonus)
+    let atmos_bonus = if candidate.is_dolby_atmos { 25 } else { 0 };
+    let lossless_bonus = if candidate.is_lossless { 15 } else { 0 };
+    Some(1000 + isrc_bonus + artist_val + dur_score + atmos_bonus + lossless_bonus)
 }
 
 #[cfg(test)]
@@ -770,5 +763,21 @@ mod tests {
         let short_target = cand("Interlude", "Artist", 32, None);
         let short_cand = cand("Interlude", "Artist", 30, None);
         assert!(score_candidate(&short_cand, &short_target).is_some());
+    }
+
+    #[test]
+    fn atmos_and_lossless_flags_award_scoring_bonus() {
+        let target = cand("Blinding Lights", "The Weeknd", 200, None);
+        let plain = cand("Blinding Lights", "The Weeknd", 200, None);
+        let mut lossless = cand("Blinding Lights", "The Weeknd", 200, None);
+        lossless.is_lossless = true;
+        let mut atmos = cand("Blinding Lights", "The Weeknd", 200, None);
+        atmos.is_dolby_atmos = true;
+
+        let s_plain = score_candidate(&plain, &target).expect("plain matches");
+        let s_lossless = score_candidate(&lossless, &target).expect("lossless matches");
+        let s_atmos = score_candidate(&atmos, &target).expect("atmos matches");
+        assert!(s_lossless > s_plain, "lossless candidate should outscore plain");
+        assert!(s_atmos > s_plain, "dolby atmos candidate should outscore plain");
     }
 }

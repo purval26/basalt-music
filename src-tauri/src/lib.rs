@@ -604,6 +604,7 @@ fn should_advance_on_terminal_error(consecutive_errors: u8, has_next: bool) -> b
 #[derive(Clone)]
 struct ActiveStream {
     candidate: TrackCandidate,
+    stream: ResolvedStream,
     cache_key: String,
     url: String,
     source_kind: SourceKind,
@@ -625,9 +626,14 @@ struct ActiveStreamState {
 
 impl ActiveStreamState {
     fn next_play_seq(&self) -> u64 {
+        self.recovering.store(false, Ordering::Release);
         self.play_request_seq
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1)
+    }
+
+    fn current_play_seq(&self) -> u64 {
+        self.play_request_seq.load(Ordering::Acquire)
     }
 
     fn is_current_play_seq(&self, seq: u64) -> bool {
@@ -677,7 +683,7 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
         if err.eq_ignore_ascii_case("Download cancelled") {
             return;
         }
-        let _ = trigger_stream_fallback_inner(app.clone(), err.to_owned(), snap.position_ms, false);
+        let _ = trigger_stream_fallback_inner(app.clone(), err.to_owned(), snap.position_ms, false, false);
         return;
     }
     if snap.state == PlaybackState::Playing {
@@ -737,11 +743,11 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
             }
         }
         if let Some(reason) = preview_fallback_reason {
-            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true);
+            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true, false);
             return;
         }
         if let Some(reason) = stall_reason {
-            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true);
+            let _ = trigger_stream_fallback_inner(app.clone(), reason, snap.position_ms, true, false);
             return;
         }
         if is_advancing {
@@ -767,6 +773,7 @@ fn trigger_stream_fallback_inner(
     err_msg: String,
     position_ms: u64,
     force_fresh_on_error: bool,
+    manual_upgrade: bool,
 ) -> bool {
     let Some(active_state) = app.try_state::<ActiveStreamState>() else {
         return false;
@@ -774,6 +781,7 @@ fn trigger_stream_fallback_inner(
     if active_state.recovering.load(Ordering::Acquire) {
         return false;
     }
+    let fallback_seq = active_state.current_play_seq();
     let snapshot = {
         let Ok(mut guard) = active_state.active.lock() else {
             return false;
@@ -825,6 +833,12 @@ fn trigger_stream_fallback_inner(
                 .fetch_add(1, Ordering::AcqRel);
             let advance_app = app.clone();
             tauri::async_runtime::spawn(async move {
+                if advance_app
+                    .try_state::<ActiveStreamState>()
+                    .is_some_and(|s| !s.is_current_play_seq(fallback_seq))
+                {
+                    return;
+                }
                 if let Err(err) = navigate_next(&advance_app, true).await {
                     dev_log!("terminal error auto-advance failed: {err}");
                 }
@@ -857,9 +871,13 @@ fn trigger_stream_fallback_inner(
         Some(dur) if raw_resume >= dur.saturating_sub(2_000) => 0,
         _ => raw_resume,
     };
-    let direct_youtube = snapshot.direct_youtube
-        || snapshot.source_kind != SourceKind::YouTube
-        || decision.attempt >= 2;
+    let direct_youtube = if manual_upgrade {
+        false
+    } else {
+        snapshot.direct_youtube
+            || snapshot.source_kind != SourceKind::YouTube
+            || decision.attempt >= 2
+    };
     let force_fresh = decision.force_fresh || force_fresh_on_error;
 
     dev_log!(
@@ -880,16 +898,29 @@ fn trigger_stream_fallback_inner(
             return;
         };
 
-        // 1. Invalidate failed URL in stream_cache and record cooldown.
+        // 1. Invalidate cached URL in stream_cache and record cooldown for real errors.
         resolver.invalidate_cached_stream(&snapshot.cache_key).await;
         if let Some(status) = http_status {
             resolver.cooldowns.record_http(&snapshot.url, status).await;
         }
-        resolver.cooldowns.record_url_failure(&snapshot.url).await;
+        if !manual_upgrade || http_status.is_some() {
+            resolver.cooldowns.record_url_failure(&snapshot.url).await;
+        }
 
         // 2. Backoff before re-resolving.
         if decision.backoff_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(decision.backoff_ms)).await;
+        }
+
+        if app
+            .try_state::<ActiveStreamState>()
+            .is_some_and(|st| !st.is_current_play_seq(fallback_seq))
+        {
+            dev_log!(
+                "StreamFallback discarded (superseded before resolve): key={}",
+                snapshot.cache_key
+            );
+            return;
         }
 
         // 3. Resolve next provider/client (forcing direct YouTube fallback when appropriate).
@@ -897,6 +928,16 @@ fn trigger_stream_fallback_inner(
             .resolve_with_options(&snapshot.candidate, force_fresh, direct_youtube)
             .await;
         handle_monochrome_session_required(&app, &resolver);
+        if app
+            .try_state::<ActiveStreamState>()
+            .is_some_and(|st| !st.is_current_play_seq(fallback_seq))
+        {
+            dev_log!(
+                "StreamFallback discarded (superseded after resolve): key={}",
+                snapshot.cache_key
+            );
+            return;
+        }
         match resolved {
             Ok(new_stream) => {
                 if let Some(audio) = app.try_state::<AudioEngine>() {
@@ -913,6 +954,7 @@ fn trigger_stream_fallback_inner(
                                 if let Ok(mut guard) = st.active.lock() {
                                     *guard = Some(ActiveStream {
                                         candidate: snapshot.candidate.clone(),
+                                        stream: new_stream.clone(),
                                         cache_key: snapshot.cache_key.clone(),
                                         url: new_stream.url.clone(),
                                         source_kind: new_stream.source_kind,
@@ -960,7 +1002,9 @@ fn trigger_stream_fallback_inner(
         }
 
         if let Some(st) = app.try_state::<ActiveStreamState>() {
-            st.recovering.store(false, Ordering::Release);
+            if st.is_current_play_seq(fallback_seq) {
+                st.recovering.store(false, Ordering::Release);
+            }
         }
     });
 
@@ -1139,15 +1183,7 @@ fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
         .nth(1)
         .and_then(|s| s.split(';').next())
         .map(|s| s.trim().to_owned());
-    let kbps = (stream.bitrate > 0).then_some(stream.bitrate / 1000);
-    let mime_lower = stream.mime_type.to_ascii_lowercase();
-    let codec_lower = stream.codec.to_ascii_lowercase();
-    let is_atmos = mime_lower.contains("eac3") || codec_lower.contains("ec-3");
-    let is_lossless = !is_atmos
-        && (mime_lower.contains("flac")
-            || mime_lower.contains("alac")
-            || codec_lower.contains("flac")
-            || codec_lower.contains("alac"));
+    let claimed = stream.claimed_format();
     let media_id = app
         .try_state::<ActiveStreamState>()
         .and_then(|st| st.active.lock().ok().and_then(|g| g.as_ref().map(|a| a.cache_key.clone())));
@@ -1157,14 +1193,11 @@ fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
         mime_type: (!stream.mime_type.is_empty()).then(|| stream.mime_type.clone()),
         container,
         codec: (!stream.codec.is_empty()).then(|| stream.codec.clone()),
-        bitrate_kbps: kbps,
-        claimed: Some(obsidian_providers::ClaimedStreamFormat {
-            codec: (!stream.codec.is_empty()).then(|| stream.codec.clone()),
-            kbps,
-            is_lossless,
-            is_dolby_atmos: is_atmos,
-            ..Default::default()
-        }),
+        bitrate_kbps: claimed.kbps,
+        sample_rate_hz: claimed.sample_rate_hz,
+        channels: claimed.channels,
+        bit_depth: claimed.bit_depth,
+        claimed: Some(claimed),
         playback_label: format!("{:?}", stream.quality),
         ..Default::default()
     });
@@ -1319,6 +1352,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         if let Ok(mut active) = active_state.active.lock() {
             *active = Some(ActiveStream {
                 candidate: candidate.clone(),
+                stream: stream.clone(),
                 cache_key,
                 url: stream.url.clone(),
                 source_kind: stream.source_kind,
@@ -2358,6 +2392,23 @@ async fn get_mood_and_genres(
 }
 
 #[tauri::command]
+async fn get_mood_genre_artwork(
+    browse_id: String,
+    params: Option<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<Option<String>, String> {
+    let resolver = Arc::clone(
+        &*providers
+            .resolver
+            .read()
+            .map_err(|_| "provider state unavailable")?,
+    );
+    Ok(resolver
+        .get_mood_genre_artwork(&browse_id, params.as_deref())
+        .await)
+}
+
+#[tauri::command]
 async fn browse_category(
     browse_id: String,
     params: Option<String>,
@@ -2496,6 +2547,7 @@ async fn resolve_and_play(
                     codec: codec.into(),
                     bitrate: 0,
                     headers: Default::default(),
+                    ..Default::default()
                 });
             }
         }
@@ -2582,6 +2634,7 @@ async fn resolve_and_play(
         if let Ok(mut active) = active_state.active.lock() {
             *active = Some(ActiveStream {
                 candidate: candidate.clone(),
+                stream: stream.clone(),
                 cache_key: cache_key.clone(),
                 url: stream.url.clone(),
                 source_kind: stream.source_kind,
@@ -2604,14 +2657,28 @@ async fn resolve_and_play(
             let up_candidate = candidate.clone();
             let up_key = cache_key.clone();
             let up_mgr = Arc::clone(&upgrade_mgr);
-            let initial_quality = stream.quality;
+            let initial_stream = stream.clone();
+            let wants_dolby = app
+                .try_state::<AppSettingsState>()
+                .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
+                .unwrap_or(false);
             tauri::async_runtime::spawn(async move {
                 let res = up_resolver
                     .resolve_for_quality(&up_candidate, target_quality, true, false)
                     .await;
                 handle_monochrome_session_required(&up_app, &up_resolver);
                 match res {
-                    Ok(better) if better.quality > initial_quality => {
+                    Ok(better)
+                        if obsidian_providers::worth_swapping(
+                            &better,
+                            &initial_stream,
+                            wants_dolby,
+                            target_quality.is_lossless(),
+                        ) && obsidian_providers::same_recording_as(
+                            better.effective_duration_sec(),
+                            initial_stream.effective_duration_sec(),
+                        ) =>
+                    {
                         up_mgr.finish_probe(&up_key, Some(better.clone()));
                         let still_current = up_app
                             .try_state::<ActiveStreamState>()
@@ -2661,6 +2728,7 @@ async fn resolve_and_play(
                                                 if let Ok(mut g) = st.active.lock() {
                                                     if let Some(ref mut active) = *g {
                                                         if active.cache_key == up_key {
+                                                            active.stream = better.clone();
                                                             active.url = better.url.clone();
                                                             active.source_kind = better.source_kind;
                                                             active.last_position_ms = resume_pos;
@@ -2680,7 +2748,7 @@ async fn resolve_and_play(
                                             );
                                             dev_log!(
                                                 "QualityUpgrade seamless hot-swap complete: key={up_key} {:?} -> {:?} aligned_ms={aligned_ms}",
-                                                initial_quality,
+                                                initial_stream.quality,
                                                 better.quality
                                             );
                                         }
@@ -4650,7 +4718,7 @@ async fn manual_upgrade_current_track(
     providers: State<'_, ProviderState>,
     quality_state: State<'_, QualitySettingsState>,
 ) -> Result<bool, String> {
-    let (candidate, cache_key, last_pos, req_seq) = {
+    let (candidate, playing_stream, cache_key, last_pos, req_seq) = {
         let Some(active_state) = app.try_state::<ActiveStreamState>() else {
             return Ok(false);
         };
@@ -4661,6 +4729,7 @@ async fn manual_upgrade_current_track(
         };
         (
             active.candidate.clone(),
+            active.stream.clone(),
             active.cache_key.clone(),
             active.last_position_ms,
             seq,
@@ -4674,6 +4743,10 @@ async fn manual_upgrade_current_track(
     if !target_quality.is_lossless() {
         return Ok(false);
     }
+    let wants_dolby = app
+        .try_state::<AppSettingsState>()
+        .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
+        .unwrap_or(false);
     let resolver = providers
         .resolver
         .read()
@@ -4692,7 +4765,17 @@ async fn manual_upgrade_current_track(
         .await;
     handle_monochrome_session_required(&app, &resolver);
     let res = match resolved {
-        Ok(better) => {
+        Ok(better)
+            if obsidian_providers::worth_swapping(
+                &better,
+                &playing_stream,
+                wants_dolby,
+                target_quality.is_lossless(),
+            ) && obsidian_providers::same_recording_as(
+                better.effective_duration_sec(),
+                playing_stream.effective_duration_sec(),
+            ) =>
+        {
             up_mgr.finish_probe(&cache_key, Some(better.clone()));
             let still_current = app
                 .try_state::<ActiveStreamState>()
@@ -4725,6 +4808,7 @@ async fn manual_upgrade_current_track(
                             if let Ok(mut g) = st.active.lock() {
                                 if let Some(ref mut active) = *g {
                                     if active.cache_key == cache_key {
+                                        active.stream = better.clone();
                                         active.url = better.url.clone();
                                         active.source_kind = better.source_kind;
                                         active.last_position_ms = resume_pos;
@@ -4754,6 +4838,15 @@ async fn manual_upgrade_current_track(
                 }
             }
         }
+        Ok(rejected) => {
+            dev_log!(
+                "manual upgrade skipped (not worth swapping or duration mismatch): key={cache_key} source={:?} quality={:?}",
+                rejected.source_kind,
+                rejected.quality
+            );
+            up_mgr.finish_probe(&cache_key, None);
+            Ok(false)
+        }
         Err(err) => {
             up_mgr.finish_probe(&cache_key, None);
             Err(err.to_string())
@@ -4772,20 +4865,30 @@ async fn recover_playback_stream(
     force_direct_youtube: Option<bool>,
 ) -> Result<bool, String> {
     let snap = audio.snapshot();
-    if let Some(true) = force_direct_youtube {
-        let active_state = app.state::<ActiveStreamState>();
-        if let Ok(mut guard) = active_state.active.lock() {
-            if let Some(ref mut active) = *guard {
-                active.direct_youtube = true;
-                active.last_error_handled = None;
-            }
-        };
+    let want_direct_yt = force_direct_youtube.unwrap_or(false);
+    let active_state = app.state::<ActiveStreamState>();
+    let cache_key = if let Ok(mut guard) = active_state.active.lock() {
+        if let Some(ref mut active) = *guard {
+            active.direct_youtube = want_direct_yt;
+            active.last_error_handled = None;
+            Some(active.cache_key.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if !want_direct_yt {
+        if let Ok(mut retry) = active_state.retry_state.lock() {
+            retry.on_track_changed(cache_key.as_deref());
+        }
     }
     let triggered = trigger_stream_fallback_inner(
         app.clone(),
         snap.error.clone().unwrap_or_else(|| "manual recovery".to_owned()),
         snap.position_ms,
         true,
+        !want_direct_yt,
     );
     Ok(triggered)
 }
@@ -6427,6 +6530,7 @@ pub fn run() {
             browse_entity,
             browse_category,
             get_mood_and_genres,
+            get_mood_genre_artwork,
             fetch_spotify_canvas,
             preview_spotify_import,
             import_spotify_playlist,

@@ -912,7 +912,9 @@ impl YouTubeProvider {
                 mime_type: format.mime_type.clone(),
                 codec: if format.mime_type.contains("opus") { "opus" } else { "aac" }.into(),
                 bitrate: format.audio_bitrate.unwrap_or(format.bitrate as u32),
+                duration_sec: (candidate.duration_ms > 0).then_some(candidate.duration_ms / 1000),
                 headers,
+                ..Default::default()
             };
             if let Err(error) = self.prober.probe(&stream.url, &stream.headers).await {
                 crate::dev_log!(
@@ -1100,11 +1102,7 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
                                         artist = part.to_owned();
                                     }
                                 }
-                                let thumbnail_url = renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-                                    .as_array()
-                                    .and_then(|items| items.last())
-                                    .and_then(|item| item["url"].as_str())
-                                    .map(str::to_owned)
+                                let thumbnail_url = extract_item_thumbnail(renderer)
                                     .or_else(|| Some(format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")));
                                 out.push(TrackCandidate {
                                     id: vid.clone(),
@@ -1160,12 +1158,9 @@ fn parse_search_candidates(value: &Value) -> Vec<TrackCandidate> {
                         renderer["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]
                             .get("text"),
                     )
+                    .or_else(|| text_of(renderer.get("subtitle")))
                     .unwrap_or_default();
-                    let thumbnail_url = renderer["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-                        .as_array()
-                        .and_then(|items| items.last())
-                        .and_then(|item| item["url"].as_str())
-                        .map(str::to_owned);
+                    let thumbnail_url = extract_item_thumbnail(renderer);
                     if !out.iter().any(|candidate| candidate.provider_id == browse_id) {
                         out.push(TrackCandidate {
                             id: browse_id.clone(),
@@ -1315,13 +1310,25 @@ fn spell_correction(value: &Value) -> Option<String> {
 }
 
 
+fn normalize_thumb_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        Some(format!("https:{trimmed}"))
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 fn largest_thumbnail(node: &Value) -> Option<String> {
     node.get("thumbnails")
         .and_then(Value::as_array)
         .and_then(|arr| arr.last())
         .and_then(|item| item.get("url"))
         .and_then(Value::as_str)
-        .map(str::to_owned)
+        .and_then(normalize_thumb_url)
         .or_else(|| {
             node.get("musicThumbnailRenderer")
                 .and_then(|r| r.get("thumbnail"))
@@ -1332,6 +1339,14 @@ fn largest_thumbnail(node: &Value) -> Option<String> {
                 .and_then(|r| r.get("thumbnail"))
                 .and_then(largest_thumbnail)
         })
+}
+
+/// Mirrors MusicService.kt:1742-1745 thumbnail extraction across all YT Music renderers.
+fn extract_item_thumbnail(item: &Value) -> Option<String> {
+    item.get("thumbnailRenderer")
+        .and_then(largest_thumbnail)
+        .or_else(|| item.get("thumbnail").and_then(largest_thumbnail))
+        .or_else(|| item.get("foregroundThumbnail").and_then(largest_thumbnail))
 }
 
 fn join_runs_text(node: Option<&Value>) -> Option<String> {
@@ -1397,21 +1412,51 @@ pub fn parse_browse_response(
         }
     };
 
-    let header = value.get("header");
-    let detail_header = header
-        .and_then(|h| h.get("musicDetailHeaderRenderer"))
-        .or_else(|| {
-            header
-                .and_then(|h| h.get("musicEditablePlaylistDetailHeaderRenderer"))
-                .and_then(|e| e.get("header"))
-                .and_then(|h| h.get("musicDetailHeaderRenderer"))
-        })
-        .or_else(|| header.and_then(|h| h.get("musicResponsiveHeaderRenderer")))
-        .or_else(|| header.and_then(|h| h.get("musicImmersiveHeaderRenderer")))
-        .or_else(|| header.and_then(|h| h.get("musicVisualHeaderRenderer")));
+    fn find_detail_header(v: &Value) -> Option<&Value> {
+        match v {
+            Value::Object(map) => {
+                if let Some(editable) = map.get("musicEditablePlaylistDetailHeaderRenderer") {
+                    if let Some(inner) = editable
+                        .get("header")
+                        .and_then(|h| {
+                            h.get("musicDetailHeaderRenderer")
+                                .or_else(|| h.get("musicResponsiveHeaderRenderer"))
+                        })
+                    {
+                        return Some(inner);
+                    }
+                }
+                for key in [
+                    "musicDetailHeaderRenderer",
+                    "musicResponsiveHeaderRenderer",
+                    "musicImmersiveHeaderRenderer",
+                    "musicVisualHeaderRenderer",
+                ] {
+                    if let Some(h) = map.get(key) {
+                        return Some(h);
+                    }
+                }
+                map.values().find_map(find_detail_header)
+            }
+            Value::Array(items) => items.iter().find_map(find_detail_header),
+            _ => None,
+        }
+    }
+
+    let detail_header = value
+        .get("header")
+        .and_then(find_detail_header)
+        .or_else(|| find_detail_header(value));
 
     let title = detail_header
         .and_then(|h| join_runs_text(h.get("title")))
+        .or_else(|| {
+            value
+                .pointer("/microformat/microformatDataRenderer/title")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_end_matches(" - YouTube Music").trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| browse_id.to_owned());
 
     let subtitle = detail_header
@@ -1448,9 +1493,7 @@ pub fn parse_browse_response(
         })
         .unwrap_or_default();
 
-    let thumbnail_url = detail_header
-        .and_then(|h| h.get("thumbnail"))
-        .and_then(largest_thumbnail);
+    let thumbnail_url = detail_header.and_then(extract_item_thumbnail);
 
     let default_artist = if normalized_type == "artist" {
         title.clone()
@@ -1687,6 +1730,42 @@ impl MusicProvider for YouTubeProvider {
             .call("browse", body, name, version, client_id, "")
             .await?;
         Ok(parse_mood_and_genres(&response))
+    }
+    async fn get_mood_genre_artwork(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+    ) -> Result<Option<String>, ProviderError> {
+        static CACHE: OnceLock<RwLock<std::collections::HashMap<String, Option<String>>>> =
+            OnceLock::new();
+        let cache = CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
+        let key = format!("{}:{}", browse_id, params.unwrap_or_default());
+        if let Ok(guard) = cache.read() {
+            if let Some(hit) = guard.get(&key) {
+                return Ok(hit.clone());
+            }
+        }
+        let (name, version, client_id) = CLIENTS[4];
+        let mut body = serde_json::json!({ "browseId": browse_id });
+        if let Some(p) = params.filter(|s| !s.is_empty()) {
+            body["params"] = Value::String(p.to_owned());
+        }
+        let response = self
+            .call("browse", body, name, version, client_id, "")
+            .await?;
+        let page = parse_home_page(&response);
+        let artwork = page
+            .sections
+            .into_iter()
+            .flat_map(|s| s.items.into_iter())
+            .find_map(|item| item.thumbnail_url.filter(|u| !u.trim().is_empty()));
+        if let Ok(mut guard) = cache.write() {
+            if guard.len() >= 48 {
+                guard.clear();
+            }
+            guard.insert(key, artwork.clone());
+        }
+        Ok(artwork)
     }
     async fn get_home_page(
         &self,
@@ -1960,7 +2039,9 @@ impl MusicProvider for YouTubeProvider {
                         mime_type: mime.into(),
                         codec: codec.into(),
                         bitrate: f["bitrate"].as_u64().unwrap_or(0) as u32,
+                        duration_sec: (c.duration_ms > 0).then_some(c.duration_ms / 1000),
                         headers: media_headers(&actual_client),
+                        ..Default::default()
                     };
                     let has_clen = url::Url::parse(&stream.url).ok().is_some_and(|u| {
                         u.query_pairs()
@@ -2122,6 +2203,7 @@ fn collect_radio_panel_items(
                             artist_id: None,
                             album_id: None,
                             isrc: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -2186,11 +2268,7 @@ fn parse_top_match(response: &Value) -> Option<TrackCandidate> {
             continue;
         }
         let subtitle = join_runs_text(card.get("subtitle")).unwrap_or_default();
-        let thumb = card["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-            .as_array()
-            .and_then(|arr| arr.last())
-            .and_then(|t| t["url"].as_str())
-            .map(str::to_owned);
+        let thumb = extract_item_thumbnail(card);
 
         let song_video_id = card["onTap"]["watchEndpoint"]["videoId"]
             .as_str()
@@ -2335,11 +2413,7 @@ fn parse_search_suggestions(response: &Value) -> crate::SearchSuggestionsData {
             let thumb_renderer = &m["thumbnail"]["musicThumbnailRenderer"];
             let is_circle =
                 thumb_renderer["thumbnailCrop"].as_str() == Some("MUSIC_THUMBNAIL_CROP_CIRCLE");
-            let thumb = thumb_renderer["thumbnail"]["thumbnails"]
-                .as_array()
-                .and_then(|arr| arr.last())
-                .and_then(|t| t["url"].as_str())
-                .map(str::to_owned);
+            let thumb = extract_item_thumbnail(m);
 
             let nav = &m["navigationEndpoint"];
             let browse_id = nav["browseEndpoint"]["browseId"].as_str();

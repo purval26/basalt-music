@@ -475,12 +475,14 @@ mod tests {
                 album_id: None,
                 artist_id: None,
                 isrc: None,
+                ..Default::default()
             },
             url: String::new(),
             mime_type: "audio/webm".to_owned(),
             codec: "opus".to_owned(),
             bitrate: 160,
             headers: Default::default(),
+            ..Default::default()
         }
     }
 

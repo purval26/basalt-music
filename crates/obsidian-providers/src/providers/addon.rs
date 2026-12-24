@@ -1849,6 +1849,16 @@ impl MusicProvider for AddonProvider {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
+                    is_lossless: x["isLossless"]
+                        .as_bool()
+                        .or_else(|| x["is_lossless"].as_bool())
+                        .or_else(|| x["lossless"].as_bool())
+                        .unwrap_or(false),
+                    is_dolby_atmos: x["isDolbyAtmos"]
+                        .as_bool()
+                        .or_else(|| x["is_dolby_atmos"].as_bool())
+                        .or_else(|| x["atmos"].as_bool())
+                        .unwrap_or(false),
                     ..Default::default()
                 })
             })
@@ -1979,6 +1989,9 @@ impl MusicProvider for AddonProvider {
         if let Ok(mut cd) = self.cooldown.lock() {
             cd.record_success();
         }
+        let is_atmos = c.is_dolby_atmos
+            || crate::is_dolby_atmos_mime(mime_type)
+            || crate::is_dolby_atmos_mime(codec);
         Ok(Some(ResolvedStream {
             candidate: c.clone(),
             source_kind: SourceKind::Addon,
@@ -1987,7 +2000,10 @@ impl MusicProvider for AddonProvider {
             mime_type: mime_type.into(),
             codec: codec.into(),
             bitrate: 0,
+            is_dolby_atmos: is_atmos,
+            duration_sec: (c.duration_ms > 0).then_some(c.duration_ms / 1000),
             headers: stream_headers,
+            ..Default::default()
         }))
     }
 }

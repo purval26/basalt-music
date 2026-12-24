@@ -10,7 +10,10 @@ pub use spotify::{
     parse_spotify_target, parse_youtube_playlist_id, scrape_spotify, select_best_youtube_match,
     ImportReconciliation, ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
 };
-pub use nerd_stats::{ClaimedStreamFormat, NerdStatsSnapshot, NerdStatsState};
+pub use nerd_stats::{
+    is_dolby_atmos_mime, is_known_lossy_mime, is_lossless_mime, ClaimedStreamFormat,
+    NerdStatsSnapshot, NerdStatsState,
+};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, OnceLock},
@@ -127,6 +130,10 @@ pub struct TrackCandidate {
     pub artist_id: Option<String>,
     #[serde(default)]
     pub isrc: Option<String>,
+    #[serde(default)]
+    pub is_lossless: bool,
+    #[serde(default)]
+    pub is_dolby_atmos: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -225,6 +232,8 @@ impl Default for TrackCandidate {
             album_id: None,
             artist_id: None,
             isrc: None,
+            is_lossless: false,
+            is_dolby_atmos: false,
         }
     }
 }
@@ -242,7 +251,187 @@ pub struct ResolvedStream {
     #[serde(default)]
     pub bitrate: u32,
     #[serde(default)]
+    pub sample_rate_hz: Option<u32>,
+    #[serde(default)]
+    pub bit_depth: Option<u16>,
+    #[serde(default)]
+    pub channels: Option<u16>,
+    #[serde(default)]
+    pub is_dolby_atmos: bool,
+    #[serde(default)]
+    pub duration_sec: Option<u64>,
+    #[serde(default)]
+    pub below_request: bool,
+    #[serde(default)]
     pub headers: HashMap<String, String>,
+}
+
+impl Default for ResolvedStream {
+    fn default() -> Self {
+        Self {
+            candidate: TrackCandidate::default(),
+            source_kind: SourceKind::YouTube,
+            quality: AudioQualityTier::Standard,
+            url: String::new(),
+            mime_type: String::new(),
+            codec: String::new(),
+            bitrate: 0,
+            sample_rate_hz: None,
+            bit_depth: None,
+            channels: None,
+            is_dolby_atmos: false,
+            duration_sec: None,
+            below_request: false,
+            headers: HashMap::new(),
+        }
+    }
+}
+
+impl ResolvedStream {
+    pub fn claimed_format(&self) -> ClaimedStreamFormat {
+        let kbps = (self.bitrate > 0).then_some(self.bitrate / 1000);
+        let is_atmos = self.is_dolby_atmos
+            || is_dolby_atmos_mime(&self.mime_type)
+            || is_dolby_atmos_mime(&self.codec);
+        let is_lossless = !is_atmos
+            && (matches!(
+                self.quality,
+                AudioQualityTier::Lossless | AudioQualityTier::HiResLossless
+            ) || is_lossless_mime(&self.mime_type)
+                || is_lossless_mime(&self.codec));
+        ClaimedStreamFormat {
+            codec: (!self.codec.is_empty()).then(|| self.codec.clone()),
+            kbps,
+            sample_rate_hz: self.sample_rate_hz,
+            channels: self.channels,
+            bit_depth: self.bit_depth,
+            is_lossless,
+            is_dolby_atmos: is_atmos,
+        }
+    }
+
+    pub fn effective_duration_sec(&self) -> Option<u64> {
+        self.duration_sec
+            .filter(|&s| s > 0)
+            .or_else(|| (self.candidate.duration_ms > 0).then_some(self.candidate.duration_ms / 1000))
+    }
+}
+
+/// Classifies a stream format into an `AudioQualityTier`.
+/// Mirrors `SourceResolver.qualityTierOf` in Android.
+pub fn quality_tier_of(format: &ClaimedStreamFormat) -> AudioQualityTier {
+    let codec = format.codec.as_deref().unwrap_or("");
+    if format.is_lossless || is_lossless_mime(codec) {
+        let depth = format.bit_depth.unwrap_or(16);
+        let rate = format.sample_rate_hz.unwrap_or(44_100);
+        if depth > 16 || rate > 48_000 {
+            AudioQualityTier::HiResLossless
+        } else {
+            AudioQualityTier::Lossless
+        }
+    } else {
+        let kbps = format.kbps.unwrap_or(160);
+        if kbps >= 256 {
+            AudioQualityTier::High
+        } else {
+            AudioQualityTier::Standard
+        }
+    }
+}
+
+/// Monotonic quality comparison with Dolby Atmos, Hi-Res bit-depth/sample-rate,
+/// and High +64 kbps tie-breakers. Mirrors `SourceResolver.isBetterQuality`.
+pub fn is_better_quality(
+    candidate: &ClaimedStreamFormat,
+    current: Option<&ClaimedStreamFormat>,
+    wants_dolby: bool,
+    wants_lossless: bool,
+) -> bool {
+    let Some(curr) = current else {
+        return wants_lossless || (wants_dolby && candidate.is_dolby_atmos);
+    };
+    if !wants_dolby && candidate.is_dolby_atmos && !curr.is_dolby_atmos {
+        return false;
+    }
+    if wants_dolby {
+        if candidate.is_dolby_atmos && !curr.is_dolby_atmos {
+            return true;
+        }
+        if curr.is_dolby_atmos && !candidate.is_dolby_atmos {
+            return false;
+        }
+        if candidate.is_dolby_atmos && curr.is_dolby_atmos {
+            return candidate.kbps.unwrap_or(448) > curr.kbps.unwrap_or(448);
+        }
+    }
+    if !wants_lossless {
+        return false;
+    }
+    let cand_tier = quality_tier_of(candidate);
+    let curr_tier = quality_tier_of(curr);
+    if cand_tier < curr_tier {
+        return false;
+    }
+    if cand_tier > curr_tier {
+        return true;
+    }
+    match cand_tier {
+        AudioQualityTier::HiResLossless => {
+            let cand_bits = candidate.bit_depth.unwrap_or(24);
+            let curr_bits = curr.bit_depth.unwrap_or(24);
+            let cand_rate = candidate.sample_rate_hz.unwrap_or(48_000);
+            let curr_rate = curr.sample_rate_hz.unwrap_or(48_000);
+            (cand_bits > curr_bits && cand_rate >= curr_rate)
+                || (cand_rate > curr_rate && cand_bits >= curr_bits)
+        }
+        AudioQualityTier::Lossless => false,
+        AudioQualityTier::High => {
+            candidate.kbps.unwrap_or(256) >= curr.kbps.unwrap_or(256).saturating_add(64)
+        }
+        AudioQualityTier::Standard => false,
+    }
+}
+
+/// Returns whether `kind` can possibly beat `playing_tier` under the user's preferences.
+/// Mirrors `SourceResolver.isSourceCapableOfBeating`.
+pub fn is_source_capable_of_beating(
+    kind: SourceKind,
+    playing_tier: AudioQualityTier,
+    wants_dolby: bool,
+    wants_lossless: bool,
+) -> bool {
+    match kind {
+        SourceKind::YouTube => false,
+        SourceKind::Addon if wants_dolby => true,
+        _ if !wants_lossless => false,
+        SourceKind::JioSaavn if playing_tier >= AudioQualityTier::High => false,
+        _ => true,
+    }
+}
+
+/// Returns whether hot-swapping from `playing` to `candidate` is a genuine quality upgrade.
+/// Mirrors `SourceResolver.worthSwapping`.
+pub fn worth_swapping(
+    candidate: &ResolvedStream,
+    playing: &ResolvedStream,
+    wants_dolby: bool,
+    wants_lossless: bool,
+) -> bool {
+    is_better_quality(
+        &candidate.claimed_format(),
+        Some(&playing.claimed_format()),
+        wants_dolby,
+        wants_lossless,
+    )
+}
+
+/// Guard against hot-swapping to a different cut/recording of the same title.
+/// Mirrors `SourceResolver.sameRecordingAs` (±4 second tolerance).
+pub fn same_recording_as(candidate_sec: Option<u64>, expected_sec: Option<u64>) -> bool {
+    match (candidate_sec.filter(|&s| s > 0), expected_sec.filter(|&s| s > 0)) {
+        (Some(c), Some(e)) => c.abs_diff(e) <= 4,
+        _ => true,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -336,6 +525,13 @@ pub trait MusicProvider: Send + Sync {
     }
     async fn get_mood_and_genres(&self) -> Result<Vec<MoodGenreSection>, ProviderError> {
         Ok(Vec::new())
+    }
+    async fn get_mood_genre_artwork(
+        &self,
+        _browse_id: &str,
+        _params: Option<&str>,
+    ) -> Result<Option<String>, ProviderError> {
+        Ok(None)
     }
     async fn get_home_page(
         &self,
@@ -1292,6 +1488,19 @@ impl SourceResolver {
         provider.get_mood_and_genres().await.unwrap_or_default()
     }
 
+    pub async fn get_mood_genre_artwork(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+    ) -> Option<String> {
+        let provider = self.youtube_provider()?;
+        provider
+            .get_mood_genre_artwork(browse_id, params)
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub async fn get_home_page(
         &self,
         params: Option<&str>,
@@ -1681,10 +1890,17 @@ impl SourceResolver {
             if let Some(current) = best.as_ref() {
                 let sib_rank = source_rank(sibling.source_kind);
                 let cur_rank = source_rank(current.source_kind);
+                let current_tier = quality_tier_of(&current.claimed_format()).max(current.quality);
+                let can_beat = is_source_capable_of_beating(
+                    sibling.source_kind,
+                    current_tier,
+                    false,
+                    quality.is_lossless(),
+                );
                 let can_upgrade_addon_via_monochrome = cur_rank == source_rank(SourceKind::Addon)
-                    && current.quality < AudioQualityTier::Lossless
+                    && current_tier < AudioQualityTier::Lossless
                     && sibling.source_kind == SourceKind::Monochrome;
-                if sib_rank >= cur_rank && !can_upgrade_addon_via_monochrome {
+                if !can_beat || (sib_rank >= cur_rank && !can_upgrade_addon_via_monochrome) {
                     continue;
                 }
             }
@@ -1761,7 +1977,15 @@ impl SourceResolver {
                                 match (cur_over, new_over) {
                                     (true, false) => true,
                                     (false, true) => false,
-                                    (false, false) => stream.quality > current.quality,
+                                    (false, false) => {
+                                        stream.quality > current.quality
+                                            || is_better_quality(
+                                                &stream.claimed_format(),
+                                                Some(&current.claimed_format()),
+                                                false,
+                                                quality.is_lossless(),
+                                            )
+                                    }
                                     (true, true) => stream.quality < current.quality,
                                 }
                             }
@@ -1933,6 +2157,7 @@ mod tests {
             codec: "aac".into(),
             bitrate: 128_000,
             headers: HashMap::new(),
+            ..Default::default()
         };
         resolver.stream_cache.write().await.insert(
             candidate_cache_key(&candidate),
@@ -1982,6 +2207,7 @@ mod tests {
             album_id: None,
             artist_id: None,
             isrc: None,
+            ..Default::default()
         };
         let remix = TrackCandidate {
             id: "m1".into(),
@@ -1999,6 +2225,7 @@ mod tests {
             album_id: None,
             artist_id: None,
             isrc: None,
+            ..Default::default()
         };
         assert!(has_altered_version_mismatch(&target.title, &remix.title));
     }
@@ -2035,6 +2262,7 @@ mod tests {
                     codec: "aac".into(),
                     bitrate: 128_000,
                     headers: HashMap::new(),
+                    ..Default::default()
                 }))
             }
         }
@@ -2061,6 +2289,92 @@ mod tests {
         assert_eq!(resolved.source_kind, SourceKind::YouTube);
         assert_eq!(search_calls.load(Ordering::SeqCst), 0);
         assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn quality_tier_comparison_worth_swapping_and_same_recording_guard() {
+        let std_fmt = ClaimedStreamFormat {
+            codec: Some("opus".into()),
+            kbps: Some(128),
+            is_lossless: false,
+            ..Default::default()
+        };
+        let high_256 = ClaimedStreamFormat {
+            codec: Some("aac".into()),
+            kbps: Some(256),
+            is_lossless: false,
+            ..Default::default()
+        };
+        let high_320 = ClaimedStreamFormat {
+            codec: Some("aac".into()),
+            kbps: Some(320),
+            is_lossless: false,
+            ..Default::default()
+        };
+        let cd_flac = ClaimedStreamFormat {
+            codec: Some("flac".into()),
+            kbps: Some(900),
+            sample_rate_hz: Some(44_100),
+            bit_depth: Some(16),
+            is_lossless: true,
+            ..Default::default()
+        };
+        let hires_24_96 = ClaimedStreamFormat {
+            codec: Some("flac".into()),
+            kbps: Some(2800),
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            is_lossless: true,
+            ..Default::default()
+        };
+        let hires_24_192 = ClaimedStreamFormat {
+            codec: Some("flac".into()),
+            kbps: Some(4600),
+            sample_rate_hz: Some(192_000),
+            bit_depth: Some(24),
+            is_lossless: true,
+            ..Default::default()
+        };
+        let atmos = ClaimedStreamFormat {
+            codec: Some("eac3-joc".into()),
+            kbps: Some(768),
+            is_lossless: false,
+            is_dolby_atmos: true,
+            ..Default::default()
+        };
+
+        assert_eq!(quality_tier_of(&std_fmt), AudioQualityTier::Standard);
+        assert_eq!(quality_tier_of(&high_256), AudioQualityTier::High);
+        assert_eq!(quality_tier_of(&cd_flac), AudioQualityTier::Lossless);
+        assert_eq!(quality_tier_of(&hires_24_96), AudioQualityTier::HiResLossless);
+
+        // Monotonic tier & tie-breakers
+        assert!(is_better_quality(&cd_flac, Some(&high_320), false, true));
+        assert!(!is_better_quality(&cd_flac, Some(&cd_flac), false, true));
+        assert!(is_better_quality(&hires_24_192, Some(&hires_24_96), false, true));
+        assert!(!is_better_quality(&hires_24_96, Some(&hires_24_192), false, true));
+        assert!(is_better_quality(&high_320, Some(&high_256), false, true));
+        assert!(!is_better_quality(&cd_flac, Some(&high_320), false, false));
+
+        // Dolby Atmos preference and opt-out
+        assert!(is_better_quality(&atmos, Some(&hires_24_96), true, true));
+        assert!(!is_better_quality(&hires_24_96, Some(&atmos), true, true));
+        assert!(!is_better_quality(&atmos, Some(&high_256), false, true));
+
+        // Source capability check
+        assert!(!is_source_capable_of_beating(SourceKind::YouTube, AudioQualityTier::Standard, false, true));
+        assert!(!is_source_capable_of_beating(SourceKind::JioSaavn, AudioQualityTier::High, false, true));
+        assert!(is_source_capable_of_beating(SourceKind::JioSaavn, AudioQualityTier::Standard, false, true));
+        assert!(is_source_capable_of_beating(SourceKind::Addon, AudioQualityTier::HiResLossless, true, true));
+        assert!(is_source_capable_of_beating(SourceKind::Monochrome, AudioQualityTier::Lossless, false, true));
+
+        // Same-recording ±4s guard
+        assert!(same_recording_as(None, Some(210)));
+        assert!(same_recording_as(Some(210), None));
+        assert!(same_recording_as(Some(214), Some(210)));
+        assert!(same_recording_as(Some(206), Some(210)));
+        assert!(!same_recording_as(Some(215), Some(210)));
+        assert!(!same_recording_as(Some(195), Some(210)));
     }
 }
 pub use providers::youtube::{
