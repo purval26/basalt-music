@@ -16,7 +16,7 @@ const YOUTUBE_LOGIN_WINDOW: &str = "auth-youtube-login";
 const YOUTUBE_LOGIN_TIMEOUT_SECS: u64 = 180;
 const YOUTUBE_MUSIC_ORIGIN: &str = "https://music.youtube.com";
 const YOUTUBE_LOGIN_URL: &str =
-    "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+    "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 const YOUTUBE_ACCOUNT_MENU_URL: &str =
     "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false";
 const YOUTUBE_WEB_REMIX_VERSION: &str = "1.20250310.01.00";
@@ -556,6 +556,33 @@ impl AuthBridgeState {
         self.set_youtube_session_full(None, None, None, None, None, None, None, false);
     }
 
+    /// Clears any cached YouTube/Google WebView2 session cookies and closes the login window.
+    /// Uses targeted cookie deletion on existing windows so app localStorage/settings stay intact.
+    pub fn clear_youtube_webview_data(app: &AppHandle) {
+        if let Some(w) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
+            let _ = w.clear_all_browsing_data();
+            let _ = w.close();
+        }
+        const TARGET_ORIGINS: &[&str] = &[
+            "https://music.youtube.com/",
+            "https://www.youtube.com/",
+            "https://youtube.com/",
+            "https://accounts.google.com/",
+            "https://google.com/",
+        ];
+        for (_label, w) in app.webview_windows() {
+            for origin in TARGET_ORIGINS {
+                if let Ok(url) = origin.parse::<tauri::Url>() {
+                    if let Ok(cookies) = w.cookies_for_url(url) {
+                        for cookie in cookies {
+                            let _ = w.delete_cookie(cookie);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn set_youtube_needs_relogin(&self, expired: bool) {
         if let Ok(mut g) = self.youtube_needs_relogin.write() {
             *g = expired;
@@ -761,6 +788,7 @@ impl AuthBridgeState {
         WebviewWindowBuilder::new(app, YOUTUBE_LOGIN_WINDOW, WebviewUrl::External(url))
             .title("Sign in to YouTube Music")
             .inner_size(480.0, 680.0)
+            .incognito(true)
             .initialization_script(probe_script)
             .on_navigation(move |nav_url| {
                 if nav_url.host_str() == Some(CALLBACK_HOST)

@@ -5713,11 +5713,13 @@ async fn refresh_youtube_account(
 
 #[tauri::command]
 fn sign_out_youtube_music(
+    app: tauri::AppHandle,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
 ) -> auth_bridge::AuthBridgeStatus {
     auth.clear_youtube_session();
+    auth_bridge::AuthBridgeState::clear_youtube_webview_data(&app);
     let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
     let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
     auth.status(mono.is_some())
@@ -5725,11 +5727,13 @@ fn sign_out_youtube_music(
 
 #[tauri::command]
 fn clear_auth_bridges(
+    app: tauri::AppHandle,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
 ) -> auth_bridge::AuthBridgeStatus {
     auth.clear_all();
+    auth_bridge::AuthBridgeState::clear_youtube_webview_data(&app);
     auth_bridge::clear_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()));
     let updated_config = providers.config.write().ok().map(|mut cfg| {
         cfg.monochrome_session = None;
