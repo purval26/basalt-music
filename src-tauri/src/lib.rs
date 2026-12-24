@@ -1242,6 +1242,230 @@ fn reset_transition_scheduler(app: &AppHandle) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InitialStreamPlan {
+    UsePrewarmed,
+    FastStartThenUpgrade,
+    DirectFullResolve,
+}
+
+fn select_initial_stream_plan(
+    cached_upgrade: Option<&ResolvedStream>,
+    candidate_source: SourceKind,
+    target_quality: AudioQuality,
+) -> InitialStreamPlan {
+    if let Some(upgraded) = cached_upgrade {
+        if upgraded.quality <= target_quality.max_tier() {
+            return InitialStreamPlan::UsePrewarmed;
+        }
+    }
+    if target_quality.is_lossless() && candidate_source != SourceKind::Monochrome {
+        InitialStreamPlan::FastStartThenUpgrade
+    } else {
+        InitialStreamPlan::DirectFullResolve
+    }
+}
+
+async fn resolve_stream_with_upgrade_plan(
+    app: &AppHandle,
+    resolver: &Arc<SourceResolver>,
+    candidate: &TrackCandidate,
+    cache_key: &str,
+    target_quality: AudioQuality,
+    upgrade_mgr: &Arc<QualityUpgrade>,
+) -> Result<(ResolvedStream, bool), String> {
+    let cached_upgrade = upgrade_mgr.forced_stream(cache_key);
+    let plan = select_initial_stream_plan(
+        cached_upgrade.as_ref(),
+        candidate.source_kind,
+        target_quality,
+    );
+    match plan {
+        InitialStreamPlan::UsePrewarmed => {
+            let upgraded = cached_upgrade.expect("UsePrewarmed requires cached_upgrade");
+            dev_log!(
+                "QualityUpgrade consuming prewarmed stream directly: key={cache_key} source={:?} quality={:?}",
+                upgraded.source_kind,
+                upgraded.quality
+            );
+            Ok((upgraded, false))
+        }
+        InitialStreamPlan::FastStartThenUpgrade => {
+            upgrade_mgr.prepare_fresh_playback_attempt(cache_key);
+            match resolver
+                .resolve_for_quality(candidate, target_quality, false, true)
+                .await
+            {
+                Ok(fast) => {
+                    handle_monochrome_session_required(app, resolver);
+                    Ok((fast, true))
+                }
+                Err(_) => {
+                    let resolved = resolver
+                        .resolve_for_quality(candidate, target_quality, false, false)
+                        .await;
+                    handle_monochrome_session_required(app, resolver);
+                    Ok((resolved.map_err(|e| e.to_string())?, false))
+                }
+            }
+        }
+        InitialStreamPlan::DirectFullResolve => {
+            if cached_upgrade.is_none() {
+                upgrade_mgr.prepare_fresh_playback_attempt(cache_key);
+            }
+            let resolved = resolver
+                .resolve_for_quality(candidate, target_quality, false, false)
+                .await;
+            handle_monochrome_session_required(app, resolver);
+            Ok((resolved.map_err(|e| e.to_string())?, false))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_background_quality_upgrade(
+    app: &AppHandle,
+    resolver: Arc<SourceResolver>,
+    upgrade_mgr: Arc<QualityUpgrade>,
+    candidate: TrackCandidate,
+    initial_stream: ResolvedStream,
+    cache_key: String,
+    target_quality: AudioQuality,
+    req_seq: u64,
+    started_fast: bool,
+) {
+    if !started_fast || !upgrade_mgr.should_probe_upgrade(&cache_key, &initial_stream, target_quality) {
+        return;
+    }
+    if !upgrade_mgr.begin_probe(&cache_key) {
+        return;
+    }
+    if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+        stats.on_lossless_race_start(&cache_key);
+    }
+    let up_app = app.clone();
+    let wants_dolby = app
+        .try_state::<AppSettingsState>()
+        .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
+        .unwrap_or(false);
+    tauri::async_runtime::spawn(async move {
+        let res = resolver
+            .resolve_for_quality(&candidate, target_quality, true, false)
+            .await;
+        handle_monochrome_session_required(&up_app, &resolver);
+        match res {
+            Ok(better)
+                if obsidian_providers::worth_swapping(
+                    &better,
+                    &initial_stream,
+                    wants_dolby,
+                    target_quality.is_lossless(),
+                ) && obsidian_providers::same_recording_as(
+                    better.effective_duration_sec(),
+                    initial_stream.effective_duration_sec(),
+                ) =>
+            {
+                upgrade_mgr.finish_probe(&cache_key, Some(better.clone()));
+                let still_current = up_app
+                    .try_state::<ActiveStreamState>()
+                    .filter(|st| st.is_current_play_seq(req_seq))
+                    .and_then(|st| {
+                        st.active.lock().ok().and_then(|g| {
+                            g.as_ref()
+                                .filter(|a| a.cache_key == cache_key)
+                                .map(|a| a.last_position_ms)
+                        })
+                    });
+                if let Some(last_pos) = still_current {
+                    if let Some(audio) = up_app.try_state::<AudioEngine>() {
+                        let playback_cfg = up_app
+                            .try_state::<PlaybackSettingsState>()
+                            .and_then(|s| s.0.read().ok().map(|g| g.clone()))
+                            .unwrap_or_default();
+                        let snap = audio.snapshot();
+                        let reserve_ms = effective_hot_swap_reserve_ms(&playback_cfg);
+                        if snap.duration_ms > 0
+                            && snap.duration_ms.saturating_sub(snap.position_ms) < reserve_ms
+                        {
+                            dev_log!(
+                                "QualityUpgrade hot-swap yielded to preserve transition window: key={cache_key} remaining_ms={} reserve_ms={reserve_ms}",
+                                snap.duration_ms.saturating_sub(snap.position_ms)
+                            );
+                        } else {
+                            let audio_clone = (*audio).clone();
+                            let swap_url = better.url.clone();
+                            let swap_headers = better.headers.clone();
+                            let swap_result = tokio::task::spawn_blocking(move || {
+                                audio_clone.hot_swap_url(swap_url, swap_headers)
+                            })
+                            .await
+                            .map_err(|e| format!("hot-swap task failed: {e}"))
+                            .and_then(|inner| inner);
+                            match swap_result {
+                                Ok(aligned_ms) => {
+                                    let resume_pos = aligned_ms.max(last_pos);
+                                    upgrade_mgr.confirm_upgrade_applied(
+                                        &cache_key,
+                                        better.quality,
+                                        target_quality,
+                                    );
+                                    record_nerd_stats_remote(&up_app, &better);
+                                    if let Some(st) = up_app.try_state::<ActiveStreamState>() {
+                                        if let Ok(mut g) = st.active.lock() {
+                                            if let Some(ref mut active) = *g {
+                                                if active.cache_key == cache_key {
+                                                    active.stream = better.clone();
+                                                    active.url = better.url.clone();
+                                                    active.source_kind = better.source_kind;
+                                                    active.last_position_ms = resume_pos;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _ = up_app.emit(
+                                        "quality-upgraded",
+                                        QualityUpgradedPayload {
+                                            cache_key: cache_key.clone(),
+                                            source_kind: better.source_kind,
+                                            quality: better.quality,
+                                            codec: better.codec.clone(),
+                                            resume_position_ms: resume_pos,
+                                        },
+                                    );
+                                    dev_log!(
+                                        "QualityUpgrade seamless hot-swap complete: key={cache_key} {:?} -> {:?} aligned_ms={aligned_ms}",
+                                        initial_stream.quality,
+                                        better.quality
+                                    );
+                                }
+                                Err(err) => {
+                                    if !err.contains("aborted") && !err.contains("skipped") {
+                                        upgrade_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
+                                        upgrade_mgr.refuse(&cache_key);
+                                    }
+                                    dev_log!(
+                                        "QualityUpgrade hot-swap failed: key={cache_key} url={} err={err}",
+                                        better.url
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                    stats.on_lossless_race_end(&cache_key);
+                }
+            }
+            _ => {
+                upgrade_mgr.finish_probe(&cache_key, None);
+                if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                    stats.on_lossless_race_end(&cache_key);
+                }
+            }
+        }
+    });
+}
+
 async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
     let audio = app.state::<AudioEngine>();
     let media = app.state::<MediaControls>();
@@ -1318,21 +1542,32 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
             .map_err(|_| "provider state unavailable")?;
         Arc::clone(&*guard)
     };
-    let target_quality = app
+    let (target_quality, upgrade_mgr) = app
         .try_state::<QualitySettingsState>()
-        .and_then(|qs| qs.streaming_quality.read().ok().map(|g| *g))
-        .unwrap_or_default();
+        .map(|qs| {
+            let q = qs
+                .streaming_quality
+                .read()
+                .map(|g| *g)
+                .unwrap_or_default();
+            (q, Arc::clone(&qs.upgrade))
+        })
+        .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
     let cache_key = SourceResolver::cache_key_for(&candidate);
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
         if let Ok(mut retry) = active_state.retry_state.lock() {
             retry.on_track_changed(Some(&cache_key));
         }
     }
-    let resolved = resolver
-        .resolve_for_quality(&candidate, target_quality, false, false)
-        .await;
-    handle_monochrome_session_required(app, &resolver);
-    let stream = resolved.map_err(|e| e.to_string())?;
+    let (stream, started_fast) = resolve_stream_with_upgrade_plan(
+        app,
+        &resolver,
+        &candidate,
+        &cache_key,
+        target_quality,
+        &upgrade_mgr,
+    )
+    .await?;
     if app
         .try_state::<ActiveStreamState>()
         .is_some_and(|s| !s.is_current_play_seq(req_seq))
@@ -1353,7 +1588,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
             *active = Some(ActiveStream {
                 candidate: candidate.clone(),
                 stream: stream.clone(),
-                cache_key,
+                cache_key: cache_key.clone(),
                 url: stream.url.clone(),
                 source_kind: stream.source_kind,
                 direct_youtube: false,
@@ -1365,6 +1600,17 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
             });
         }
     }
+    spawn_background_quality_upgrade(
+        app,
+        Arc::clone(&resolver),
+        Arc::clone(&upgrade_mgr),
+        candidate.clone(),
+        stream.clone(),
+        cache_key,
+        target_quality,
+        req_seq,
+        started_fast,
+    );
     media.loaded_meta(
         &candidate.title,
         &candidate.artist,
@@ -2578,43 +2824,15 @@ async fn resolve_and_play(
         })
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
 
-    let cached_upgrade = upgrade_mgr.forced_stream(&cache_key);
-    if cached_upgrade.is_none() {
-        upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
-    }
-    let mut started_fast = false;
-    let stream = if let Some(upgraded) = cached_upgrade {
-        if upgraded.quality <= target_quality.max_tier() {
-            upgraded
-        } else {
-            resolver
-                .resolve_for_quality(&candidate, target_quality, false, false)
-                .await
-                .map_err(|e| e.to_string())?
-        }
-    } else if target_quality.is_lossless() && candidate.source_kind != SourceKind::Monochrome {
-        // Fast-start on YouTube so audio starts immediately, then hot-swap to Lossless/Hi-Res in background.
-        match resolver
-            .resolve_for_quality(&candidate, target_quality, false, true)
-            .await
-        {
-            Ok(fast) => {
-                started_fast = true;
-                fast
-            }
-            Err(_) => resolver
-                .resolve_for_quality(&candidate, target_quality, false, false)
-                .await
-                .map_err(|e| e.to_string())?,
-        }
-    } else {
-        let resolved = resolver
-            .resolve_for_quality(&candidate, target_quality, false, false)
-            .await;
-        handle_monochrome_session_required(&app, &resolver);
-        resolved.map_err(|e| e.to_string())?
-    };
-    handle_monochrome_session_required(&app, &resolver);
+    let (stream, started_fast) = resolve_stream_with_upgrade_plan(
+        &app,
+        &resolver,
+        &candidate,
+        &cache_key,
+        target_quality,
+        &upgrade_mgr,
+    )
+    .await?;
     if app
         .try_state::<ActiveStreamState>()
         .is_some_and(|s| !s.is_current_play_seq(req_seq))
@@ -2647,139 +2865,17 @@ async fn resolve_and_play(
             });
         }
     }
-    if started_fast && upgrade_mgr.should_probe_upgrade(&cache_key, &stream, target_quality) {
-        if upgrade_mgr.begin_probe(&cache_key) {
-            if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
-                stats.on_lossless_race_start(&cache_key);
-            }
-            let up_app = app.clone();
-            let up_resolver = Arc::clone(&resolver);
-            let up_candidate = candidate.clone();
-            let up_key = cache_key.clone();
-            let up_mgr = Arc::clone(&upgrade_mgr);
-            let initial_stream = stream.clone();
-            let wants_dolby = app
-                .try_state::<AppSettingsState>()
-                .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
-                .unwrap_or(false);
-            tauri::async_runtime::spawn(async move {
-                let res = up_resolver
-                    .resolve_for_quality(&up_candidate, target_quality, true, false)
-                    .await;
-                handle_monochrome_session_required(&up_app, &up_resolver);
-                match res {
-                    Ok(better)
-                        if obsidian_providers::worth_swapping(
-                            &better,
-                            &initial_stream,
-                            wants_dolby,
-                            target_quality.is_lossless(),
-                        ) && obsidian_providers::same_recording_as(
-                            better.effective_duration_sec(),
-                            initial_stream.effective_duration_sec(),
-                        ) =>
-                    {
-                        up_mgr.finish_probe(&up_key, Some(better.clone()));
-                        let still_current = up_app
-                            .try_state::<ActiveStreamState>()
-                            .filter(|st| st.is_current_play_seq(req_seq))
-                            .and_then(|st| {
-                                st.active.lock().ok().and_then(|g| {
-                                    g.as_ref()
-                                        .filter(|a| a.cache_key == up_key)
-                                        .map(|a| a.last_position_ms)
-                                })
-                            });
-                        if let Some(last_pos) = still_current {
-                            if let Some(audio) = up_app.try_state::<AudioEngine>() {
-                                let playback_cfg = up_app
-                                    .try_state::<PlaybackSettingsState>()
-                                    .and_then(|s| s.0.read().ok().map(|g| g.clone()))
-                                    .unwrap_or_default();
-                                let snap = audio.snapshot();
-                                let reserve_ms = effective_hot_swap_reserve_ms(&playback_cfg);
-                                if snap.duration_ms > 0
-                                    && snap.duration_ms.saturating_sub(snap.position_ms) < reserve_ms
-                                {
-                                    dev_log!(
-                                        "QualityUpgrade hot-swap yielded to preserve transition window: key={up_key} remaining_ms={} reserve_ms={reserve_ms}",
-                                        snap.duration_ms.saturating_sub(snap.position_ms)
-                                    );
-                                } else {
-                                    let audio_clone = (*audio).clone();
-                                    let swap_url = better.url.clone();
-                                    let swap_headers = better.headers.clone();
-                                    let swap_result = tokio::task::spawn_blocking(move || {
-                                        audio_clone.hot_swap_url(swap_url, swap_headers)
-                                    })
-                                    .await
-                                    .map_err(|e| format!("hot-swap task failed: {e}"))
-                                    .and_then(|inner| inner);
-                                    match swap_result {
-                                        Ok(aligned_ms) => {
-                                            let resume_pos = aligned_ms.max(last_pos);
-                                            up_mgr.confirm_upgrade_applied(
-                                                &up_key,
-                                                better.quality,
-                                                target_quality,
-                                            );
-                                            record_nerd_stats_remote(&up_app, &better);
-                                            if let Some(st) = up_app.try_state::<ActiveStreamState>() {
-                                                if let Ok(mut g) = st.active.lock() {
-                                                    if let Some(ref mut active) = *g {
-                                                        if active.cache_key == up_key {
-                                                            active.stream = better.clone();
-                                                            active.url = better.url.clone();
-                                                            active.source_kind = better.source_kind;
-                                                            active.last_position_ms = resume_pos;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            let _ = up_app.emit(
-                                                "quality-upgraded",
-                                                QualityUpgradedPayload {
-                                                    cache_key: up_key.clone(),
-                                                    source_kind: better.source_kind,
-                                                    quality: better.quality,
-                                                    codec: better.codec.clone(),
-                                                    resume_position_ms: resume_pos,
-                                                },
-                                            );
-                                            dev_log!(
-                                                "QualityUpgrade seamless hot-swap complete: key={up_key} {:?} -> {:?} aligned_ms={aligned_ms}",
-                                                initial_stream.quality,
-                                                better.quality
-                                            );
-                                        }
-                                        Err(err) => {
-                                            if !err.contains("aborted") && !err.contains("skipped") {
-                                                up_mgr.clear_unapplied_upgrade(&up_key, &better.url);
-                                                up_mgr.refuse(&up_key);
-                                            }
-                                            dev_log!(
-                                                "QualityUpgrade hot-swap failed: key={up_key} url={} err={err}",
-                                                better.url
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
-                            stats.on_lossless_race_end(&up_key);
-                        }
-                    }
-                    _ => {
-                        up_mgr.finish_probe(&up_key, None);
-                        if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
-                            stats.on_lossless_race_end(&up_key);
-                        }
-                    }
-                }
-            });
-        }
-    }
+    spawn_background_quality_upgrade(
+        &app,
+        Arc::clone(&resolver),
+        Arc::clone(&upgrade_mgr),
+        candidate.clone(),
+        stream.clone(),
+        cache_key,
+        target_quality,
+        req_seq,
+        started_fast,
+    );
     media.loaded_meta(
         &candidate.title,
         &candidate.artist,
@@ -6830,5 +6926,66 @@ mod tests {
         assert!(should_advance_on_terminal_error(1, true));
         assert!(!should_advance_on_terminal_error(2, true));
         assert!(!should_advance_on_terminal_error(0, false));
+    }
+
+    #[test]
+    fn initial_stream_plan_consumes_prewarmed_or_fast_starts_for_lossless() {
+        use super::{select_initial_stream_plan, InitialStreamPlan};
+        use obsidian_providers::{AudioQuality, AudioQualityTier, ResolvedStream, SourceKind};
+
+        let lossless_prewarm = ResolvedStream {
+            source_kind: SourceKind::Monochrome,
+            quality: AudioQualityTier::Lossless,
+            ..Default::default()
+        };
+        let hires_prewarm = ResolvedStream {
+            source_kind: SourceKind::Monochrome,
+            quality: AudioQualityTier::HiResLossless,
+            ..Default::default()
+        };
+
+        // Prewarmed lossless stream within target tier is consumed directly
+        assert_eq!(
+            select_initial_stream_plan(
+                Some(&lossless_prewarm),
+                SourceKind::YouTube,
+                AudioQuality::MonochromeLossless
+            ),
+            InitialStreamPlan::UsePrewarmed
+        );
+
+        // Prewarmed Hi-Res stream exceeds High target -> do NOT use prewarmed
+        assert_eq!(
+            select_initial_stream_plan(
+                Some(&hires_prewarm),
+                SourceKind::YouTube,
+                AudioQuality::High
+            ),
+            InitialStreamPlan::DirectFullResolve
+        );
+
+        // No prewarm + lossless target + non-Monochrome candidate -> fast-start then background upgrade
+        assert_eq!(
+            select_initial_stream_plan(
+                None,
+                SourceKind::YouTube,
+                AudioQuality::MonochromeLossless
+            ),
+            InitialStreamPlan::FastStartThenUpgrade
+        );
+
+        // Monochrome candidate or non-lossless target -> direct full resolve
+        assert_eq!(
+            select_initial_stream_plan(
+                None,
+                SourceKind::Monochrome,
+                AudioQuality::MonochromeLossless
+            ),
+            InitialStreamPlan::DirectFullResolve
+        );
+        assert_eq!(
+            select_initial_stream_plan(None, SourceKind::YouTube, AudioQuality::High),
+            InitialStreamPlan::DirectFullResolve
+        );
     }
 }
