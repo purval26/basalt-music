@@ -754,105 +754,8 @@ impl StreamHealthProber {
     }
 }
 
-fn extract_primary_artist(artist: &str) -> &str {
-    let trimmed = artist.trim();
-    if trimmed.is_empty() {
-        return "";
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let mut end = trimmed.len();
-    for sep in [",", "&", "/", ";", " feat.", " feat ", " ft.", " ft ", " x "] {
-        if let Some(pos) = lower.find(sep) {
-            end = end.min(pos);
-        }
-    }
-    trimmed[..end].trim()
-}
-
-fn clean_sibling_title(title: &str) -> &str {
-    let trimmed = title.trim();
-    for sep in [" | ", " (", " [", " - "] {
-        if let Some(pos) = trimmed.find(sep) {
-            let head = trimmed[..pos].trim();
-            if !head.is_empty() {
-                return head;
-            }
-        }
-    }
-    trimmed
-}
-
-fn build_sibling_queries(title: &str, artist: &str) -> Vec<String> {
-    let title = title.trim();
-    let cleaned_title = clean_sibling_title(title);
-    let artist = artist.trim();
-    let has_artist = !artist.is_empty() && !artist.eq_ignore_ascii_case("youtube");
-    let primary_artist = if has_artist {
-        extract_primary_artist(artist)
-    } else {
-        ""
-    };
-
-    let mut queries: Vec<String> = Vec::with_capacity(4);
-    let mut push_unique = |q: String| {
-        let trimmed = q.trim().to_owned();
-        if !trimmed.is_empty()
-            && !queries
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
-        {
-            queries.push(trimmed);
-        }
-    };
-
-    if !primary_artist.is_empty() {
-        push_unique(format!("{cleaned_title} {primary_artist}"));
-        if cleaned_title != title {
-            push_unique(format!("{title} {primary_artist}"));
-        }
-        if primary_artist != artist {
-            push_unique(format!("{title} {artist}"));
-        }
-    } else {
-        push_unique(title.to_owned());
-    }
-    if !cleaned_title.is_empty() {
-        push_unique(cleaned_title.to_owned());
-    }
-    push_unique(title.to_owned());
-    queries
-}
-
-fn fold_match_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut last_space = true;
-    for ch in input.trim().to_lowercase().chars() {
-        let folded = match ch {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'ç' => 'c',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ý' | 'ÿ' => 'y',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
-        };
-        if folded == ' ' {
-            if !last_space {
-                out.push(' ');
-                last_space = true;
-            }
-        } else {
-            out.push(folded);
-            last_space = false;
-        }
-    }
-    if out.ends_with(' ') {
-        out.pop();
-    }
-    out
+pub(crate) fn fold_match_text(input: &str) -> String {
+    matcher::normalize_text(input)
 }
 
 fn source_rank(kind: SourceKind) -> u8 {
@@ -1752,7 +1655,7 @@ impl SourceResolver {
         };
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
-        let query_list = build_sibling_queries(&candidate.title, &candidate.artist);
+        let query_list = matcher::build_queries(&candidate.title, &candidate.artist);
         let mut siblings: Vec<(TrackCandidate, i32)> = vec![(candidate.clone(), 10_000)];
         let mut has_direct_youtube_id = false;
         if direct_youtube_only {

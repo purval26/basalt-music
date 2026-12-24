@@ -103,37 +103,90 @@ pub fn has_cyrillic(text: &str) -> bool {
     })
 }
 
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}' | '\u{02BC}' | '`')
+}
+
+fn fold_diacritic_char(ch: char) -> Option<&'static str> {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ȁ' | 'ȃ' | 'ȧ'
+        | 'ạ' | 'ả' | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' => Some("a"),
+        'æ' => Some("ae"),
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => Some("c"),
+        'ď' | 'đ' | 'ḍ' | 'ḏ' => Some("d"),
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ȅ' | 'ȇ' | 'ẹ' | 'ẻ'
+        | 'ẽ' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => Some("e"),
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' | 'ǧ' => Some("g"),
+        'ĥ' | 'ħ' | 'ḥ' | 'ḧ' => Some("h"),
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'ȉ' | 'ȋ' | 'ỉ'
+        | 'ị' => Some("i"),
+        'ĵ' => Some("j"),
+        'ķ' | 'ǩ' => Some("k"),
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => Some("l"),
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ṅ' | 'ṇ' => Some("n"),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ǒ' | 'ǫ' | 'ȍ'
+        | 'ȏ' | 'ọ' | 'ỏ' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ'
+        | 'ợ' => Some("o"),
+        'œ' => Some("oe"),
+        'ŕ' | 'ŗ' | 'ř' | 'ȑ' | 'ȓ' | 'ṛ' => Some("r"),
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ṣ' => Some("s"),
+        'ß' => Some("ss"),
+        'ţ' | 'ť' | 'ŧ' | 'ț' | 'ṭ' => Some("t"),
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ǔ' | 'ȕ'
+        | 'ȗ' | 'ụ' | 'ủ' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => Some("u"),
+        'ŵ' | 'ẁ' | 'ẃ' | 'ẅ' => Some("w"),
+        'ý' | 'ÿ' | 'ŷ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => Some("y"),
+        'ź' | 'ż' | 'ž' | 'ẓ' => Some("z"),
+        _ => None,
+    }
+}
+
 pub fn normalize_text(input: &str) -> String {
+    // First strip Unicode combining diacritical marks (NFD support) and lowercase.
+    let chars: Vec<char> = input
+        .trim()
+        .replace('_', " ")
+        .to_lowercase()
+        .chars()
+        .filter(|&c| !is_combining_mark(c))
+        .collect();
     let mut out = String::with_capacity(input.len());
     let mut last_space = true;
-    for ch in input.trim().replace('_', " ").to_lowercase().chars() {
-        let folded = match ch {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
-            'ç' | 'ć' | 'č' => 'c',
-            'ď' | 'đ' => 'd',
-            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'į' => 'i',
-            'ł' => 'l',
-            'ñ' | 'ń' | 'ň' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
-            'ř' => 'r',
-            'ś' | 'š' | 'ş' => 's',
-            'ť' => 't',
-            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'ź' | 'ż' | 'ž' => 'z',
-            '\'' | '\u{2019}' | '\u{02BC}' | '`' => continue,
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
-        };
-        if folded == ' ' {
+    for (idx, &ch) in chars.iter().enumerate() {
+        if is_apostrophe(ch) {
+            // Preserve apostrophe contractions ("what's" -> "whats", "don't" -> "dont")
+            // only when surrounded by alphanumeric characters; standalone quotes act as delimiters.
+            let prev_alnum = idx > 0 && chars[idx - 1].is_alphanumeric();
+            let next_alnum = idx + 1 < chars.len() && chars[idx + 1].is_alphanumeric();
+            if prev_alnum && next_alnum {
+                continue;
+            }
             if !last_space {
                 out.push(' ');
                 last_space = true;
             }
-        } else {
-            out.push(folded);
+            continue;
+        }
+        if let Some(folded) = fold_diacritic_char(ch) {
+            out.push_str(folded);
             last_space = false;
+        } else if ch.is_alphanumeric() {
+            out.push(ch);
+            last_space = false;
+        } else if !last_space {
+            out.push(' ');
+            last_space = true;
         }
     }
     if out.ends_with(' ') {
@@ -275,22 +328,45 @@ pub fn clean_title(title: &str, artist: &str) -> String {
 
     let lower = candidate_title.to_lowercase();
     let stripped = lower
+        .replace("subtitulados al espanol", " ")
+        .replace("subtitulados al español", " ")
+        .replace("subtitulados en espanol", " ")
+        .replace("subtitulados en español", " ")
+        .replace("subtituladas al espanol", " ")
+        .replace("subtituladas al español", " ")
+        .replace("subtituladas en espanol", " ")
+        .replace("subtituladas en español", " ")
         .replace("subtitulado al espanol", " ")
         .replace("subtitulado al español", " ")
         .replace("subtitulado en espanol", " ")
         .replace("subtitulado en español", " ")
         .replace("subtitulada al espanol", " ")
+        .replace("subtitulada al español", " ")
         .replace("subtitulada en espanol", " ")
+        .replace("subtitulada en español", " ")
+        .replace("traducidos al espanol", " ")
+        .replace("traducidos al español", " ")
+        .replace("traducidos en espanol", " ")
+        .replace("traducidos en español", " ")
+        .replace("traducidas al espanol", " ")
+        .replace("traducidas al español", " ")
+        .replace("traducidas en espanol", " ")
+        .replace("traducidas en español", " ")
         .replace("traducida al espanol", " ")
+        .replace("traducida al español", " ")
         .replace("traducido al espanol", " ")
+        .replace("traducido al español", " ")
+        .replace("con letras", " ")
         .replace("con letra", " ")
+        .replace("sub. español", " ")
         .replace("sub. espanol", " ")
+        .replace("sub español", " ")
         .replace("sub espanol", " ")
         .replace("full song", " ");
 
     let cleaned = stripped
         .split_whitespace()
-        .filter(|w| !matches!(*w, "song" | "lyrical"))
+        .filter(|w| !matches!(*w, "song" | "lyrical" | "subtitulado" | "subtitulados" | "subtitulada" | "subtituladas" | "traducido" | "traducidos" | "traducida" | "traducidas"))
         .collect::<Vec<_>>()
         .join(" ");
 
@@ -299,6 +375,63 @@ pub fn clean_title(title: &str, artist: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Builds a normalized searchable title string (core words + version tags).
+/// Mirrors `TrackMatcher.searchableTitle`.
+pub fn searchable_title(title: &str) -> String {
+    let parts = parse_title(title);
+    let mut out = parts.words;
+    for v in parts.versions {
+        out.push(v.to_owned());
+    }
+    out.join(" ")
+}
+
+/// Builds prioritized, deduplicated sibling search queries for a track.
+/// Mirrors `TrackMatcher.queries()` — disambiguates Artist–Title dashes,
+/// suppresses distributor labels, and falls back to full title only when
+/// the cleaned title has fewer than 2 words.
+pub fn build_queries(title: &str, artist: &str) -> Vec<String> {
+    let clean = clean_title(title, artist);
+    let clean_parsed = searchable_title(&clean);
+    let full_parsed = searchable_title(title);
+    let artist_primary = primary_artist(artist);
+    let is_label = is_distributor_label(artist) || artist.trim().eq_ignore_ascii_case("youtube");
+    let has_specific_artist = !artist_primary.is_empty() && !is_label;
+
+    let mut list = Vec::with_capacity(2);
+    let mut push_unique = |q: String| {
+        let trimmed = q.trim().to_owned();
+        if !trimmed.is_empty()
+            && !list
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            list.push(trimmed);
+        }
+    };
+
+    if !clean_parsed.is_empty() {
+        if has_specific_artist {
+            push_unique(format!("{clean_parsed} {artist_primary}"));
+        } else {
+            push_unique(clean_parsed.clone());
+        }
+    }
+    let clean_word_count = clean_parsed.split_whitespace().count();
+    if !full_parsed.is_empty() && full_parsed != clean_parsed && clean_word_count < 2 {
+        if has_specific_artist {
+            push_unique(format!("{full_parsed} {artist_primary}"));
+        } else {
+            push_unique(full_parsed);
+        }
+    }
+    drop(push_unique);
+    if list.is_empty() && !title.trim().is_empty() {
+        list.push(title.trim().to_owned());
+    }
+    list
 }
 
 fn is_initials_prefix(s: &str) -> bool {
@@ -779,5 +912,50 @@ mod tests {
         let s_atmos = score_candidate(&atmos, &target).expect("atmos matches");
         assert!(s_lossless > s_plain, "lossless candidate should outscore plain");
         assert!(s_atmos > s_plain, "dolby atmos candidate should outscore plain");
+    }
+
+    #[test]
+    fn build_queries_disambiguates_artist_title_and_suppresses_distributor_labels() {
+        // Artist - Title must not duplicate artist in query
+        let q1 = build_queries("The Weeknd - Blinding Lights (Official Music Video)", "The Weeknd");
+        assert_eq!(q1, vec!["blinding lights The Weeknd".to_owned()]);
+
+        // Distributor label artist must be suppressed from search queries
+        let q2 = build_queries("Kesariya - Arijit Singh | Brahmastra (Full Song)", "T-Series");
+        assert!(
+            q2.iter().all(|q| !q.to_ascii_lowercase().contains("t-series")),
+            "distributor label leaked into queries: {q2:?}"
+        );
+        assert_eq!(q2[0], "kesariya");
+        // Single-word clean title ("kesariya") should include full_parsed fallback
+        assert!(q2.len() >= 2, "expected full_parsed fallback for 1-word clean title: {q2:?}");
+
+        // Multi-word clean title should not emit redundant full_parsed query
+        let q3 = build_queries("Blinding Lights (Official Video)", "The Weeknd");
+        assert_eq!(q3, vec!["blinding lights The Weeknd".to_owned()]);
+
+        // Plural Spanish subtitle noise stripped by clean_title
+        assert_eq!(
+            clean_title("Despacito subtitulados en español con letras", "Luis Fonsi"),
+            "despacito"
+        );
+    }
+
+    #[test]
+    fn normalize_text_handles_nfd_combining_marks_extended_latin_and_contractions() {
+        // Combining marks (NFD decomposed input)
+        assert_eq!(normalize_text("Cafe\u{0301}"), "cafe");
+        assert_eq!(normalize_text("Sa\u{0303}o Paulo"), "sao paulo");
+        assert_eq!(normalize_text("e\u{0302}\u{0323}"), "e");
+
+        // Extended Latin (Vietnamese, Romanian, Turkish)
+        assert_eq!(normalize_text("Tiếng Việt"), "tieng viet");
+        assert_eq!(normalize_text("șțăîâ"), "staia");
+        assert_eq!(normalize_text("ğüşöçı"), "gusoci");
+
+        // Apostrophe contraction preservation vs standalone quotes
+        assert_eq!(normalize_text("What's Up"), "whats up");
+        assert_eq!(normalize_text("Don\u{2019}t Stop"), "dont stop");
+        assert_eq!(normalize_text("Rock 'n' Roll"), "rock n roll");
     }
 }
