@@ -693,6 +693,223 @@ pub fn classify_container_magic(head: &[u8]) -> Option<(AudioQualityTier, &'stat
     }
 }
 
+/// Parsed FLAC `STREAMINFO` header fields from the first 42 bytes of a FLAC stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlacStreamInfo {
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+    pub bit_depth: u8,
+    pub total_samples: u64,
+}
+
+/// Parses FLAC `STREAMINFO` metadata starting at byte 0 (`fLaC` + block type 0 + len >= 34).
+pub fn parse_flac_streaminfo(head: &[u8]) -> Option<FlacStreamInfo> {
+    if head.len() < 42 || &head[0..4] != b"fLaC" {
+        return None;
+    }
+    let block_type = head[4] & 0x7F;
+    let block_len = ((head[5] as usize) << 16) | ((head[6] as usize) << 8) | (head[7] as usize);
+    if block_type != 0 || block_len < 34 {
+        return None;
+    }
+    let sample_rate_hz = ((head[18] as u32) << 12) | ((head[19] as u32) << 4) | ((head[20] as u32) >> 4);
+    if sample_rate_hz == 0 {
+        return None;
+    }
+    let channels = ((head[20] >> 1) & 0x07) + 1;
+    let bit_depth = (((head[20] & 0x01) << 4) | (head[21] >> 4)) + 1;
+    let total_samples = ((head[21] as u64 & 0x0F) << 32)
+        | ((head[22] as u64) << 24)
+        | ((head[23] as u64) << 16)
+        | ((head[24] as u64) << 8)
+        | (head[25] as u64);
+    Some(FlacStreamInfo {
+        sample_rate_hz,
+        channels,
+        bit_depth,
+        total_samples,
+    })
+}
+
+/// Parses the total byte size from an HTTP `Content-Range` header (e.g. `bytes 0-63/12345678`).
+pub fn parse_content_range_total(header_value: &str) -> Option<u64> {
+    let (_, total_part) = header_value.trim().split_once('/')?;
+    let total = total_part.trim();
+    if total.is_empty() || total == "*" {
+        return None;
+    }
+    total.parse::<u64>().ok()
+}
+
+/// Validates the first bytes and optional total size of an addon stream response,
+/// rejecting empty/HTML/JSON bodies, stub FLAC sizes, and fake-FLAC containers.
+/// Mirrors `AddonClient.inspectAudioStream`.
+pub fn validate_stream_head(
+    head: &[u8],
+    content_type: &str,
+    total_size: Option<u64>,
+    claimed_codec: Option<&str>,
+    claimed_is_lossless: bool,
+) -> Result<(), ProviderError> {
+    if head.is_empty() {
+        return Err(ProviderError::Response(
+            "Stream URL returned empty audio payload".into(),
+        ));
+    }
+    let ascii_head = String::from_utf8_lossy(head)
+        .trim_start()
+        .to_ascii_lowercase();
+    if ascii_head.starts_with("<!doctype")
+        || ascii_head.starts_with("<html")
+        || ascii_head.starts_with('{')
+    {
+        return Err(ProviderError::Response(
+            "Stream URL returned non-audio text/HTML".into(),
+        ));
+    }
+    let is_flac_magic = head.starts_with(b"fLaC");
+    let is_id3_magic = head.starts_with(b"ID3");
+    let is_mp4_ftyp = (head.len() >= 8 && &head[4..8] == b"ftyp")
+        || head.windows(4).any(|w| w == b"ftyp");
+    let is_ogg_magic = head.starts_with(b"OggS");
+    let ct = content_type.to_ascii_lowercase();
+    let codec_lower = claimed_codec.unwrap_or_default().to_ascii_lowercase();
+    if codec_lower.contains("flac") {
+        if let Some(total) = total_size {
+            if total > 0 && total < 42 {
+                return Err(ProviderError::Response(format!(
+                    "Invalid FLAC stream: total size is only {total} bytes"
+                )));
+            }
+        }
+        if is_mp4_ftyp || is_ogg_magic || (!is_flac_magic && !(is_id3_magic && ct.contains("flac")))
+        {
+            let actual = if is_mp4_ftyp {
+                "MP4"
+            } else if is_ogg_magic {
+                "OGG"
+            } else if ct.trim().is_empty() {
+                "non-FLAC"
+            } else {
+                ct.as_str()
+            };
+            return Err(ProviderError::Response(format!(
+                "Fake lossless stream: claimed FLAC but served {actual}"
+            )));
+        }
+    } else if claimed_is_lossless && is_ogg_magic {
+        return Err(ProviderError::Response(
+            "Fake lossless stream: server served lossy OGG".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Mirrors `AddonClient.matchTier` to pick the best manifest quality option for a wanted tier.
+pub fn match_tier(wanted: &str, options: &[String], wants_dolby_atmos: bool) -> Option<String> {
+    if options.is_empty() {
+        return None;
+    }
+    if wants_dolby_atmos && wanted == "lossless" {
+        if let Some(opt) = options.iter().find(|opt| {
+            let l = opt.to_ascii_lowercase();
+            l.contains("atmos") || l.contains("dolby")
+        }) {
+            return Some(opt.clone());
+        }
+    }
+    let matched = match wanted {
+        "lossless" => options
+            .iter()
+            .find(|opt| {
+                let l = opt.to_ascii_lowercase();
+                [
+                    "hi-res", "hi_res", "hires", "24-bit", "24bit", "max", "master", "studio",
+                    "ultra",
+                ]
+                .iter()
+                .any(|kw| l.contains(kw))
+            })
+            .or_else(|| {
+                options.iter().find(|opt| {
+                    let l = opt.to_ascii_lowercase();
+                    ["lossless", "flac", "alac", "wav", "aiff", "cd"]
+                        .iter()
+                        .any(|kw| l.contains(kw))
+                })
+            }),
+        "high" => options.iter().find(|opt| {
+            let l = opt.to_ascii_lowercase();
+            l.contains("high") || l.contains("320")
+        }),
+        "low" => options.iter().find(|opt| {
+            let l = opt.to_ascii_lowercase();
+            l.contains("low") || l.contains("128")
+        }),
+        _ => None,
+    };
+    matched
+        .or_else(|| options.iter().find(|opt| opt.eq_ignore_ascii_case(wanted)))
+        .cloned()
+}
+
+/// Mirrors `AddonClient.settingsFor` to map quality tier and Dolby Atmos preference
+/// onto declared manifest setting query parameters.
+pub fn settings_for(
+    manifest: Option<&AddonManifest>,
+    tier: &str,
+    wants_dolby_atmos: bool,
+) -> Vec<(String, String)> {
+    let declared = manifest.map(|m| m.settings.as_slice()).unwrap_or(&[]);
+    let mut params: Vec<(String, String)> = Vec::new();
+    let set_param = |list: &mut Vec<(String, String)>, key: &str, value: String| {
+        if let Some((_, existing)) = list.iter_mut().find(|(k, _)| k == key) {
+            *existing = value;
+        } else {
+            list.push((key.to_owned(), value));
+        }
+    };
+    for setting in declared {
+        let key = setting.key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(default_val) = &setting.default_value {
+            set_param(&mut params, key, default_val.clone());
+        }
+    }
+    if !tier.trim().is_empty() {
+        let quality_opts = declared
+            .iter()
+            .find(|s| s.key == "quality")
+            .map(|s| s.options.as_slice())
+            .unwrap_or(&[]);
+        let chosen = match_tier(tier, quality_opts, wants_dolby_atmos)
+            .unwrap_or_else(|| tier.to_owned());
+        set_param(&mut params, "quality", chosen);
+    }
+    if wants_dolby_atmos {
+        let atmos_opts = declared
+            .iter()
+            .find(|s| s.key == "atmos")
+            .map(|s| s.options.as_slice())
+            .unwrap_or(&[]);
+        let atmos_val = atmos_opts
+            .iter()
+            .find(|opt| {
+                opt.eq_ignore_ascii_case("always")
+                    || opt.eq_ignore_ascii_case("true")
+                    || opt.eq_ignore_ascii_case("on")
+            })
+            .cloned()
+            .unwrap_or_else(|| "always".to_owned());
+        set_param(&mut params, "atmos", atmos_val);
+    } else if !params.iter().any(|(k, _)| k == "atmos") {
+        params.push(("atmos".to_owned(), "auto".to_owned()));
+    }
+    params
+}
+
 pub fn extract_track_array(v: &Value) -> Vec<&Value> {
     if let Some(arr) = v.as_array() {
         return arr.iter().collect();
@@ -1237,12 +1454,34 @@ impl AddonProvider {
             req = req.header(name, value);
         }
         let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ProviderError::Response(format!(
+                "addon stream probe failed with HTTP {}",
+                status.as_u16()
+            )));
+        }
         let content_type = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        let total_size = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total)
+            .or_else(|| {
+                if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                    None
+                } else {
+                    resp.headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                }
+            });
         if content_type.contains("text/html") || content_type.contains("application/json") {
             return Err(ProviderError::Response(format!(
                 "addon stream returned {content_type} instead of audio"
@@ -1254,6 +1493,22 @@ impl AddonProvider {
             )));
         }
         let b = resp.bytes().await?;
+        let claimed_flac = content_type.contains("flac");
+        validate_stream_head(
+            &b,
+            &content_type,
+            total_size,
+            claimed_flac.then_some("flac"),
+            claimed_flac,
+        )?;
+        if let Some(info) = parse_flac_streaminfo(&b) {
+            crate::dev_log!(
+                "addon FLAC STREAMINFO: {} Hz, {}-bit, {} ch",
+                info.sample_rate_hz,
+                info.bit_depth,
+                info.channels
+            );
+        }
         if let Some(detected) = classify_container_magic(&b) {
             return Ok(detected);
         }
@@ -1796,5 +2051,117 @@ mod tests {
         cache.mark_unavailable("html-1", None, "returned <!DOCTYPE html>", t0);
         assert!(cache.is_unavailable("html-1", t0 + Duration::from_secs(14)));
         assert!(!cache.is_unavailable("html-1", t0 + Duration::from_secs(16)));
+    }
+
+    #[test]
+    fn parses_flac_streaminfo_and_rejects_short_or_non_flac() {
+        // fLaC + STREAMINFO block (type 0, last=false, length=34)
+        // sample_rate=96000 (0x17700), channels=2 (encoded 1), bit_depth=24 (encoded 23)
+        let mut head = [0u8; 42];
+        head[0..4].copy_from_slice(b"fLaC");
+        head[4] = 0x00; // block_type=0 (STREAMINFO)
+        head[5..8].copy_from_slice(&[0x00, 0x00, 34]);
+        // bytes 18..22 pack: 20-bit sample_rate | 3-bit (ch-1) | 5-bit (bps-1) | top 4 bits of total_samples
+        let sr = 96_000u32;
+        let ch_m1 = 1u8; // stereo
+        let bps_m1 = 23u8; // 24-bit
+        head[18] = (sr >> 12) as u8;
+        head[19] = (sr >> 4) as u8;
+        head[20] = (((sr & 0x0F) as u8) << 4) | (ch_m1 << 1) | (bps_m1 >> 4);
+        head[21] = (bps_m1 & 0x0F) << 4;
+        // total_samples = 480000 (0x75300)
+        head[23] = 0x07;
+        head[24] = 0x53;
+        head[25] = 0x00;
+
+        let info = parse_flac_streaminfo(&head).expect("valid FLAC STREAMINFO");
+        assert_eq!(info.sample_rate_hz, 96_000);
+        assert_eq!(info.channels, 2);
+        assert_eq!(info.bit_depth, 24);
+        assert_eq!(info.total_samples, 480_000);
+
+        assert!(parse_flac_streaminfo(&head[..41]).is_none());
+        assert!(parse_flac_streaminfo(b"ID3\x04\x00\x00\x00\x00").is_none());
+    }
+
+    #[test]
+    fn parses_content_range_total_and_rejects_fake_flac_or_stubs() {
+        assert_eq!(parse_content_range_total("bytes 0-63/12345678"), Some(12_345_678));
+        assert_eq!(parse_content_range_total("bytes 0-63/*"), None);
+        assert_eq!(parse_content_range_total("invalid"), None);
+
+        // Reject MP4 disguised as FLAC
+        let mp4 = b"\x00\x00\x00\x20ftypM4A ";
+        assert!(validate_stream_head(mp4, "audio/mp4", Some(500_000), Some("flac"), true).is_err());
+
+        // Reject OGG disguised as lossless
+        let ogg = b"OggS\x00\x02";
+        assert!(validate_stream_head(ogg, "audio/ogg", Some(500_000), None, true).is_err());
+
+        // Reject HTML error body even with audio content-type
+        assert!(validate_stream_head(b"<!DOCTYPE html>error", "audio/flac", Some(1200), Some("flac"), true).is_err());
+
+        // Reject tiny stub Content-Range total for FLAC
+        assert!(validate_stream_head(b"fLaC\x00\x00\x00\x22", "audio/flac", Some(16), Some("flac"), true).is_err());
+
+        // Accept real FLAC or ID3-wrapped FLAC
+        assert!(validate_stream_head(b"fLaC\x00\x00\x00\x22", "audio/flac", Some(25_000_000), Some("flac"), true).is_ok());
+        assert!(validate_stream_head(b"ID3\x04\x00", "audio/flac", Some(25_000_000), Some("flac"), true).is_ok());
+    }
+
+    #[test]
+    fn match_tier_and_settings_for_select_best_manifest_options() {
+        let opts = vec![
+            "128".to_string(),
+            "320".to_string(),
+            "lossless".to_string(),
+            "hi-res".to_string(),
+            "dolby-atmos".to_string(),
+        ];
+        assert_eq!(match_tier("lossless", &opts, true).as_deref(), Some("dolby-atmos"));
+        assert_eq!(match_tier("lossless", &opts, false).as_deref(), Some("hi-res"));
+        assert_eq!(match_tier("high", &opts, false).as_deref(), Some("320"));
+        assert_eq!(match_tier("low", &opts, false).as_deref(), Some("128"));
+        assert_eq!(match_tier("custom", &["custom".to_string()], false).as_deref(), Some("custom"));
+        assert_eq!(match_tier("lossless", &[], false), None);
+
+        let manifest = AddonManifest {
+            id: "m".into(),
+            name: "M".into(),
+            version: "1".into(),
+            resources: vec!["search".into(), "stream".into()],
+            settings: vec![
+                AddonSetting {
+                    key: "region".into(),
+                    default_value: Some("US".into()),
+                    options: vec!["US".into(), "IN".into()],
+                },
+                AddonSetting {
+                    key: "quality".into(),
+                    default_value: Some("lossless".into()),
+                    options: opts,
+                },
+                AddonSetting {
+                    key: "atmos".into(),
+                    default_value: None,
+                    options: vec!["off".into(), "on".into()],
+                },
+            ],
+            downloads_allowed: true,
+            requires_lossless_output: false,
+            protocol: AddonProtocol::Rest,
+            capabilities_lossless: true,
+            capabilities_hi_res: true,
+            capabilities_dolby_atmos: true,
+        };
+
+        let atmos_params = settings_for(Some(&manifest), "lossless", true);
+        assert!(atmos_params.contains(&("region".into(), "US".into())));
+        assert!(atmos_params.contains(&("quality".into(), "dolby-atmos".into())));
+        assert!(atmos_params.contains(&("atmos".into(), "on".into())));
+
+        let default_params = settings_for(Some(&manifest), "lossless", false);
+        assert!(default_params.contains(&("quality".into(), "hi-res".into())));
+        assert!(default_params.contains(&("atmos".into(), "auto".into())));
     }
 }
