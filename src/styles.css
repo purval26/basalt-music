@@ -2713,8 +2713,9 @@ body {
   background: rgba(255, 255, 255, 0.18);
 }
 
-.obs-frosted-menu-trigger.obs-mode-off {
-  background: var(--obs-surface-2);
+.obs-frosted-menu-trigger.obs-mode-pure_oled {
+  background: #121212;
+  border-color: #242424;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -2747,10 +2748,12 @@ body {
   animation: obsMenuIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.obs-frosted-menu-content.obs-mode-off {
-  background: var(--obs-surface-1);
+.obs-frosted-menu-content.obs-mode-pure_oled {
+  background: #0c0c0c;
+  border-color: #222222;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.85);
 }
 
 .obs-frosted-menu-label {
@@ -4554,8 +4557,8 @@ body {
 }
 
 .home-ref-chip.active {
-  background: #ffffff;
-  color: #000000;
+  background: #ffffff !important;
+  color: #000000 !important;
   font-weight: 600;
 }
 
@@ -9497,60 +9500,86 @@ input:focus-visible {
 .lib-compact-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 10px;
+  gap: 6px 14px;
 }
 
 .lib-compact-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(255, 255, 255, 0.045);
+  gap: 14px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+  transition: background 140ms ease, transform 140ms ease;
 }
 
 .lib-compact-row:hover {
-  background: rgba(255, 255, 255, 0.085);
-  border-color: rgba(255, 255, 255, 0.18);
-  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .lib-compact-row.is-liked {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.04));
-  border-color: rgba(255, 255, 255, 0.16);
+  background: transparent;
+}
+
+.lib-compact-row.is-liked:hover {
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .lib-compact-cover {
-  flex: 0 0 52px;
-  width: 52px;
-  height: 52px;
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
   border-radius: 12px;
   overflow: hidden;
 }
 
-.lib-liked-tile,
-.lib-folder-tile {
-  width: 52px;
-  height: 52px;
+.lib-liked-tile {
+  width: 56px;
+  height: 56px;
   border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.05));
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(135deg, #7c5cff 0%, #9b72ff 100%);
+  border: none;
   color: #ffffff;
 }
 
+.lib-folder-tile {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.09);
+  border: none;
+  color: rgba(255, 255, 255, 0.72);
+}
+
 .lib-yt-art {
-  width: 52px;
-  height: 52px;
+  width: 56px;
+  height: 56px;
   border-radius: 12px;
   object-fit: cover;
+}
+
+.lib-row-chevron {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 4px;
+  flex-shrink: 0;
+  transition: color 140ms ease, transform 140ms ease;
+}
+
+.lib-compact-row:hover .lib-row-chevron {
+  color: rgba(255, 255, 255, 0.78);
+  transform: translateX(2px);
 }
 
 .lib-compact-meta {
@@ -9968,28 +9997,46 @@ input:focus-visible {
 .srch-recents-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 8px;
+  gap: 4px 14px;
 }
 
 .srch-recent-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 10px;
+  padding: 6px 8px;
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(255, 255, 255, 0.045);
-  transition: background 140ms ease, border-color 140ms ease;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 140ms ease;
 }
 
 .srch-recent-row:hover {
-  background: rgba(255, 255, 255, 0.085);
-  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .srch-recent-row.is-current {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.095);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.srch-recent-remove {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.46);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.srch-recent-remove:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .srch-recent-main {
@@ -10006,59 +10053,73 @@ input:focus-visible {
   padding: 0;
 }
 
-/* Browse Categories Grid */
+/* Browse Categories Grid (1:1 port of SearchScreen.kt MoodGenreCard) */
 .srch-categories-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
 }
 
 .srch-category-card {
   position: relative;
   overflow: hidden;
-  min-height: 74px;
-  padding: 14px 14px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  color: #f4f2ee;
+  aspect-ratio: 1.72;
+  padding: 0;
+  border-radius: 18px;
+  border: none;
+  background: linear-gradient(135deg, #374151, #1f2937);
+  color: #ffffff;
   text-align: left;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: flex-start;
+  justify-content: flex-start;
   cursor: pointer;
-  transition: transform 150ms ease, border-color 150ms ease, filter 150ms ease;
+  transition: transform 150ms ease, filter 150ms ease;
 }
 
 .srch-category-card:hover {
   transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.24);
-  filter: brightness(1.12);
+  filter: brightness(1.08);
+}
+
+.srch-category-card:active {
+  transform: scale(0.96);
 }
 
 .srch-category-title {
   position: relative;
   z-index: 1;
-  font-size: 14px;
+  padding: 16px 42% 0 16px;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
+  letter-spacing: -0.015em;
+  line-height: 22px;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .srch-category-thumb {
-  width: 44px;
-  height: 44px;
+  position: absolute;
+  right: -10px;
+  bottom: -10px;
+  width: 38%;
+  aspect-ratio: 1;
+  height: auto;
   border-radius: 10px;
   object-fit: cover;
-  opacity: 0.86;
-  transform: rotate(8deg);
-  flex-shrink: 0;
+  opacity: 1;
+  transform: rotate(-18deg);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
+  pointer-events: none;
 }
 
 .srch-category-skeleton {
-  height: 74px;
-  border-radius: 16px;
+  aspect-ratio: 1.72;
+  border-radius: 18px;
   background: linear-gradient(
     110deg,
     rgba(255, 255, 255, 0.04) 25%,
@@ -10559,6 +10620,1058 @@ input:focus-visible {
   font-size: 13px;
   color: rgba(255, 255, 255, 0.52);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   BETA V1 UI THEME HARDENING — ALL COMPONENTS × ALL MODES + REDUCED EFFECTS
+   Modes: liquid_glass | frosted | pure_oled  +  [data-reduced-effects="true"]
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Cards (.ps-card-*) */
+.ps-card-liquid_glass {
+  background: linear-gradient(148deg, rgba(36, 36, 46, 0.52) 0%, rgba(14, 14, 19, 0.68) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 22px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 16px 38px rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(14px) saturate(1.35);
+  -webkit-backdrop-filter: blur(14px) saturate(1.35);
+  overflow: hidden;
+}
+
+.ps-card-liquid_glass > .ps-row + .ps-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ps-card-frosted {
+  background: linear-gradient(180deg, rgba(24, 24, 30, 0.84) 0%, rgba(16, 16, 20, 0.90) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 22px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.ps-card-pure_oled {
+  background: #0a0a0a;
+  border: 1px solid #202020;
+  border-radius: 18px;
+  box-shadow: none;
+}
+
+/* 2. Buttons (.ps-fallback-btn) across all 3 modes + active/tinted states */
+.ps-fallback-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.ps-fallback-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ps-fallback-btn.obs-mode-liquid_glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 14px rgba(0, 0, 0, 0.28);
+  color: #f4f2ee;
+}
+
+.ps-fallback-btn.obs-mode-liquid_glass:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.1) 100%);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.ps-fallback-btn.obs-mode-frosted {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: #f0ebe1;
+}
+
+.ps-fallback-btn.obs-mode-frosted:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.ps-fallback-btn.obs-mode-pure_oled {
+  background: #141414;
+  border: 1px solid #262626;
+  color: #f0ebe1;
+  box-shadow: none;
+}
+
+.ps-fallback-btn.obs-mode-pure_oled:hover:not(:disabled) {
+  background: #1e1e1e;
+  border-color: #363636;
+}
+
+.ps-fallback-btn.is-active,
+.ps-fallback-btn[data-active="true"],
+.ps-fallback-btn.is-tinted {
+  background: rgba(240, 235, 225, 0.18);
+  border-color: rgba(240, 235, 225, 0.34);
+  color: #ffffff;
+}
+
+.ps-fallback-btn.obs-mode-liquid_glass.is-active,
+.ps-fallback-btn.obs-mode-liquid_glass[data-active="true"],
+.ps-fallback-btn.obs-mode-liquid_glass.is-tinted {
+  background: linear-gradient(180deg, rgba(240, 235, 225, 0.26) 0%, rgba(240, 235, 225, 0.14) 100%);
+  border-color: rgba(255, 255, 255, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.ps-fallback-btn.obs-mode-pure_oled.is-active,
+.ps-fallback-btn.obs-mode-pure_oled[data-active="true"],
+.ps-fallback-btn.obs-mode-pure_oled.is-tinted {
+  background: #242424;
+  border-color: #464646;
+  color: #ffffff;
+}
+
+/* 3. Tabs (.ps-fallback-tabs) with icon + label alignment across all 3 modes */
+.ps-fallback-tabs {
+  align-items: center;
+}
+
+.ps-fallback-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.ps-fallback-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.ps-fallback-tabs.obs-mode-liquid_glass {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.ps-fallback-tabs.obs-mode-liquid_glass button.active {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.13) 100%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.ps-fallback-tabs.obs-mode-frosted {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ps-fallback-tabs.obs-mode-frosted button.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f4f2ee;
+}
+
+.ps-fallback-tabs.obs-mode-pure_oled {
+  background: #0c0c0c;
+  border: 1px solid #222222;
+}
+
+.ps-fallback-tabs.obs-mode-pure_oled button {
+  color: #8f8a82;
+}
+
+.ps-fallback-tabs.obs-mode-pure_oled button.active {
+  background: #222222;
+  color: #ffffff;
+}
+
+/* Dock tabs inside .dock-tabs-expanded when using fallback tabs */
+.dock-tabs-expanded .ps-fallback-tabs {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.dock-tabs-expanded .ps-fallback-tabs button {
+  flex: 1;
+  height: 100%;
+  padding: 0;
+}
+
+/* 4. Inputs, Selects, Switches, Sliders & Badges across all 3 modes */
+.obs-frosted-input.obs-mode-liquid_glass {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.obs-frosted-input.obs-mode-frosted {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.obs-frosted-input.obs-mode-pure_oled {
+  background: #101010;
+  border: 1px solid #242424;
+}
+
+.obs-frosted-input.obs-mode-pure_oled:focus {
+  background: #161616;
+  border-color: #383838;
+}
+
+.ps-fallback-select option {
+  background: #141418;
+  color: #f0ebe1;
+}
+
+.ps-fallback-select.obs-mode-liquid_glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.06) 100%);
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.ps-fallback-select.obs-mode-pure_oled {
+  background: #121212;
+  border-color: #262626;
+}
+
+.ps-fallback-select.obs-mode-pure_oled option {
+  background: #0a0a0a;
+}
+
+.ps-fallback-switch.obs-mode-liquid_glass {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.ps-fallback-switch.obs-mode-pure_oled {
+  background: #161616;
+  border-color: #2c2c2c;
+}
+
+.ps-fallback-switch.obs-mode-pure_oled.on {
+  background: #d8d2c7;
+  border-color: #d8d2c7;
+}
+
+.obsidian-range {
+  width: 100%;
+  accent-color: #f0ebe1;
+  cursor: pointer;
+}
+
+.obsidian-range.obs-mode-pure_oled {
+  accent-color: #ffffff;
+}
+
+.obsidian-range.is-scrubber {
+  height: 4px;
+}
+
+.ps-badge.obs-mode-pure_oled {
+  background: #181818;
+  border-color: #2a2a2a;
+}
+
+/* 5. Menus, Dialogs, Popovers & Right-Click Context Menu across all 3 modes */
+.obs-frosted-menu-content.obs-mode-liquid_glass {
+  background: linear-gradient(150deg, rgba(44, 44, 56, 0.72) 0%, rgba(16, 16, 22, 0.84) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 24px 56px rgba(0, 0, 0, 0.52);
+}
+
+.obs-frosted-dialog-content.obs-mode-liquid_glass {
+  background: linear-gradient(155deg, rgba(36, 36, 46, 0.78) 0%, rgba(14, 14, 19, 0.88) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 28px 70px rgba(0, 0, 0, 0.58);
+}
+
+.obs-frosted-dialog-content.obs-mode-pure_oled {
+  background: #0c0c0c;
+  border-color: #242424;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+}
+
+.obs-frosted-dialog-close.obs-mode-pure_oled,
+.obs-frosted-popover-close.obs-mode-pure_oled {
+  background: #181818;
+  border-color: #2a2a2a;
+}
+
+.obs-frosted-popover-content.obs-mode-liquid_glass {
+  background: linear-gradient(155deg, rgba(36, 36, 46, 0.76) 0%, rgba(14, 14, 19, 0.86) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.obs-frosted-popover-content.obs-mode-pure_oled {
+  background: #0c0c0c;
+  border-color: #242424;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85);
+}
+
+.obs-ctx-menu.obs-mode-liquid_glass {
+  background: linear-gradient(155deg, rgba(34, 34, 44, 0.78) 0%, rgba(14, 14, 19, 0.88) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 20px 48px rgba(0, 0, 0, 0.65);
+}
+
+.obs-ctx-menu.obs-mode-frosted {
+  background: rgba(18, 18, 22, 0.88);
+  border-color: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+}
+
+.obs-ctx-menu.obs-mode-pure_oled {
+  background: #0b0b0b;
+  border-color: #242424;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.88);
+}
+
+/* 6. Now Playing Sheet static backdrop & per-mode panel hardening */
+.np-backdrop-static {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 28% 22%, rgba(54, 48, 44, 0.42) 0%, #0a0a0d 68%, #040406 100%);
+}
+
+.np-backdrop-static.obs-mode-pure_oled {
+  background: #000000;
+}
+
+.np-sheet .ps-card-liquid_glass {
+  background: linear-gradient(148deg, rgba(255, 255, 255, 0.12) 0%, rgba(18, 18, 24, 0.48) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 20px 48px rgba(0, 0, 0, 0.42);
+}
+
+.np-sheet .ps-card-pure_oled {
+  background: #0a0a0a;
+  border: 1px solid #202020;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.obsidian-app[data-glass-mode="pure_oled"] .np-sheet .ps-fallback-tabs {
+  background: #0d0d0d;
+  border-color: #222222;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.obsidian-app[data-glass-mode="pure_oled"] .np-sheet .ps-fallback-tabs button.active {
+  background: #242424;
+  box-shadow: none;
+}
+
+/* 7. Pure OLED Global Zero-Blur Hardening */
+.obsidian-app[data-glass-mode="pure_oled"] .dock-capsule,
+.obsidian-app[data-glass-mode="pure_oled"] .obs-ctx-menu,
+.obsidian-app[data-glass-mode="pure_oled"] .obs-picker-dialog,
+.obsidian-app[data-glass-mode="pure_oled"] .home-ref-chip,
+.obsidian-app[data-glass-mode="pure_oled"] .np-pill-btn,
+.obsidian-app[data-glass-mode="pure_oled"] .np-sheet-dismiss,
+.obsidian-app[data-glass-mode="pure_oled"] .np-alert-banner,
+.obsidian-app[data-glass-mode="pure_oled"] .ps-status-toast {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.obsidian-app[data-glass-mode="pure_oled"] .obs-picker-dialog {
+  background: #0c0c0c;
+  border-color: #242424;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.88);
+}
+
+/* 8. Reduced Glass & Effects Global Hardening (Toggle ON) */
+.obsidian-app[data-reduced-effects="true"] .ambient-aura,
+.obsidian-app[data-reduced-effects="true"] .ps-ambient-mesh {
+  display: none !important;
+}
+
+.obsidian-app[data-reduced-effects="true"] .dock-capsule {
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="liquid_glass"] .dock-capsule {
+  background: linear-gradient(180deg, rgba(32, 32, 40, 0.78) 0%, rgba(14, 14, 19, 0.86) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.32),
+    0 12px 28px rgba(0, 0, 0, 0.48);
+}
+
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .dock-capsule {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.obsidian-app[data-reduced-effects="true"] .obs-frosted-menu-content,
+.obsidian-app[data-reduced-effects="true"] .obs-frosted-dialog-content,
+.obsidian-app[data-reduced-effects="true"] .obs-frosted-popover-content,
+.obsidian-app[data-reduced-effects="true"] .obs-ctx-menu,
+.obsidian-app[data-reduced-effects="true"] .ps-card-liquid_glass,
+.obsidian-app[data-reduced-effects="true"] .np-sheet .ps-card-liquid_glass,
+.obsidian-app[data-reduced-effects="true"] .np-sheet .ps-card-frosted,
+.obsidian-app[data-reduced-effects="true"] .titlebar {
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+}
+
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .obs-frosted-menu-content,
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .obs-frosted-dialog-content,
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .obs-frosted-popover-content,
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .obs-ctx-menu,
+.obsidian-app[data-reduced-effects="true"][data-glass-mode="pure_oled"] .titlebar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.obsidian-app[data-reduced-effects="true"] .home-ref-chip:hover,
+.obsidian-app[data-reduced-effects="true"] .dock-play-btn:hover:not(:disabled),
+.obsidian-app[data-reduced-effects="true"] .np-ctrl-play:hover:not(:disabled) {
+  transform: none;
+}
+
+/* ============================================================================
+   SCREEN TRANSITIONS (Ported from reference-android MainActivity.kt NavHost,
+   LibraryScreen.kt AnimatedContent, and SearchScreen.kt AnimatedContent)
+   ============================================================================ */
+
+@keyframes obsScreenEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes obsTabSlideFromRight {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes obsTabSlideFromLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes obsContentFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* MainActivity.kt NavHost: fadeIn(300ms) + scaleIn(0.95f -> 1f).
+   Uses animation-fill-mode: backwards so transform releases to `none` after
+   completion and never traps position: fixed dialogs or holds extra GPU layers. */
+.obs-screen-stage {
+  display: block;
+  transform-origin: center 22%;
+  animation: obsScreenEnter 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.obs-subpage-stage {
+  display: block;
+  transform-origin: center 18%;
+  animation: obsScreenEnter 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.ps-content-layer > .obs-subpage-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* LibraryScreen.kt: direction-aware horizontal slide + fade (250ms) */
+.obs-tab-slide-right {
+  animation: obsTabSlideFromRight 250ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.obs-tab-slide-left {
+  animation: obsTabSlideFromLeft 250ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* SearchScreen.kt: AnimatedContent fadeIn / fadeOut */
+.obs-content-fade {
+  animation: obsContentFade 220ms ease-out backwards;
+}
+
+/* MainActivity.kt:468-482 — NavHost scales down (1.0 -> 0.935) and shifts -6px
+   while the full-screen Now Playing overlay is open. */
+.workspace-grid {
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center center;
+}
+
+.workspace-grid.is-player-open {
+  transform: scale(0.935) translate3d(0, -6px, 0);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+/* Reduced Effects & OS prefers-reduced-motion: disable scale/slide motion */
+.obsidian-app[data-reduced-effects="true"] .obs-screen-stage,
+.obsidian-app[data-reduced-effects="true"] .obs-subpage-stage,
+.obsidian-app[data-reduced-effects="true"] .obs-tab-slide-right,
+.obsidian-app[data-reduced-effects="true"] .obs-tab-slide-left,
+.obsidian-app[data-reduced-effects="true"] .obs-content-fade {
+  animation: obsContentFade 120ms ease-out backwards;
+}
+
+.obsidian-app[data-reduced-effects="true"] .workspace-grid {
+  transition: opacity 160ms ease-out;
+}
+
+.obsidian-app[data-reduced-effects="true"] .workspace-grid.is-player-open {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .obs-screen-stage,
+  .obs-subpage-stage,
+  .obs-tab-slide-right,
+  .obs-tab-slide-left,
+  .obs-content-fade {
+    animation: none !important;
+  }
+
+  .workspace-grid {
+    transition: none !important;
+  }
+
+  .workspace-grid.is-player-open {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   DEDICATED PLAYLIST SCREEN (Ported from PlaylistScreen.kt & RemotePlaylistScreen.kt)
+   ============================================================================ */
+
+.pls-screen {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 32px;
+}
+
+.pls-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.pls-back-btn {
+  pointer-events: auto;
+  width: 42px !important;
+  height: 42px !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+}
+
+.pls-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 26px;
+  padding: 28px 24px 26px;
+  margin-top: -12px;
+  background: radial-gradient(
+    ellipse 80% 70% at 50% 10%,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(10, 10, 12, 0.45) 68%,
+    transparent 100%
+  );
+}
+
+.pls-hero.is-liked {
+  background: radial-gradient(
+    ellipse 85% 78% at 50% 0%,
+    rgba(124, 92, 255, 0.36) 0%,
+    rgba(124, 92, 255, 0.1) 52%,
+    transparent 100%
+  );
+}
+
+.pls-hero-ambient {
+  position: absolute;
+  inset: -40px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(56px) saturate(1.45);
+  opacity: 0.28;
+  transform: scale(1.12);
+  pointer-events: none;
+  z-index: 0;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.4) 65%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.4) 65%, transparent 100%);
+}
+
+.obsidian-app[data-glass-mode="pure_oled"] .pls-hero-ambient,
+.obsidian-app[data-reduced-effects="true"] .pls-hero-ambient {
+  opacity: 0.12;
+  filter: blur(32px);
+}
+
+.pls-hero-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.pls-cover-wrap {
+  width: 184px;
+  height: 184px;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow:
+    0 24px 54px rgba(0, 0, 0, 0.62),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  background: #181a20;
+  margin-bottom: 20px;
+  flex-shrink: 0;
+}
+
+.pls-liked-hero-tile {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #7c5cff 0%, #9b72ff 100%);
+  color: #ffffff;
+}
+
+.pls-remote-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pls-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 720px;
+}
+
+.pls-title {
+  margin: 0;
+  font-family: "ObsidianDisplay", sans-serif;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: #ffffff;
+}
+
+.pls-edit-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.pls-edit-icon-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pls-subtitle {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.72);
+  max-width: 600px;
+}
+
+.pls-meta {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.pls-actions-row {
+  margin-top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pls-circle-btn {
+  width: 46px !important;
+  height: 46px !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pls-circle-btn.is-danger:hover:not(:disabled) {
+  color: #fca5a5;
+}
+
+.pls-play-pill {
+  height: 46px;
+  padding: 0 24px;
+  border-radius: 999px;
+  border: none;
+  background: #ffffff;
+  color: #000000;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease, filter 140ms ease;
+}
+
+.pls-play-pill:hover:not(:disabled) {
+  filter: brightness(0.94);
+  transform: translateY(-1px);
+}
+
+.pls-play-pill:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.pls-play-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pls-sort-wrap {
+  position: relative;
+}
+
+.pls-sort-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(20, 20, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(20px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pls-sort-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.pls-sort-option:hover,
+.pls-sort-option.is-selected {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.pls-search-bar {
+  position: relative;
+  max-width: 520px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.pls-search-bar input {
+  width: 100%;
+  padding-right: 36px;
+}
+
+.pls-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pls-search-clear:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pls-tracks-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.pls-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pls-track-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 130ms ease;
+}
+
+.pls-track-row:hover {
+  background: rgba(255, 255, 255, 0.065);
+}
+
+.pls-track-row.is-current {
+  background: rgba(255, 255, 255, 0.095);
+}
+
+.pls-track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.pls-track-index {
+  width: 24px;
+  text-align: center;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.44);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pls-track-row.is-current .pls-track-index {
+  color: #ffffff;
+}
+
+.pls-track-art {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.pls-track-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pls-track-meta strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #f4f2ee;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pls-track-row.is-current .pls-track-meta strong {
+  color: #ffffff;
+}
+
+.pls-track-meta small {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pls-track-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pls-track-dur {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.46);
+  margin-right: 4px;
+}
+
+.pls-row-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.5);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 130ms ease, background 130ms ease;
+}
+
+.pls-row-icon-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pls-row-icon-btn.is-liked {
+  color: #f43f5e;
+}
+
+.pls-row-icon-btn.is-danger:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.pls-empty-state {
+  padding: 40px 20px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.56);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.pls-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pls-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+}
+
+.pls-skeleton-art {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.pls-skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.pls-skeleton-line {
+  height: 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.pls-skeleton-line.w-48 {
+  width: 44%;
+}
+
+.pls-skeleton-line.w-32 {
+  width: 26%;
+}
+
+
+
 
 
 

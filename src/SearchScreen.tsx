@@ -470,7 +470,7 @@ export function SearchScreen({
 
       {/* ── STATE 1: TYPEAHEAD (typing before submitting) ──────────────── */}
       {!searchActive && query.trim().length > 0 && (
-        <ObsidianGlassCard tint={0.42} blur={10} className="p-4 srch-typeahead-card">
+        <ObsidianGlassCard tint={0.42} blur={10} className="p-4 srch-typeahead-card obs-content-fade">
           <div className="srch-typeahead-stack">
             {searchSuggestions.slice(0, 4).length > 0 && (
               <div className="srch-suggestion-list" aria-label="Search suggestions">
@@ -522,7 +522,7 @@ export function SearchScreen({
 
       {/* ── STATE 2: IDLE (Recents + Browse Categories) ────────────────── */}
       {!searchActive && !query.trim() && (
-        <div className="srch-idle-stack">
+        <div className="srch-idle-stack obs-content-fade">
           {/* Recents Section (matches reference SearchHistoryItemRow) */}
           {searchHistory.length > 0 && (
             <section className="srch-section">
@@ -572,50 +572,46 @@ export function SearchScreen({
                 {visibleRecents.map((item) => {
                   const isCurrent = Boolean(currentPlayingId && item.video_id === currentPlayingId);
                   return (
-                    <ObsidianGlassCard
+                    <div
                       key={item.video_id}
-                      tint={isCurrent ? 0.56 : 0.42}
-                      blur={8}
-                      className={`rounded-[14px]${isCurrent ? " ring-1 ring-white/25" : ""}`}
+                      className={`srch-recent-row${isCurrent ? " is-current" : ""}`}
                     >
-                      <div className="srch-row-card-inner">
-                        <button
-                          type="button"
-                          className="srch-recent-main"
-                          onClick={() => onPlayHistoryItem(item)}
-                        >
-                          <div className="srch-row-art-wrap">
-                            <TrackArt
-                              src={item.thumbnail_url}
-                              videoId={item.video_id}
-                              source="you_tube"
-                              title={item.title}
-                              className="srch-row-art"
-                            />
-                            {isCurrent && isPlaying && (
-                              <span className="srch-playing-indicator" aria-hidden="true">
-                                <i />
-                                <i />
-                                <i />
-                              </span>
-                            )}
-                          </div>
-                          <div className="srch-row-meta">
-                            <strong>{item.title}</strong>
-                            <small>{item.uploader || "Recent search"}</small>
-                          </div>
-                        </button>
-                        <ObsidianGlassButton
-                          size="sm"
-                          className="!h-7 !w-7 !p-0"
-                          title={`Remove ${item.title} from recents`}
-                          aria-label={`Remove ${item.title} from recents`}
-                          onClick={() => onRemoveHistoryItem(item.video_id)}
-                        >
-                          <IconClose size={13} />
-                        </ObsidianGlassButton>
-                      </div>
-                    </ObsidianGlassCard>
+                      <button
+                        type="button"
+                        className="srch-recent-main"
+                        onClick={() => onPlayHistoryItem(item)}
+                      >
+                        <div className="srch-row-art-wrap">
+                          <TrackArt
+                            src={item.thumbnail_url}
+                            videoId={item.video_id}
+                            source="you_tube"
+                            title={item.title}
+                            className="srch-row-art"
+                          />
+                          {isCurrent && isPlaying && (
+                            <span className="srch-playing-indicator" aria-hidden="true">
+                              <i />
+                              <i />
+                              <i />
+                            </span>
+                          )}
+                        </div>
+                        <div className="srch-row-meta">
+                          <strong>{item.title}</strong>
+                          <small>{item.uploader ? `Song · ${item.uploader}` : "Recent search"}</small>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className="srch-recent-remove"
+                        title={`Remove ${item.title} from recents`}
+                        aria-label={`Remove ${item.title} from recents`}
+                        onClick={() => onRemoveHistoryItem(item.video_id)}
+                      >
+                        <IconClose size={15} />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -655,9 +651,9 @@ export function SearchScreen({
                   const g1 = hexFromColorInt(cat.gradientColors?.[1]);
                   const accentBg =
                     g0 && g1
-                      ? `linear-gradient(135deg, ${g0}2e, ${g1}14)`
+                      ? `linear-gradient(135deg, ${g0}, ${g1})`
                       : g0
-                      ? `linear-gradient(135deg, ${g0}2b, rgba(255,255,255,0.03))`
+                      ? `linear-gradient(135deg, ${g0}, ${g0})`
                       : undefined;
                   return (
                     <button
@@ -666,7 +662,6 @@ export function SearchScreen({
                       className="srch-category-card"
                       style={{
                         background: accentBg,
-                        borderLeft: g0 ? `3px solid ${g0}` : undefined,
                       }}
                       onClick={() => onOpenCategory(cat)}
                     >
@@ -679,6 +674,10 @@ export function SearchScreen({
                           alt=""
                           className="srch-category-thumb"
                           loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
                         />
                       )}
                     </button>
@@ -692,7 +691,7 @@ export function SearchScreen({
 
       {/* ── STATE 3: ACTIVE RESULTS ────────────────────────────────────── */}
       {searchActive && (
-        <ObsidianGlassCard className="p-4">
+        <ObsidianGlassCard className="p-4 obs-content-fade">
           <div className="srch-results-shell">
             {spellCorrection &&
               spellCorrection.toLowerCase() !== lastSubmittedQuery.toLowerCase() && (
@@ -965,35 +964,40 @@ export function SearchScreen({
 
       {/* Entity / Category Detail Panel */}
       {selectedEntity && (
-        <EntityDetailPanel
-          fallbackTitle={selectedEntity.title}
-          fallbackSubtitle={selectedEntity.artist}
-          fallbackType={selectedEntity.item_type ?? "playlist"}
-          fallbackThumbnail={selectedEntity.thumbnail_url}
-          detail={entityDetail}
-          loading={entityLoading}
-          error={entityError}
-          currentTrackId={currentPlayingId}
-          isPlaying={isPlaying}
-          likedIds={likedIds}
-          onClose={onCloseEntity}
-          onRetry={onRetryEntity}
-          onOpenArtist={onOpenEntityArtist}
-          onOpenAlbum={onOpenEntityAlbum}
-          onPlayTrack={(track) => onPlayCandidate(track as SearchCandidate)}
-          onQueueTrack={(track) => onQueueTrack(track as SearchCandidate)}
-          onLikeTrack={(track) => onToggleLike(track as SearchCandidate)}
-          onDownloadTrack={(track) => onStartDownload(track as SearchCandidate)}
-          onPlayAll={onPlayEntityAll}
-          onShuffleAll={onShuffleEntityAll}
-          onQueueAll={onQueueEntityAll}
-          onSaveAsPlaylist={onSaveEntityAsPlaylist}
-          onDownloadAll={onDownloadEntityAll}
-          onStartRadio={(track) => onStartRadio(track as SearchCandidate)}
-          onTrackContextMenu={(track, x, y) =>
-            onOpenContextMenu(track as SearchCandidate, x, y)
-          }
-        />
+        <div
+          key={`entity-${selectedEntity.provider_id || selectedEntity.id}`}
+          className="obs-subpage-stage"
+        >
+          <EntityDetailPanel
+            fallbackTitle={selectedEntity.title}
+            fallbackSubtitle={selectedEntity.artist}
+            fallbackType={selectedEntity.item_type ?? "playlist"}
+            fallbackThumbnail={selectedEntity.thumbnail_url}
+            detail={entityDetail}
+            loading={entityLoading}
+            error={entityError}
+            currentTrackId={currentPlayingId}
+            isPlaying={isPlaying}
+            likedIds={likedIds}
+            onClose={onCloseEntity}
+            onRetry={onRetryEntity}
+            onOpenArtist={onOpenEntityArtist}
+            onOpenAlbum={onOpenEntityAlbum}
+            onPlayTrack={(track) => onPlayCandidate(track as SearchCandidate)}
+            onQueueTrack={(track) => onQueueTrack(track as SearchCandidate)}
+            onLikeTrack={(track) => onToggleLike(track as SearchCandidate)}
+            onDownloadTrack={(track) => onStartDownload(track as SearchCandidate)}
+            onPlayAll={onPlayEntityAll}
+            onShuffleAll={onShuffleEntityAll}
+            onQueueAll={onQueueEntityAll}
+            onSaveAsPlaylist={onSaveEntityAsPlaylist}
+            onDownloadAll={onDownloadEntityAll}
+            onStartRadio={(track) => onStartRadio(track as SearchCandidate)}
+            onTrackContextMenu={(track, x, y) =>
+              onOpenContextMenu(track as SearchCandidate, x, y)
+            }
+          />
+        </div>
       )}
     </section>
   );

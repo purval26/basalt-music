@@ -94,23 +94,38 @@ import { Switch } from "./controls/Switch";
 import type { GlassMode } from "./LiquidGlassSurface";
 
 const GlassModeContext = createContext<GlassMode>("liquid_glass");
+const ReducedEffectsContext = createContext<boolean>(false);
 
 export function GlassModeProvider({
   mode,
+  reducedEffects = false,
   children,
 }: {
   mode: GlassMode;
+  reducedEffects?: boolean;
   children: ReactNode;
 }) {
   return (
     <GlassModeContext.Provider value={mode}>
-      {children}
+      <ReducedEffectsContext.Provider value={reducedEffects}>
+        {children}
+      </ReducedEffectsContext.Provider>
     </GlassModeContext.Provider>
   );
 }
 
 export function useGlassMode(): GlassMode {
   return useContext(GlassModeContext);
+}
+
+export function useReducedEffects(): boolean {
+  return useContext(ReducedEffectsContext);
+}
+
+export function useWebGlGlassEnabled(): boolean {
+  const mode = useGlassMode();
+  const reduced = useReducedEffects();
+  return mode === "liquid_glass" && !reduced;
 }
 
 export function ObsidianGlassCard({
@@ -130,10 +145,11 @@ export function ObsidianGlassCard({
   style?: CSSProperties;
 } & Omit<HTMLAttributes<HTMLDivElement>, "children" | "className" | "style">) {
   const mode = useGlassMode();
+  const webgl = useWebGlGlassEnabled();
   const hasRadius = /(^|\s)!?rounded-/.test(className);
   const hasWidth = /(^|\s)(!?w-|dock-capsule)/.test(className);
   const baseClasses = `${hasWidth ? "" : "w-full "}${hasRadius ? "" : "rounded-[22px] "}${className}`.trim();
-  if (mode === "liquid_glass") {
+  if (webgl) {
     return (
       <GlassCard tint={tint} blur={blur} live={live} style={style} className={baseClasses} {...rest}>
         {children}
@@ -141,7 +157,7 @@ export function ObsidianGlassCard({
     );
   }
   return (
-    <div style={style} className={`ps-card ps-card-${mode} ${className}`.trim()} {...rest}>
+    <div style={style} className={`ps-card ps-card-${mode} obs-mode-${mode} ${className}`.trim()} {...rest}>
       {children}
     </div>
   );
@@ -171,12 +187,13 @@ export function ObsidianGlassButton({
   "aria-label"?: string;
 }) {
   const mode = useGlassMode();
+  const webgl = useWebGlGlassEnabled();
   const resolvedMaterial = active ? "tinted" : variant;
   const tintedDefault =
     resolvedMaterial === "tinted" && !/(^|\s)!?bg-/.test(className)
       ? "bg-white/15 border border-white/20 text-white"
       : "";
-  if (mode === "liquid_glass") {
+  if (webgl) {
     return (
       <GlassButton
         type={type}
@@ -199,8 +216,10 @@ export function ObsidianGlassButton({
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
+      data-active={active ? "true" : undefined}
+      data-variant={resolvedMaterial}
       onClick={onClick}
-      className={`ps-fallback-btn ${className}`}
+      className={`ps-fallback-btn obs-mode-${mode}${active ? " is-active" : ""}${resolvedMaterial === "tinted" ? " is-tinted" : ""} ${className}`.trim()}
     >
       {children}
     </button>
@@ -225,7 +244,8 @@ export function ObsidianGlassTabs<T extends string>({
   className?: string;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassTabs<T>
         aria-label={ariaLabel}
@@ -239,15 +259,19 @@ export function ObsidianGlassTabs<T extends string>({
     );
   }
   return (
-    <div className={`ps-fallback-tabs ${className}`} role="radiogroup" aria-label={ariaLabel}>
+    <div className={`ps-fallback-tabs obs-mode-${mode} ${className}`.trim()} role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          aria-label={o["aria-label"] || (typeof o.label === "string" && o.label ? o.label : String(o.value))}
           className={value === o.value ? "active" : ""}
           onClick={() => onValueChange(o.value)}
         >
-          {o.label}
+          {o.icon && <span className="ps-fallback-tab-icon">{o.icon}</span>}
+          {o.label ? <span className="ps-fallback-tab-label">{o.label}</span> : null}
         </button>
       ))}
     </div>
@@ -262,10 +286,11 @@ export function ObsidianGlassBadge({
   className?: string;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return <GlassBadge className={className}>{children}</GlassBadge>;
   }
-  return <span className={`ps-badge active ${className}`}>{children}</span>;
+  return <span className={`ps-badge active obs-mode-${mode} ${className}`.trim()}>{children}</span>;
 }
 
 export function ObsidianGlassSwitch({
@@ -278,7 +303,8 @@ export function ObsidianGlassSwitch({
   label: string;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return <Switch checked={checked} onChange={onChange} label="" theme="dark" color="#aea69b" size="sm" />;
   }
   return (
@@ -287,7 +313,7 @@ export function ObsidianGlassSwitch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      className={`ps-fallback-switch${checked ? " on" : ""}`}
+      className={`ps-fallback-switch obs-mode-${mode}${checked ? " on" : ""}`}
       onClick={() => onChange(!checked)}
     >
       <span />
@@ -303,6 +329,9 @@ export function ObsidianGlassSlider({
   label,
   showValue = true,
   onChange,
+  onCommit,
+  hideRestThumb,
+  color = "#ffffff",
 }: {
   value: number;
   min: number;
@@ -311,9 +340,13 @@ export function ObsidianGlassSlider({
   label: string;
   showValue?: boolean;
   onChange: (next: number) => void;
+  onCommit?: (final: number) => void;
+  hideRestThumb?: boolean;
+  color?: string;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <RangeSlider
         value={value}
@@ -322,23 +355,27 @@ export function ObsidianGlassSlider({
         step={step}
         label={label}
         showValue={showValue}
+        hideRestThumb={hideRestThumb}
         theme="dark"
-        color="#ffffff"
+        color={color}
         size="sm"
         onChange={onChange}
+        onCommit={onCommit}
       />
     );
   }
   return (
     <input
       type="range"
-      className="obsidian-range"
-      aria-label={label}
+      className={`obsidian-range obs-mode-${mode}${hideRestThumb ? " is-scrubber" : ""}`}
+      aria-label={label || "Slider"}
       min={min}
       max={max}
       step={step}
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
+      onPointerUp={(e) => onCommit?.(Number((e.target as HTMLInputElement).value))}
+      onKeyUp={(e) => onCommit?.(Number((e.target as HTMLInputElement).value))}
     />
   );
 }
@@ -360,7 +397,8 @@ export function ObsidianGlassInput({
   ...rest
 }: GlassInputProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassInput
         size={size}
@@ -382,7 +420,7 @@ export function ObsidianGlassInput({
   }
   return (
     <input
-      className={`obs-frosted-input obs-mode-${mode} ${className}`}
+      className={`obs-frosted-input obs-mode-${mode} ${className}`.trim()}
       onChange={(e) => {
         rest.onChange?.(e);
         onValueChange?.(e.target.value, e as unknown as never);
@@ -416,7 +454,8 @@ export function ObsidianGlassSelect({
   className?: string;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassSelect
         label={label}
@@ -431,7 +470,7 @@ export function ObsidianGlassSelect({
   }
   return (
     <select
-      className="ps-fallback-select"
+      className={`ps-fallback-select obs-mode-${mode}`}
       aria-label={ariaLabel || (typeof label === "string" && label ? label : "Select")}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -456,12 +495,14 @@ export function ObsidianGlassSearch({
   onFallbackSubmit?: (query: string) => void;
 }) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return <GlassSearch className={className} value={value} clearOnAction={clearOnAction} {...props} />;
   }
   return (
     <input
-      className={`obs-frosted-input obs-mode-${mode} ${className}`}
+      type="search"
+      className={`obs-frosted-input obs-mode-${mode} ${className}`.trim()}
       aria-label={props.label}
       placeholder={props.placeholder}
       value={value ?? ""}
@@ -476,20 +517,22 @@ export function ObsidianGlassSearch({
 }
 
 export function ObsidianGlassMenu(props: GlassMenuProps) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenu {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenu {...props} />;
   return <Menu {...props} />;
 }
 
 export function ObsidianGlassMenuTrigger({ className = "", ...props }: GlassMenuTriggerProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenuTrigger className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenuTrigger className={className} {...props} />;
   return <MenuTrigger className={`obs-frosted-menu-trigger obs-mode-${mode} ${className}`} {...props} />;
 }
 
 export function ObsidianGlassMenuContent({ className = "", children, ...props }: GlassMenuContentProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassMenuContent className={className} {...props}>
         {children}
@@ -504,20 +547,20 @@ export function ObsidianGlassMenuContent({ className = "", children, ...props }:
 }
 
 export function ObsidianGlassMenuGroup(props: ComponentProps<typeof GlassMenuGroup>) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenuGroup {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenuGroup {...props} />;
   return <MenuGroup {...props} />;
 }
 
 export function ObsidianGlassMenuLabel({ className = "", ...props }: ComponentProps<typeof GlassMenuLabel>) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenuLabel className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenuLabel className={className} {...props} />;
   return <MenuGroupLabel className={`obs-frosted-menu-label ${className}`} {...props} />;
 }
 
 export function ObsidianGlassMenuItem({ className = "", destructive, ...props }: GlassMenuItemProps & { destructive?: boolean }) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return <GlassMenuItem className={className} destructive={destructive} {...props} />;
   }
   return (
@@ -533,8 +576,8 @@ export function ObsidianGlassMenuCheckboxItem({
   children,
   ...props
 }: GlassMenuCheckboxItemProps) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassMenuCheckboxItem className={className} {...props}>
         {children}
@@ -550,20 +593,20 @@ export function ObsidianGlassMenuCheckboxItem({
 }
 
 export function ObsidianGlassMenuSeparator({ className = "", ...props }: ComponentProps<typeof GlassMenuSeparator>) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenuSeparator className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenuSeparator className={className} {...props} />;
   return <MenuSeparator className={`obs-frosted-menu-sep ${className}`} {...props} />;
 }
 
 export function ObsidianGlassMenuSub(props: ComponentProps<typeof MenuSub>) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassMenuSub {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassMenuSub {...props} />;
   return <MenuSub {...props} />;
 }
 
 export function ObsidianGlassMenuSubTrigger({ className = "", children, ...props }: GlassMenuSubTriggerProps) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassMenuSubTrigger className={className} {...props}>
         {children}
@@ -580,7 +623,8 @@ export function ObsidianGlassMenuSubTrigger({ className = "", children, ...props
 
 export function ObsidianGlassMenuSubContent({ className = "", children, ...props }: GlassMenuContentProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassMenuSubContent className={className} {...props}>
         {children}
@@ -595,15 +639,16 @@ export function ObsidianGlassMenuSubContent({ className = "", children, ...props
 }
 
 export function ObsidianGlassPopover(props: GlassPopoverProps) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassPopover {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassPopover {...props} />;
   const { from: _from, tempo: _tempo, ...rest } = props;
   return <Popover {...rest} />;
 }
 
 export function ObsidianGlassPopoverTrigger({ className = "", ...props }: GlassPopoverTriggerProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassPopoverTrigger className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassPopoverTrigger className={className} {...props} />;
   return <PopoverTrigger className={`obs-frosted-popover-trigger obs-mode-${mode} ${className}`} {...props} />;
 }
 
@@ -617,7 +662,8 @@ export function ObsidianGlassPopoverContent({
   ...props
 }: GlassPopoverContentProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassPopoverContent
         className={className}
@@ -648,8 +694,8 @@ export function ObsidianGlassPopoverTitle({
   className = "",
   ...props
 }: { className?: string } & Omit<ComponentProps<typeof PopoverTitle>, "className" | "render">) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassPopoverTitle className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassPopoverTitle className={className} {...props} />;
   return <PopoverTitle className={`obs-frosted-popover-title ${className}`} {...props} />;
 }
 
@@ -657,8 +703,8 @@ export function ObsidianGlassPopoverDescription({
   className = "",
   ...props
 }: { className?: string } & Omit<ComponentProps<typeof PopoverDescription>, "className" | "render">) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassPopoverDescription className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassPopoverDescription className={className} {...props} />;
   return <PopoverDescription className={`obs-frosted-popover-desc ${className}`} {...props} />;
 }
 
@@ -668,13 +714,14 @@ export function ObsidianGlassPopoverClose({
   ...props
 }: GlassPopoverCloseProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassPopoverClose variant={variant} className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassPopoverClose variant={variant} className={className} {...props} />;
   return <PopoverClose className={`obs-frosted-popover-close obs-mode-${mode} ${className}`} {...props} />;
 }
 
 export function ObsidianGlassDialog(props: GlassDialogProps) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassDialog {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassDialog {...props} />;
   const { alert: _alert, children, ...rest } = props as GlassDialogProps & { alert?: boolean };
   return <Dialog {...(rest as ComponentProps<typeof Dialog>)}>{children}</Dialog>;
 }
@@ -686,7 +733,8 @@ export function ObsidianGlassDialogTrigger({
   ...props
 }: GlassDialogTriggerProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassDialogTrigger asChild={asChild} className={className} {...props}>
         {children}
@@ -714,7 +762,8 @@ export function ObsidianGlassDialogContent({
   ...props
 }: GlassDialogContentProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassDialogContent
         className={className}
@@ -749,8 +798,8 @@ export function ObsidianGlassDialogTitle({
   className = "",
   ...props
 }: { className?: string } & Omit<ComponentProps<typeof DialogTitle>, "className" | "render">) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassDialogTitle className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassDialogTitle className={className} {...props} />;
   return <DialogTitle className={`obs-frosted-dialog-title ${className}`} {...props} />;
 }
 
@@ -758,8 +807,8 @@ export function ObsidianGlassDialogDescription({
   className = "",
   ...props
 }: { className?: string } & Omit<ComponentProps<typeof DialogDescription>, "className" | "render">) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassDialogDescription className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassDialogDescription className={className} {...props} />;
   return <DialogDescription className={`obs-frosted-dialog-desc ${className}`} {...props} />;
 }
 
@@ -769,8 +818,8 @@ export function ObsidianGlassDialogFooter({
   children,
   ...props
 }: ComponentProps<typeof GlassDialogFooter>) {
-  const mode = useGlassMode();
-  if (mode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
       <GlassDialogFooter stack={stack} className={className} {...props}>
         {children}
@@ -790,6 +839,7 @@ export function ObsidianGlassDialogClose({
   ...props
 }: GlassDialogCloseProps) {
   const mode = useGlassMode();
-  if (mode === "liquid_glass") return <GlassDialogClose variant={variant} className={className} {...props} />;
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) return <GlassDialogClose variant={variant} className={className} {...props} />;
   return <DialogClose className={`obs-frosted-dialog-close obs-mode-${mode} ${className}`} {...props} />;
 }

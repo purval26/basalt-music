@@ -63,8 +63,9 @@ import {
   ObsidianGlassMenuTrigger as GlassMenuTrigger,
   ObsidianGlassSlider,
   ObsidianGlassTabs,
+  useGlassMode,
+  useReducedEffects,
 } from "@/components/liquid-glass/ObsidianGlass";
-import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { PulseLoader } from "@/components/PulseLoader";
 import { ObsidianSkipIcon } from "@/components/ObsidianSkipIcon";
 import { StreamInfoPopover, type NerdStatsSnapshot } from "./StreamInfoPopover";
@@ -128,6 +129,7 @@ type Props = {
   sleepEndOfTrack?: boolean;
   onSetSleepEndOfTrack?: (enabled: boolean) => void;
   isBuffering?: boolean;
+  liveBackground?: boolean;
 };
 
 const SLEEP_PRESETS = [
@@ -184,7 +186,10 @@ export function NowPlayingSheet({
   sleepEndOfTrack: sleepEndOfTrackProp = false,
   onSetSleepEndOfTrack,
   isBuffering: isBufferingProp,
+  liveBackground = true,
 }: Props) {
+  const glassMode = useGlassMode();
+  const reducedEffects = useReducedEffects();
   const [sideTab, setSideTab] = useState<"lyrics" | "queue">("lyrics");
   const [sideOpen, setSideOpen] = useState(true);
   const [showExtraControls, setShowExtraControls] = useState(false);
@@ -791,12 +796,14 @@ export function NowPlayingSheet({
       <div className="np-sheet-backdrop" aria-hidden="true" style={{ opacity: backdropAlpha }}>
         {canvasEnabled && canvasUrl ? (
           <video className="np-backdrop-media" src={canvasUrl} autoPlay loop muted playsInline />
-        ) : (
+        ) : liveBackground && !reducedEffects && glassMode !== "pure_oled" ? (
           <DynamicBackground
             artworkUrl={backdropUrl}
             playing={state === "playing"}
             variant="fullscreen"
           />
+        ) : (
+          <div className={`np-backdrop-static obs-mode-${glassMode}`} />
         )}
         <div className="np-backdrop-scrim" />
       </div>
@@ -1117,12 +1124,11 @@ export function NowPlayingSheet({
               pointerEvents: track ? "auto" : "none",
             }}
           >
-            <RangeSlider
+            <ObsidianGlassSlider
               value={Math.min(seekValue, safeDuration)}
               min={0}
               max={Math.max(1, safeDuration)}
               step={100}
-              size="sm"
               label=""
               showValue={false}
               hideRestThumb
@@ -1334,7 +1340,7 @@ export function NowPlayingSheet({
               transform: `translate3d(${((1 - lyricsProgress) * 56).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.92, 1, lyricsProgress).toFixed(3)})`,
             }}
           >
-          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14} live>
+          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14} live={!reducedEffects}>
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"

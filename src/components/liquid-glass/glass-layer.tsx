@@ -1081,7 +1081,7 @@ export function GlassLayer({
                   // phone. It takes one once the scroll has ended instead, for what the scroll brought in.
                   // (Glass inside its picture takes the next one where it comes to rest, or at once
                   // when the colour of the page itself has changed: a theme.)
-                  const aged = now - page.at > (live ? 12 : 120)
+                  const aged = now - page.at > (live ? 33 : 120)
                   const carried = rides && byScroll
                   const again = !!page.ctx && (page.stale || (holds ? recoloured : (moved && !rides) || (aged && !carried)))
                   clearTimeout(page.timer)
@@ -1301,6 +1301,10 @@ export function GlassLayer({
       engine.remove(view)
       clearTimeout(page.timer)
       ctx.clearRect(0, 0, canvas.width, canvas.height)
+      canvas.width = 0
+      canvas.height = 0
+      page.canvas.width = 0
+      page.canvas.height = 0
       io.disconnect()
       ro.disconnect()
       host.removeEventListener('glass-measure', dirty)

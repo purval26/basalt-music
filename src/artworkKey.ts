@@ -30,8 +30,11 @@ function ytThumbBase(videoId: string): string {
 }
 
 export function parseArtworkKey(rawUrl?: string | null): ArtworkKey | null {
-  const trimmed = (rawUrl ?? "").trim();
+  let trimmed = (rawUrl ?? "").trim();
   if (!trimmed) return null;
+  if (trimmed.startsWith("//")) {
+    trimmed = `https:${trimmed}`;
+  }
 
   let parsed: URL;
   try {
@@ -177,6 +180,15 @@ export function resolveArtworkCandidates(
     pushUnique(tierUrl(key, FAST_TIER_PX));
   } else {
     pushUnique(tierUrl(key, FAST_TIER_PX));
+  }
+
+  // Always keep the original provider URL as a last-resort fallback (e.g. signed yt3/ggpht playlist collages)
+  const rawTrimmed = (thumbnailUrl ?? "").trim();
+  if (rawTrimmed) {
+    const normalizedRaw = rawTrimmed.startsWith("//") ? `https:${rawTrimmed}` : rawTrimmed;
+    if (normalizedRaw.startsWith("http://") || normalizedRaw.startsWith("https://")) {
+      pushUnique(normalizedRaw);
+    }
   }
 
   const raw = (thumbnailUrl ?? "").trim();

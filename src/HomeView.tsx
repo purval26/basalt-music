@@ -967,33 +967,38 @@ export function HomeView({
 
       {/* Inline Entity Detail Panel when clicking an Artist / Album / Playlist from Home */}
       {selectedEntity && onCloseEntity && onPlayEntityCandidate && onQueueEntityCandidate && onLikeEntityCandidate && onDownloadEntityCandidate && onPlayEntityAll && onShuffleEntityAll && onQueueEntityAll && onSaveEntityAsPlaylist && onDownloadEntityAll && onStartRadioCandidate && (
-        <EntityDetailPanel
-          fallbackTitle={selectedEntity.title}
-          fallbackSubtitle={selectedEntity.artist}
-          fallbackType={selectedEntity.item_type ?? "playlist"}
-          fallbackThumbnail={selectedEntity.thumbnail_url}
-          detail={entityDetail ?? null}
-          loading={entityLoading}
-          error={entityError}
-          currentTrackId={currentTrackId}
-          isPlaying={isPlaying}
-          likedIds={likedIds}
-          onClose={onCloseEntity}
-          onRetry={onRetryEntity}
-          onOpenArtist={onOpenEntityArtist}
-          onOpenAlbum={onOpenEntityAlbum}
-          onPlayTrack={onPlayEntityCandidate}
-          onQueueTrack={onQueueEntityCandidate}
-          onLikeTrack={onLikeEntityCandidate}
-          onDownloadTrack={onDownloadEntityCandidate}
-          onPlayAll={onPlayEntityAll}
-          onShuffleAll={onShuffleEntityAll}
-          onQueueAll={onQueueEntityAll}
-          onSaveAsPlaylist={onSaveEntityAsPlaylist}
-          onDownloadAll={onDownloadEntityAll}
-          onStartRadio={onStartRadioCandidate}
-          onTrackContextMenu={onEntityTrackContextMenu}
-        />
+        <div
+          key={`entity-${selectedEntity.provider_id || selectedEntity.id}`}
+          className="obs-subpage-stage"
+        >
+          <EntityDetailPanel
+            fallbackTitle={selectedEntity.title}
+            fallbackSubtitle={selectedEntity.artist}
+            fallbackType={selectedEntity.item_type ?? "playlist"}
+            fallbackThumbnail={selectedEntity.thumbnail_url}
+            detail={entityDetail ?? null}
+            loading={entityLoading}
+            error={entityError}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            likedIds={likedIds}
+            onClose={onCloseEntity}
+            onRetry={onRetryEntity}
+            onOpenArtist={onOpenEntityArtist}
+            onOpenAlbum={onOpenEntityAlbum}
+            onPlayTrack={onPlayEntityCandidate}
+            onQueueTrack={onQueueEntityCandidate}
+            onLikeTrack={onLikeEntityCandidate}
+            onDownloadTrack={onDownloadEntityCandidate}
+            onPlayAll={onPlayEntityAll}
+            onShuffleAll={onShuffleEntityAll}
+            onQueueAll={onQueueEntityAll}
+            onSaveAsPlaylist={onSaveEntityAsPlaylist}
+            onDownloadAll={onDownloadEntityAll}
+            onStartRadio={onStartRadioCandidate}
+            onTrackContextMenu={onEntityTrackContextMenu}
+          />
+        </div>
       )}
 
       {/* Initial / Category Shimmer Skeleton */}

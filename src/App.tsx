@@ -10,6 +10,7 @@ import { type BrowseEntityDetail } from "./EntityDetailPanel";
 import { ImportPanel } from "./ImportPanel";
 import { HomeView } from "./HomeView";
 import { LibraryScreen } from "./LibraryScreen";
+import { PlaylistScreen } from "./PlaylistScreen";
 import { SearchScreen } from "./SearchScreen";
 import { resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
@@ -109,7 +110,7 @@ type SavedQueue = {
 };
 type DownloadProgressPayload = { video_id: string; progress: number; status: DownloadRecord["status"]; local_file_path: string | null; error: string | null };
 type LibraryTab = "library" | "downloads" | "history";
-type NavView = "home" | "search" | "library" | "profile" | "audio" | "sources";
+type NavView = "home" | "search" | "library" | "profile" | "audio" | "sources" | "playlist";
 type CanvasFetchResponse = { url: string | null; needsAuth: boolean; reason: string | null };
 type ProviderToggles = { enable_jiosaavn: boolean; enable_monochrome: boolean; enable_youtube: boolean; addon_url: string | null; monochrome_session: string | null };
 const defaultProviders: ProviderToggles = { enable_jiosaavn: false, enable_monochrome: true, enable_youtube: true, addon_url: null, monochrome_session: null };
@@ -212,6 +213,7 @@ export default function App() {
   const [nextCandidate, setNextCandidate] = useState<Candidate | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("library");
   const [activeNav, setActiveNav] = useState<NavView>("home");
+  const [playlistReturnNav, setPlaylistReturnNav] = useState<"home" | "search" | "library">("library");
   const mainStageRef = useRef<HTMLElement | null>(null);
   const [canvasEnabled, setCanvasEnabled] = useState(() => loadObsidianSettings().canvasEnabled !== false);
   const [canvasUrl, setCanvasUrl] = useState<string | null>(null);
@@ -221,6 +223,8 @@ export default function App() {
   const [isMusicExpanded, setIsMusicExpanded] = useState(false);
   const [glassMode, setGlassMode] = useState<GlassMode>(() => loadObsidianSettings().glassMode || "liquid_glass");
   const [edgeAuraMode, setEdgeAuraMode] = useState<EdgeAuraMode>(() => loadObsidianSettings().edgeAuraMode || "subtle");
+  const [reducedEffects, setReducedEffects] = useState<boolean>(() => Boolean(loadObsidianSettings().reducedEffects));
+  const [liveBackground, setLiveBackground] = useState<boolean>(() => loadObsidianSettings().liveBackground !== false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [ytPlaylists, setYtPlaylists] = useState<Candidate[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
@@ -259,6 +263,8 @@ export default function App() {
       setCanvasEnabled(res.settings.canvasEnabled);
       setGlassMode(res.settings.glassMode);
       setEdgeAuraMode(res.settings.edgeAuraMode);
+      setReducedEffects(Boolean(res.settings.reducedEffects));
+      setLiveBackground(res.settings.liveBackground !== false);
     });
   }, []);
 
@@ -428,6 +434,57 @@ export default function App() {
       .catch(() => {})
       .finally(() => setExploreLoading(false));
   }, [exploreSections.length, exploreLoading]);
+
+  // Port of SearchViewModel.loadMoodGenreArtwork: progressively resolve real category artwork
+  const exploreArtworkLoadedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (exploreSections.length === 0) return;
+    const pending: Array<{ browseId: string; params?: string | null; key: string }> = [];
+    for (const sec of exploreSections) {
+      for (const item of sec.items) {
+        if (item.thumbnailUrl) continue;
+        const key = `${item.browseId}::${item.params ?? ""}`;
+        if (!exploreArtworkLoadedRef.current.has(key)) {
+          exploreArtworkLoadedRef.current.add(key);
+          pending.push({ browseId: item.browseId, params: item.params, key });
+        }
+      }
+    }
+    if (pending.length === 0) return;
+    let cancelled = false;
+    const concurrency = 2;
+    let cursor = 0;
+    const worker = async () => {
+      while (!cancelled && cursor < pending.length) {
+        const current = pending[cursor++];
+        try {
+          const url = await invoke<string | null>("get_mood_genre_artwork", {
+            browseId: current.browseId,
+            params: current.params ?? null,
+          });
+          if (cancelled || !url) continue;
+          setExploreSections((prev) =>
+            prev.map((sec) => ({
+              ...sec,
+              items: sec.items.map((it) =>
+                it.browseId === current.browseId && (it.params ?? null) === (current.params ?? null)
+                  ? { ...it, thumbnailUrl: url }
+                  : it
+              ),
+            }))
+          );
+        } catch {
+          // ignore individual category artwork failures
+        }
+      }
+    };
+    for (let i = 0; i < Math.min(concurrency, pending.length); i++) {
+      void worker();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [exploreSections.length]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -656,12 +713,18 @@ export default function App() {
     }
   }
 
-  async function playEntityAll(detail: BrowseEntityDetail) {
+  function openRemotePlaylistScreen(candidate: Candidate, returnTo: "home" | "search" | "library" = "library") {
+    setPlaylistReturnNav(returnTo);
+    setActiveNav("playlist");
+    void openEntityDetail({ ...candidate, item_type: "playlist" });
+  }
+
+  async function playEntityAll(detail: BrowseEntityDetail, startIndex = 0) {
     if (detail.tracks.length === 0) return;
     try {
       const updated = await invoke<SavedQueue>("play_queue", {
         candidates: detail.tracks,
-        startIndex: 0,
+        startIndex,
         sourceType: detail.itemType.toUpperCase(),
         sourceId: detail.browseId,
         shuffle: false,
@@ -1428,7 +1491,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [nowPlayingOpen]);
 
-  useLiquidGlassPointer(glassMode === "liquid_glass");
+  useLiquidGlassPointer(glassMode === "liquid_glass" && !reducedEffects);
 
   const activeQueueIndex = queueSnapshot
     ? queueSnapshot.entries.findIndex((entry) => entry.entry === queueSnapshot.currentEntry)
@@ -1459,14 +1522,20 @@ export default function App() {
   })();
 
   return (
-    <GlassModeProvider mode={glassMode}>
-      <div className="obsidian-app" data-glass-mode={glassMode}>
-        {glassMode === "liquid_glass" && <LiquidGlassDefs />}
-      <DynamicBackground
-        artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? null}
-        playing={snapshot.state === "playing"}
-        variant="ambient"
-      />
+    <GlassModeProvider mode={glassMode} reducedEffects={reducedEffects}>
+      <div
+        className="obsidian-app"
+        data-glass-mode={glassMode}
+        data-reduced-effects={reducedEffects ? "true" : "false"}
+      >
+        {glassMode === "liquid_glass" && !reducedEffects && <LiquidGlassDefs />}
+      {liveBackground && !reducedEffects && glassMode !== "pure_oled" && !nowPlayingOpen && (
+        <DynamicBackground
+          artworkUrl={effectiveCurrentTrack?.thumbnailUrl ?? null}
+          playing={snapshot.state === "playing"}
+          variant="ambient"
+        />
+      )}
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>
@@ -1509,7 +1578,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="workspace-grid">
+      <div className={`workspace-grid${nowPlayingOpen ? " is-player-open" : ""}`}>
         <main ref={mainStageRef} className="main-stage" onScroll={logContentScroll}>
           {(commandError || snapshot.error) && (
             <div className="error-banner" role="alert">
@@ -1518,6 +1587,7 @@ export default function App() {
             </div>
           )}
 
+          <div key={activeNav} className="obs-screen-stage">
           {activeNav === "home" && (
             <HomeView
               currentTrackId={currentTrack?.videoId ?? null}
@@ -1550,8 +1620,8 @@ export default function App() {
                   y
                 )
               }
-              onOpenEntityDetail={(item) =>
-                void openEntityDetail({
+              onOpenEntityDetail={(item) => {
+                const candidate: Candidate = {
                   id: item.browse_id || item.video_id,
                   title: item.title,
                   artist: item.uploader,
@@ -1565,8 +1635,13 @@ export default function App() {
                   video_id: null,
                   thumbnail_url: item.thumbnail_url || null,
                   item_type: item.item_type ?? "playlist",
-                })
-              }
+                };
+                if ((candidate.item_type ?? "playlist").toLowerCase() === "playlist") {
+                  openRemotePlaylistScreen(candidate, "home");
+                } else {
+                  void openEntityDetail(candidate);
+                }
+              }}
               selectedEntity={selectedEntity}
               entityDetail={entityDetail}
               entityLoading={entityLoading}
@@ -1666,7 +1741,13 @@ export default function App() {
               isPlaying={snapshot.state === "playing"}
               likedIds={likedIds}
               onPlayCandidate={(c) => void playCandidate(c)}
-              onOpenEntityDetail={(c) => void openEntityDetail(c)}
+              onOpenEntityDetail={(c) => {
+                if ((c.item_type ?? "").toLowerCase() === "playlist") {
+                  openRemotePlaylistScreen(c, "search");
+                } else {
+                  void openEntityDetail(c);
+                }
+              }}
               onToggleLike={(c) => void toggleLikeCandidate(c)}
               onStartDownload={(c) => void startDownloadCandidate(c)}
               onOpenPlaylistPicker={(c) => setPickerTrack(c)}
@@ -1739,6 +1820,8 @@ export default function App() {
               onSubTabChange={setLibraryTab}
               externalOpenPlaylistId={null}
               onExternalOpenConsumed={() => {}}
+              currentTrackId={currentTrack?.videoId ?? null}
+              isPlaying={snapshot.state === "playing"}
               playlists={playlists}
               selectedPlaylistId={selectedPlaylistId}
               playlistTracks={playlistTracks}
@@ -1767,8 +1850,10 @@ export default function App() {
                 )
               }
               onOpenYtPlaylist={(pl) => {
-                setActiveNav("search");
-                void openEntityDetail({ ...pl, source_kind: pl.source_kind as Candidate["source_kind"], item_type: "playlist" });
+                openRemotePlaylistScreen(
+                  { ...pl, source_kind: pl.source_kind as Candidate["source_kind"], item_type: "playlist" },
+                  "library"
+                );
               }}
               onPlayHistoryEntry={(h) =>
                 h.last_source === "local"
@@ -1806,6 +1891,10 @@ export default function App() {
                 onToggleCanvas={(enabled) => setCanvasEnabled(enabled)}
                 glassMode={glassMode}
                 onGlassModeChange={setGlassMode}
+                reducedEffects={reducedEffects}
+                onReducedEffectsChange={setReducedEffects}
+                liveBackground={liveBackground}
+                onLiveBackgroundChange={setLiveBackground}
                 edgeAuraMode={edgeAuraMode}
                 onEdgeAuraModeChange={setEdgeAuraMode}
                 crossfadeMs={crossfadeMs}
@@ -1847,6 +1936,8 @@ export default function App() {
                         setCanvasEnabled(merged.canvasEnabled);
                         setGlassMode(merged.glassMode);
                         setEdgeAuraMode(merged.edgeAuraMode);
+                        setReducedEffects(Boolean(merged.reducedEffects));
+                        setLiveBackground(merged.liveBackground !== false);
                         await persistObsidianSettings(merged);
                       }
                       await invoke("import_app_backup", { raw });
@@ -2156,21 +2247,62 @@ export default function App() {
               <AuthBridgePanel refreshSignal={sourcesRefreshKey} />
             </section>
           )}
+
+          {activeNav === "playlist" && selectedEntity && (
+            <PlaylistScreen
+              mode="remote"
+              fallbackTitle={selectedEntity.title}
+              fallbackSubtitle={selectedEntity.artist}
+              fallbackThumbnail={selectedEntity.thumbnail_url}
+              detail={entityDetail}
+              loading={entityLoading}
+              error={entityError}
+              currentTrackId={currentTrack?.videoId ?? null}
+              isPlaying={snapshot.state === "playing"}
+              likedIds={likedIds}
+              onBack={() => {
+                setActiveNav(playlistReturnNav);
+                setSelectedEntity(null);
+                setEntityDetail(null);
+                setEntityError(null);
+              }}
+              onRetry={() => {
+                if (selectedEntity) void openEntityDetail(selectedEntity);
+              }}
+              onPlayTrack={(track, idx) => {
+                if (entityDetail && entityDetail.tracks.length > 0) {
+                  void playEntityAll(entityDetail, idx);
+                } else {
+                  void playCandidate(track as Candidate);
+                }
+              }}
+              onPlayAll={(detail) => void playEntityAll(detail, 0)}
+              onShuffleAll={(detail) => void shuffleEntityAll(detail)}
+              onQueueAll={(detail) => void queueEntityAll(detail)}
+              onSaveAsPlaylist={saveEntityAsPlaylist}
+              onDownloadAll={(detail) => void downloadEntityAll(detail)}
+              onLikeTrack={(track) => void toggleLikeCandidate(track as Candidate)}
+              onTrackContextMenu={(track, x, y) => openContextMenuForTrack(track as Candidate, x, y)}
+            />
+          )}
+          </div>
         </main>
       </div>
 
-      <EdgeBeatAura
-        active={!nowPlayingOpen && Boolean(effectiveCurrentTrack || snapshot.track)}
-        isPlaying={snapshot.state === "playing"}
-        artworkUrl={
-          resolveArtworkUrl(effectiveCurrentTrack?.thumbnailUrl, effectiveCurrentTrack?.videoId) ??
-          undefined
-        }
-        mode={edgeAuraMode}
-      />
+      {glassMode !== "pure_oled" && !reducedEffects && edgeAuraMode !== "off" && (
+        <EdgeBeatAura
+          active={!nowPlayingOpen && Boolean(effectiveCurrentTrack || snapshot.track)}
+          isPlaying={snapshot.state === "playing"}
+          artworkUrl={
+            resolveArtworkUrl(effectiveCurrentTrack?.thumbnailUrl, effectiveCurrentTrack?.videoId) ??
+            undefined
+          }
+          mode={edgeAuraMode}
+        />
+      )}
 
       <BottomNavigationDock
-        activeNav={activeNav}
+        activeNav={activeNav === "playlist" ? playlistReturnNav : activeNav}
         onSelectNav={(id) => {
           setActiveNav(id);
           if (id === "library") void refreshLibrary();
@@ -2208,6 +2340,7 @@ export default function App() {
         seekValue={shownPosition}
         volume={volume}
         providerBadge={providerBadge}
+        liveBackground={liveBackground}
         canvasEnabled={canvasEnabled}
         canvasUrl={canvasUrl}
         canvasStatus={canvasStatus}

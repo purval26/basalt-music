@@ -3,18 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassDialog as GlassDialog,
+  ObsidianGlassDialogClose as GlassDialogClose,
+  ObsidianGlassDialogContent as GlassDialogContent,
+  ObsidianGlassDialogDescription as GlassDialogDescription,
+  ObsidianGlassDialogFooter as GlassDialogFooter,
+  ObsidianGlassDialogTitle as GlassDialogTitle,
   ObsidianGlassInput,
   ObsidianGlassSlider,
   ObsidianGlassSwitch,
 } from "@/components/liquid-glass/ObsidianGlass";
-import {
-  GlassDialog,
-  GlassDialogClose,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogFooter,
-  GlassDialogTitle,
-} from "@/components/liquid-glass/glass-dialog";
 
 export type SurroundMode = "off" | "traditional" | "front" | "wide";
 export type DbfbMode = "off" | "normal" | "high";

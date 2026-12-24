@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconArrowLeft, IconLayers, IconWaveform } from "./Icons";
-import { ObsidianGlassButton, ObsidianGlassInput } from "@/components/liquid-glass/ObsidianGlass";
-import { GlassButton } from "@/components/liquid-glass/glass-button";
-import { GlassCard } from "@/components/liquid-glass/glass-card";
 import {
-  GlassDialog,
-  GlassDialogClose,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogFooter,
-  GlassDialogTitle,
-} from "@/components/liquid-glass/glass-dialog";
-import { GlassSelect } from "@/components/liquid-glass/glass-select";
-import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
-import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
-import { Switch } from "@/components/liquid-glass/controls/Switch";
+  ObsidianGlassButton,
+  ObsidianGlassCard,
+  ObsidianGlassDialog as GlassDialog,
+  ObsidianGlassDialogClose as GlassDialogClose,
+  ObsidianGlassDialogContent as GlassDialogContent,
+  ObsidianGlassDialogDescription as GlassDialogDescription,
+  ObsidianGlassDialogFooter as GlassDialogFooter,
+  ObsidianGlassDialogTitle as GlassDialogTitle,
+  ObsidianGlassInput,
+  ObsidianGlassSelect,
+  ObsidianGlassSlider,
+  ObsidianGlassSwitch,
+  ObsidianGlassTabs,
+  useWebGlGlassEnabled,
+} from "@/components/liquid-glass/ObsidianGlass";
 import type { GlassMode } from "@/components/liquid-glass/LiquidGlassSurface";
 import type { EdgeAuraMode } from "@/components/EdgeBeatAura";
 import { normalizeTrackTransitionStyle, type TrackTransitionStyle } from "./ArtworkTransitionCanvas";
@@ -413,6 +414,10 @@ type Props = {
   onToggleCanvas: (enabled: boolean) => void;
   glassMode: GlassMode;
   onGlassModeChange: (mode: GlassMode) => void;
+  reducedEffects?: boolean;
+  onReducedEffectsChange?: (enabled: boolean) => void;
+  liveBackground?: boolean;
+  onLiveBackgroundChange?: (enabled: boolean) => void;
   edgeAuraMode: EdgeAuraMode;
   onEdgeAuraModeChange: (mode: EdgeAuraMode) => void;
   crossfadeMs: number;
@@ -474,18 +479,18 @@ function SectionSurface({
   hero?: boolean;
   children: ReactNode;
 }) {
-  if (glassMode === "liquid_glass") {
+  const webgl = useWebGlGlassEnabled();
+  if (webgl) {
     return (
-      <GlassCard className="ps-real-glass-card w-full rounded-[28px] p-1">
+      <ObsidianGlassCard className="ps-real-glass-card w-full rounded-[28px] p-1">
         <div className="ps-real-glass-inner">{children}</div>
-      </GlassCard>
+      </ObsidianGlassCard>
     );
   }
-  return <div className={`ps-card ps-card-${glassMode}`}>{children}</div>;
+  return <div className={`ps-card ps-card-${glassMode} obs-mode-${glassMode}`}>{children}</div>;
 }
 
 function ToggleRow({
-  glassMode,
   title,
   subtitle,
   checked,
@@ -493,7 +498,7 @@ function ToggleRow({
   indent = false,
   badge,
 }: {
-  glassMode: GlassMode;
+  glassMode?: GlassMode;
   title: string;
   subtitle?: string;
   checked: boolean;
@@ -510,33 +515,12 @@ function ToggleRow({
         </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      {glassMode === "liquid_glass" ? (
-        <Switch
-          checked={checked}
-          onChange={onChange}
-          label=""
-          theme="dark"
-          color="#aea69b"
-          size="sm"
-        />
-      ) : (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={checked}
-          aria-label={title}
-          className={`ps-fallback-switch${checked ? " on" : ""}`}
-          onClick={() => onChange(!checked)}
-        >
-          <span />
-        </button>
-      )}
+      <ObsidianGlassSwitch checked={checked} onChange={onChange} label={title} />
     </div>
   );
 }
 
 function SelectRow<T extends string>({
-  glassMode,
   title,
   subtitle,
   value,
@@ -544,7 +528,7 @@ function SelectRow<T extends string>({
   onChange,
   badge,
 }: {
-  glassMode: GlassMode;
+  glassMode?: GlassMode;
   title: string;
   subtitle?: string;
   value: T;
@@ -561,38 +545,20 @@ function SelectRow<T extends string>({
         </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      {glassMode === "liquid_glass" ? (
-        <div className="ps-real-select">
-          <GlassSelect
-            label=""
-            value={value}
-            options={options}
-            onValueChange={(next) => {
-              if (next) onChange(next as T);
-            }}
-            className="!w-52 !gap-0"
-          />
-        </div>
-      ) : (
-        <select
-          className="ps-fallback-select"
-          aria-label={title}
+      <div className="ps-real-select">
+        <ObsidianGlassSelect
+          ariaLabel={title}
           value={value}
-          onChange={(e) => onChange(e.target.value as T)}
-        >
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      )}
+          options={options}
+          onChange={(next) => onChange(next as T)}
+          className="!w-52 !gap-0"
+        />
+      </div>
     </div>
   );
 }
 
 function ActionRow({
-  glassMode,
   title,
   subtitle,
   actionLabel = "Open",
@@ -602,7 +568,7 @@ function ActionRow({
   statusText,
   statusTone,
 }: {
-  glassMode: GlassMode;
+  glassMode?: GlassMode;
   title: string;
   subtitle?: string;
   actionLabel?: string;
@@ -626,15 +592,9 @@ function ActionRow({
         </div>
         {subtitle && <small>{subtitle}</small>}
       </div>
-      {glassMode === "liquid_glass" ? (
-        <GlassButton size="sm" onClick={onClick} className="!text-[12px]">
-          {actionLabel} →
-        </GlassButton>
-      ) : (
-        <button type="button" className="ps-fallback-btn" onClick={onClick}>
-          {actionLabel} →
-        </button>
-      )}
+      <ObsidianGlassButton size="sm" onClick={onClick} className="!text-[12px]">
+        {actionLabel} →
+      </ObsidianGlassButton>
     </div>
   );
 }
@@ -710,6 +670,10 @@ export function ProfileSettingsView({
   onToggleCanvas,
   glassMode,
   onGlassModeChange,
+  reducedEffects: reducedEffectsProp,
+  onReducedEffectsChange,
+  liveBackground: liveBackgroundProp,
+  onLiveBackgroundChange,
   edgeAuraMode,
   onEdgeAuraModeChange,
   crossfadeMs,
@@ -723,6 +687,9 @@ export function ProfileSettingsView({
   onImportBackup,
 }: Props) {
   const [settings, setSettings] = useState<ObsidianSettings>(loadObsidianSettings);
+  const webglEnabled = useWebGlGlassEnabled();
+  const effectiveReducedEffects = reducedEffectsProp ?? settings.reducedEffects;
+  const effectiveLiveBackground = liveBackgroundProp ?? settings.liveBackground;
   const [activeSubPage, setActiveSubPage] = useState<
     null | "playback" | "audio_quality" | "native_lossless" | "downloads" | "appearance" | "about"
   >(null);
@@ -870,6 +837,11 @@ export function ProfileSettingsView({
         .catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    const stage = document.querySelector(".main-stage");
+    if (stage) stage.scrollTop = 0;
+  }, [activeSubPage]);
 
   useEffect(() => {
     refreshAuthStatus();
@@ -1127,8 +1099,8 @@ export function ProfileSettingsView({
   const flacBudgetMb = flacCacheStats ? Math.round(flacCacheStats.budgetBytes / (1024 * 1024)) : 1024;
 
   return (
-    <div className={`profile-view${glassMode === "liquid_glass" ? " ps-webgl-backdrop" : ""}`}>
-      {glassMode === "liquid_glass" && (
+    <div className={`profile-view${webglEnabled ? " ps-webgl-backdrop" : ""}`}>
+      {webglEnabled && (
         <div className="ps-ambient-mesh" aria-hidden="true">
           <span className="ps-orb ps-orb-a" />
           <span className="ps-orb ps-orb-b" />
@@ -1156,6 +1128,7 @@ export function ProfileSettingsView({
           {statusNote && <span className="ps-status-toast">{statusNote}</span>}
         </div>
 
+        <div key={activeSubPage ?? "root"} className="obs-subpage-stage">
         {/* ═══════════════════ ROOT SETTINGS HUB ═══════════════════ */}
         {activeSubPage === null && (
           <>
@@ -1422,39 +1395,22 @@ export function ProfileSettingsView({
                       <strong>Crossfade Style</strong>
                       <small>Transition curve applied by the dual-deck Rust mixer</small>
                     </div>
-                    {glassMode === "liquid_glass" ? (
-                      <div className="ps-real-select">
-                        <GlassSelect
-                          label=""
-                          value={crossfadeStyle}
-                          options={[
-                            { value: "equal_power", label: "Smooth (Equal Power)" },
-                            { value: "dj_bass_swap", label: "DJ Bass Swap" },
-                            { value: "instant", label: "Instant Cut" },
-                          ]}
-                          onValueChange={(next) => {
-                            if (!next) return;
-                            onCrossfadeStyleChange(next);
-                            update("crossfadeStyle", next);
-                          }}
-                          className="!w-52 !gap-0"
-                        />
-                      </div>
-                    ) : (
-                      <select
-                        className="ps-fallback-select"
-                        aria-label="Crossfade Style"
+                    <div className="ps-real-select">
+                      <ObsidianGlassSelect
+                        ariaLabel="Crossfade Style"
                         value={crossfadeStyle}
-                        onChange={(e) => {
-                          onCrossfadeStyleChange(e.target.value);
-                          update("crossfadeStyle", e.target.value);
+                        options={[
+                          { value: "equal_power", label: "Smooth (Equal Power)" },
+                          { value: "dj_bass_swap", label: "DJ Bass Swap" },
+                          { value: "instant", label: "Instant Cut" },
+                        ]}
+                        onChange={(next) => {
+                          onCrossfadeStyleChange(next);
+                          update("crossfadeStyle", next);
                         }}
-                      >
-                        <option value="equal_power">Smooth (Equal Power)</option>
-                        <option value="dj_bass_swap">DJ Bass Swap</option>
-                        <option value="instant">Instant Cut</option>
-                      </select>
-                    )}
+                        className="!w-52 !gap-0"
+                      />
+                    </div>
                   </div>
 
                   {!settings.dynamicAnalysis && (
@@ -1464,34 +1420,20 @@ export function ProfileSettingsView({
                         <small>{Math.round(crossfadeMs / 1000)}s manual crossfade duration</small>
                       </div>
                       <div className="ps-slider-wrap">
-                        {glassMode === "liquid_glass" ? (
-                          <RangeSlider
-                            min={5}
-                            max={30}
-                            step={1}
-                            value={Math.max(5, Math.min(30, Math.round(crossfadeMs / 1000)))}
-                            onChange={(val) => {
-                              const ms = Math.round(val) * 1000;
-                              onCrossfadeMsChange(ms);
-                              update("crossfadeMs", ms);
-                            }}
-                            size="sm"
-                            color="#aea69b"
-                          />
-                        ) : (
-                          <input
-                            type="range"
-                            min={5}
-                            max={30}
-                            step={1}
-                            value={Math.max(5, Math.min(30, Math.round(crossfadeMs / 1000)))}
-                            onChange={(e) => {
-                              const ms = Number(e.target.value) * 1000;
-                              onCrossfadeMsChange(ms);
-                              update("crossfadeMs", ms);
-                            }}
-                          />
-                        )}
+                        <ObsidianGlassSlider
+                          label="Fallback Transition Time"
+                          showValue={false}
+                          min={5}
+                          max={30}
+                          step={1}
+                          color="#aea69b"
+                          value={Math.max(5, Math.min(30, Math.round(crossfadeMs / 1000)))}
+                          onChange={(val) => {
+                            const ms = Math.round(val) * 1000;
+                            onCrossfadeMsChange(ms);
+                            update("crossfadeMs", ms);
+                          }}
+                        />
                       </div>
                     </div>
                   )}
@@ -1774,7 +1716,7 @@ export function ProfileSettingsView({
                   <small>Switch between Liquid Glass refraction and pure OLED monochrome</small>
                 </div>
                 <div className="ps-theme-tabs">
-                  <GlassTabs<GlassMode>
+                  <ObsidianGlassTabs<GlassMode>
                     aria-label="Surface Theme"
                     size="sm"
                     value={glassMode}
@@ -1842,14 +1784,17 @@ export function ProfileSettingsView({
 
               <ToggleRow
                 glassMode={glassMode}
-                title="Reduced effects"
+                title="Reduced glass & effects"
                 subtitle={
-                  settings.reducedEffects
-                    ? "Blur, glass haze and 3D transitions are off"
-                    : "Blur, glass haze and 3D transitions are on"
+                  effectiveReducedEffects
+                    ? "Lightweight CSS glass only · live WebGL refraction, heavy blur & auras off (low RAM/GPU)"
+                    : "Full WebGL refraction, live glass haze, auras & 3D transitions active"
                 }
-                checked={settings.reducedEffects}
-                onChange={(v) => update("reducedEffects", v)}
+                checked={effectiveReducedEffects}
+                onChange={(v) => {
+                  update("reducedEffects", v);
+                  onReducedEffectsChange?.(v);
+                }}
               />
 
               <ToggleRow
@@ -1928,8 +1873,11 @@ export function ProfileSettingsView({
                 glassMode={glassMode}
                 title="Live Background"
                 subtitle="Dynamic artwork-tinted aura behind player surfaces"
-                checked={settings.liveBackground}
-                onChange={(v) => update("liveBackground", v)}
+                checked={effectiveLiveBackground}
+                onChange={(v) => {
+                  update("liveBackground", v);
+                  onLiveBackgroundChange?.(v);
+                }}
               />
               <SelectRow
                 glassMode={glassMode}
@@ -2056,6 +2004,7 @@ export function ProfileSettingsView({
             </section>
           </>
         )}
+        </div>
       </div>
 
       {/* ═══════════════════ ONE-TIME FLAC LOSSLESS WARNING DIALOG (MusicQualityWarningCopy.kt) ═══════════════════ */}

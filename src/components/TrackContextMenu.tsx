@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TrackArt } from "../TrackArt";
+import { useGlassMode } from "./liquid-glass/ObsidianGlass";
 
 export type ContextMenuTrack = {
   id: string;
@@ -50,6 +51,7 @@ export function TrackContextMenu({
   onToggleLike,
   onDownload,
 }: Props) {
+  const glassMode = useGlassMode();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
@@ -98,7 +100,7 @@ export function TrackContextMenu({
   return (
     <div
       ref={menuRef}
-      className="obs-ctx-menu"
+      className={`obs-ctx-menu obs-mode-${glassMode}`}
       role="menu"
       aria-label={`Actions for ${track.title}`}
       style={{ left: `${pos.left}px`, top: `${pos.top}px` }}

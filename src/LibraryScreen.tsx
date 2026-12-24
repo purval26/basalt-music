@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ObsidianGlassButton,
@@ -15,16 +15,17 @@ import {
 import { CompositePlaylistCover } from "@/components/CompositePlaylistCover";
 import {
   HistoryDetailView,
-  PlaylistDetailView,
   type LibraryHistoryEntry,
   type LibraryPlaylist,
   type LibraryPlaylistTrack,
 } from "@/components/LibraryViews";
+import { PlaylistScreen } from "@/PlaylistScreen";
 import { TrackArt } from "@/TrackArt";
 import {
   IconClose,
   IconDownload,
   IconHeart,
+  IconLibrary,
   IconPlay,
   IconPlus,
   IconShuffle,
@@ -105,6 +106,8 @@ type Props = {
   onSubTabChange: (tab: "library" | "downloads" | "history") => void;
   externalOpenPlaylistId?: number | null;
   onExternalOpenConsumed?: () => void;
+  currentTrackId?: string | null;
+  isPlaying?: boolean;
   playlists: LibraryPlaylist[];
   selectedPlaylistId: number | null;
   playlistTracks: LibraryPlaylistTrack[];
@@ -217,6 +220,8 @@ export function LibraryScreen({
   onSubTabChange,
   externalOpenPlaylistId,
   onExternalOpenConsumed,
+  currentTrackId,
+  isPlaying,
   playlists,
   selectedPlaylistId,
   playlistTracks,
@@ -230,7 +235,6 @@ export function LibraryScreen({
   onPlayDirectAudioPath,
   onSelectPlaylist,
   onCreatePlaylist,
-  onRenamePlaylist,
   onUpdatePlaylistDetails,
   onDeletePlaylist,
   onRemoveTrack,
@@ -254,6 +258,15 @@ export function LibraryScreen({
   // Drill-down view within Library tab: null = main overview, playlistId = playlist detail, folder = local folder detail
   const [openedPlaylistId, setOpenedPlaylistId] = useState<number | null>(null);
   const [openedFolder, setOpenedFolder] = useState<SavedLocalFolderSummary | null>(null);
+  const prevLibraryTabRef = useRef(activeSubTab);
+  const libraryTabDirection = activeSubTab === "downloads" && prevLibraryTabRef.current === "library"
+    ? "obs-tab-slide-right"
+    : activeSubTab === "library" && prevLibraryTabRef.current === "downloads"
+      ? "obs-tab-slide-left"
+      : "";
+  useEffect(() => {
+    prevLibraryTabRef.current = activeSubTab;
+  }, [activeSubTab]);
   const [folderTracks, setFolderTracks] = useState<LocalAudioEntry[]>([]);
   const [folderLoading, setFolderLoading] = useState(false);
   const [folderFilter, setFolderFilter] = useState("");
@@ -618,13 +631,15 @@ export function LibraryScreen({
       ? playlists.find((p) => p.id === openedPlaylistId) ?? null
       : null;
 
+  const isPlaylistFullView = activeSubTab === "library" && openedPlaylist !== null;
   const isDrilledIn =
     activeSubTab === "history" ||
-    (activeSubTab === "library" && (openedPlaylist !== null || openedFolder !== null));
+    (activeSubTab === "library" && openedFolder !== null);
 
   return (
     <section className="stage-section lib-stage">
       {/* Reference-aligned LibraryHeaderBar adapted for Windows desktop */}
+      {!isPlaylistFullView && (
       <div className="lib-header-bar">
         <div className="lib-header-left">
           <ObsidianGlassTabs<"library" | "downloads">
@@ -632,13 +647,14 @@ export function LibraryScreen({
             value={activeSubTab === "downloads" ? "downloads" : "library"}
             size="sm"
             options={[
-              { value: "library", label: "Library" },
+              { value: "library", label: "Library", icon: <IconLibrary size={14} /> },
               {
                 value: "downloads",
                 label:
                   activeDownloadsCount > 0
                     ? `Downloads (${downloads.length} · ${activeDownloadsCount} active)`
                     : `Downloads (${downloads.length})`,
+                icon: <IconDownload size={14} />,
               },
             ]}
             onValueChange={(tab) => {
@@ -683,6 +699,7 @@ export function LibraryScreen({
           </ObsidianGlassButton>
         </div>
       </div>
+      )}
 
       {toastMessage && (
         <div className="lib-toast-banner" role="status">
@@ -725,6 +742,7 @@ export function LibraryScreen({
 
       {/* ── HISTORY SUB-VIEW ───────────────────────────────────────────── */}
       {activeSubTab === "history" && (
+        <div key="lib-history" className="obs-subpage-stage">
         <ObsidianGlassCard className="p-4">
           <HistoryDetailView
             history={history}
@@ -733,10 +751,12 @@ export function LibraryScreen({
             onTrackContextMenu={onHistoryContextMenu}
           />
         </ObsidianGlassCard>
+        </div>
       )}
 
       {/* ── DOWNLOADS TAB ──────────────────────────────────────────────── */}
       {activeSubTab === "downloads" && (
+        <div key="lib-downloads" className={libraryTabDirection || "obs-tab-slide-right"}>
         <ObsidianGlassCard className="p-4">
           <div className="lib-downloads-stack">
             <div className="lib-downloads-toolbar">
@@ -943,14 +963,19 @@ export function LibraryScreen({
             )}
           </div>
         </ObsidianGlassCard>
+        </div>
       )}
 
-      {/* ── LIBRARY TAB: DRILLED-IN PLAYLIST DETAIL ────────────────────── */}
+      {/* ── LIBRARY TAB: FULL-SCREEN PLAYLIST VIEW (mirrors PlaylistScreen.kt) ── */}
       {activeSubTab === "library" && openedPlaylist && (
-        <ObsidianGlassCard className="p-4">
-          <PlaylistDetailView
+        <div key={`lib-playlist-${openedPlaylist.id}`} className="obs-subpage-stage">
+          <PlaylistScreen
+            mode="local"
             playlist={openedPlaylist}
             tracks={selectedPlaylistId === openedPlaylist.id ? playlistTracks : []}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            onBack={() => setOpenedPlaylistId(null)}
             onPlayFrom={(idx) => {
               void invoke("touch_playlist_played", { playlistId: openedPlaylist.id }).catch(
                 () => {}
@@ -964,19 +989,17 @@ export function LibraryScreen({
               onShufflePlaylist();
             }}
             onDownloadAll={() => void onDownloadPlaylistAll(openedPlaylist.id)}
-            onRenamePlaylist={onRenamePlaylist}
             onEditPlaylist={(pl) => handleOpenEditModal(pl)}
-            onDeletePlaylist={async () => {
-              setDeleteTarget(openedPlaylist);
-            }}
+            onDeletePlaylist={(pl) => setDeleteTarget(pl)}
             onRemoveTrack={onRemoveTrack}
             onTrackContextMenu={onPlaylistTrackContextMenu}
           />
-        </ObsidianGlassCard>
+        </div>
       )}
 
       {/* ── LIBRARY TAB: DRILLED-IN LOCAL FOLDER DETAIL ────────────────── */}
       {activeSubTab === "library" && !openedPlaylist && openedFolder && (
+        <div key={`lib-folder-${openedFolder.path}`} className="obs-subpage-stage">
         <ObsidianGlassCard className="p-4">
           <div className="obs-playlist-detail">
             <div className="obs-playlist-hero">
@@ -1132,19 +1155,20 @@ export function LibraryScreen({
             )}
           </div>
         </ObsidianGlassCard>
+        </div>
       )}
 
       {/* ── LIBRARY TAB: MAIN 3-SECTION OVERVIEW (Playlists, Local, Import) ── */}
       {activeSubTab === "library" && !openedPlaylist && !openedFolder && (
-        <div className="lib-overview-stack">
+        <div className={`lib-overview-stack${libraryTabDirection ? ` ${libraryTabDirection}` : ""}`}>
           {/* 1. PLAYLISTS SECTION */}
           <section className="lib-section">
             <div className="lib-section-header">
               <div>
                 <h2>Playlists</h2>
                 <p>
-                  {allOnlinePlaylists.length > 0
-                    ? `${allOnlinePlaylists.length} online ${allOnlinePlaylists.length === 1 ? "collection" : "collections"}`
+                  {allOnlinePlaylists.length + ytPlaylists.length > 0
+                    ? `${allOnlinePlaylists.length + ytPlaylists.length} online ${allOnlinePlaylists.length + ytPlaylists.length === 1 ? "collection" : "collections"}`
                     : "Online collections"}
                 </p>
               </div>
@@ -1160,7 +1184,7 @@ export function LibraryScreen({
               </ObsidianGlassButton>
             </div>
 
-            {allOnlinePlaylists.length === 0 ? (
+            {allOnlinePlaylists.length === 0 && ytPlaylists.length === 0 ? (
               <ObsidianGlassCard className="p-4">
                 <p className="library-empty">
                   No playlists yet. Click <strong>+ New Playlist</strong> above to create one, or
@@ -1186,14 +1210,14 @@ export function LibraryScreen({
                     <div className="lib-compact-cover">
                       {pl.is_liked_songs ? (
                         <div className="lib-liked-tile" aria-hidden="true">
-                          <IconHeart filled size={22} />
+                          <IconHeart filled size={24} />
                         </div>
                       ) : (
                         <CompositePlaylistCover
                           name={pl.name}
                           coverArtUrl={pl.cover_art_url}
                           customCoverUri={pl.custom_cover_uri}
-                          size={52}
+                          size={56}
                         />
                       )}
                     </div>
@@ -1245,37 +1269,28 @@ export function LibraryScreen({
                     </div>
                   </div>
                 ))}
-              </div>
-            )}
-
-            {/* Synced YouTube Music Playlists */}
-            {ytPlaylists.length > 0 && (
-              <div className="lib-yt-subsection">
-                <div className="lib-subsection-label">YOUTUBE MUSIC ACCOUNT PLAYLISTS</div>
-                <div className="lib-compact-grid">
-                  {ytPlaylists.map((pl) => (
-                    <button
-                      type="button"
-                      key={pl.provider_id || pl.id}
-                      className="lib-compact-row"
-                      onClick={() => onOpenYtPlaylist(pl)}
-                    >
-                      <div className="lib-compact-cover">
-                        <TrackArt
-                          src={pl.thumbnail_url}
-                          source={pl.source_kind}
-                          title={pl.title}
-                          className="lib-yt-art"
-                        />
-                      </div>
-                      <div className="lib-compact-meta">
-                        <strong>{pl.title}</strong>
-                        <small>{pl.artist || "YouTube Music Playlist"}</small>
-                      </div>
-                      <span className="lib-open-pill">OPEN →</span>
-                    </button>
-                  ))}
-                </div>
+                {ytPlaylists.map((pl) => (
+                  <button
+                    type="button"
+                    key={pl.provider_id || pl.id}
+                    className="lib-compact-row"
+                    onClick={() => onOpenYtPlaylist(pl)}
+                  >
+                    <div className="lib-compact-cover">
+                      <TrackArt
+                        src={pl.thumbnail_url}
+                        source={pl.source_kind}
+                        title={pl.title}
+                        className="lib-yt-art"
+                      />
+                    </div>
+                    <div className="lib-compact-meta">
+                      <strong>{pl.title}</strong>
+                      <small>{pl.artist || "YouTube Music Playlist"}</small>
+                    </div>
+                    <span className="lib-row-chevron" aria-hidden="true">›</span>
+                  </button>
+                ))}
               </div>
             )}
           </section>

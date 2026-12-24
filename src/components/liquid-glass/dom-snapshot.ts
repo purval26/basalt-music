@@ -149,18 +149,26 @@ const isSameOrigin = (src: string) => {
 }
 
 const copies = new Map<string, HTMLImageElement>()
+const MAX_IMAGE_COPIES = 48
 
 /** Our own copy of an image by URL: a CSS background, or an <img> the page loaded without CORS. */
 function imageCopy(src: string) {
   let image = copies.get(src)
-  if (!image) {
-    if (copies.size > 200) copies.clear()
-    image = new Image()
-    if (!isSameOrigin(src)) image.crossOrigin = 'anonymous'
-    image.decoding = 'async'
-    image.src = src
+  if (image) {
+    // Refresh LRU order
+    copies.delete(src)
     copies.set(src, image)
+    return image
   }
+  if (copies.size >= MAX_IMAGE_COPIES) {
+    const oldest = copies.keys().next().value
+    if (oldest !== undefined) copies.delete(oldest)
+  }
+  image = new Image()
+  if (!isSameOrigin(src)) image.crossOrigin = 'anonymous'
+  image.decoding = 'async'
+  image.src = src
+  copies.set(src, image)
   return image
 }
 

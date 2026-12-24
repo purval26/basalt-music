@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconHome, IconLibrary, IconPlayerPause, IconPlayerPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
 import { followGlass, GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
-import { ObsidianGlassTabs, useGlassMode } from "./liquid-glass/ObsidianGlass";
+import { ObsidianGlassTabs, useWebGlGlassEnabled } from "./liquid-glass/ObsidianGlass";
 import { ObsidianSkipIcon } from "./ObsidianSkipIcon";
 import { PulseLoader } from "./PulseLoader";
 
-export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources";
+export type NavId = "home" | "search" | "library" | "profile" | "audio" | "sources" | "playlist";
 
 export interface DockNavItem {
   id: "home" | "search" | "library" | "profile";
@@ -97,8 +97,7 @@ export function BottomNavigationDock({
   isMusicExpanded,
   onMusicExpandedChange,
 }: BottomNavigationDockProps) {
-  const glassMode = useGlassMode();
-  const isLiquidGlass = glassMode === "liquid_glass";
+  const isLiquidGlass = useWebGlGlassEnabled();
 
   const dockRowRef = useRef<HTMLDivElement | null>(null);
   const [dockWidth, setDockWidth] = useState(552);
@@ -119,6 +118,7 @@ export function BottomNavigationDock({
 
   const effectiveRoute: "home" | "search" | "library" | "profile" = useMemo(() => {
     if (activeNav === "audio" || activeNav === "sources") return "profile";
+    if (activeNav === "playlist") return "library";
     return activeNav;
   }, [activeNav]);
 
