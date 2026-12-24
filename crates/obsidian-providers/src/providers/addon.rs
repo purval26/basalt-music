@@ -397,6 +397,21 @@ pub enum DetectedAddonFormat {
     Unsupported { reason: String },
 }
 
+/// Basic health result mirroring `SourceHealth` in `AddonSource.kt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddonHealth {
+    Ok {
+        detail: Option<String>,
+        latency_ms: u64,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unreachable {
+        reason: String,
+    },
+}
+
 /// Mirrors `SourceFormats.detect(body, baseUrl)` to validate manifest/ping response bodies.
 pub fn detect_manifest_body(body: &str) -> DetectedAddonFormat {
     let trimmed = body.trim();
@@ -1257,6 +1272,27 @@ impl AddonProvider {
         }
     }
 
+    fn append_query_params(raw_url: &str, params: &[(String, String)]) -> String {
+        if params.is_empty() {
+            return raw_url.to_owned();
+        }
+        let Ok(mut parsed) = url::Url::parse(raw_url) else {
+            return raw_url.to_owned();
+        };
+        let existing_keys: std::collections::HashSet<String> = parsed
+            .query_pairs()
+            .map(|(k, _)| k.into_owned())
+            .collect();
+        let mut pairs = parsed.query_pairs_mut();
+        for (k, v) in params {
+            if !existing_keys.contains(k) {
+                pairs.append_pair(k, v);
+            }
+        }
+        drop(pairs);
+        parsed.into()
+    }
+
     pub fn search_url(&self, kind: &str, query: &str) -> String {
         let q = encode_component(query);
         let raw = match kind {
@@ -1270,6 +1306,26 @@ impl AddonProvider {
                 "{}/Items?searchTerm={q}&IncludeItemTypes=Audio&Recursive=true&Limit=20&Fields=MediaSources",
                 self.base
             ),
+        };
+        self.with_base_query(&raw)
+    }
+
+    pub fn search_url_with_settings(
+        &self,
+        kind: &str,
+        query: &str,
+        manifest: Option<&AddonManifest>,
+        tier: &str,
+        wants_dolby_atmos: bool,
+    ) -> String {
+        let q = encode_component(query);
+        let raw = match kind {
+            "rest" => {
+                let base = format!("{}/search?q={q}", self.base);
+                let params = settings_for(manifest, tier, wants_dolby_atmos);
+                Self::append_query_params(&base, &params)
+            }
+            _ => return self.search_url(kind, query),
         };
         self.with_base_query(&raw)
     }
@@ -1288,13 +1344,103 @@ impl AddonProvider {
         self.with_base_query(&raw)
     }
 
-    fn rest_stream_query_url(&self, provider_id: &str) -> String {
-        let raw = format!(
-            "{}/stream?id={}&quality=lossless",
-            self.base,
-            encode_component(provider_id)
-        );
+    pub fn stream_url_with_settings(
+        &self,
+        kind: &str,
+        provider_id: &str,
+        manifest: Option<&AddonManifest>,
+        tier: &str,
+        wants_dolby_atmos: bool,
+    ) -> String {
+        let id = encode_component(provider_id);
+        let raw = match kind {
+            "rest" => {
+                let base = format!("{}/stream/{id}", self.base);
+                let params = settings_for(manifest, tier, wants_dolby_atmos);
+                Self::append_query_params(&base, &params)
+            }
+            _ => return self.stream_url(kind, provider_id),
+        };
         self.with_base_query(&raw)
+    }
+
+    fn rest_stream_query_url_with_settings(
+        &self,
+        provider_id: &str,
+        manifest: Option<&AddonManifest>,
+        tier: &str,
+        wants_dolby_atmos: bool,
+    ) -> String {
+        let base = format!("{}/stream?id={}", self.base, encode_component(provider_id));
+        let params = settings_for(manifest, tier, wants_dolby_atmos);
+        let raw = Self::append_query_params(&base, &params);
+        self.with_base_query(&raw)
+    }
+
+    /// Basic health check mirroring `AddonSource.health()` (validates scheme, manifest,
+    /// playability, and `/search` probe, returning status and latency).
+    pub async fn health(&self) -> AddonHealth {
+        let trimmed = self.base.trim();
+        if trimmed.is_empty() {
+            return AddonHealth::Rejected {
+                reason: "An addon URL is required".into(),
+            };
+        }
+        let Ok(parsed_base) = url::Url::parse(trimmed) else {
+            return AddonHealth::Rejected {
+                reason: "Invalid addon URL".into(),
+            };
+        };
+        if !is_allowed_url_scheme(&parsed_base) {
+            return AddonHealth::Rejected {
+                reason: "HTTPS required — plain http:// is not allowed for remote addons".into(),
+            };
+        }
+        let started = Instant::now();
+        if let Err(err) = self.detect().await {
+            let reason = err.to_string();
+            return if matches!(err, ProviderError::Unavailable(_)) {
+                AddonHealth::Rejected { reason }
+            } else {
+                AddonHealth::Unreachable { reason }
+            };
+        }
+        let manifest = self.latest_manifest().await;
+        if let Some(m) = manifest.as_ref() {
+            if !m.resources.is_empty() && !m.is_playable() {
+                let declared = m.resources.join(", ");
+                return AddonHealth::Rejected {
+                    reason: format!("Addon declares [{declared}] — Obsidian requires search capability"),
+                };
+            }
+        }
+        match self.search("test").await {
+            Ok(_) => {
+                let latency_ms = started.elapsed().as_millis() as u64;
+                let detail = manifest.and_then(|m| {
+                    let name = m.display_name().trim().to_owned();
+                    let ver = m.version.trim().to_owned();
+                    if name.is_empty() {
+                        Some("Connected (search works)".into())
+                    } else if ver.is_empty() {
+                        Some(name)
+                    } else {
+                        Some(format!("{name} v{ver}"))
+                    }
+                });
+                AddonHealth::Ok { detail, latency_ms }
+            }
+            Err(ProviderError::Unavailable(msg))
+                if msg.contains("401")
+                    || msg.contains("403")
+                    || msg.to_ascii_lowercase().contains("authentication") =>
+            {
+                AddonHealth::Rejected { reason: msg }
+            }
+            Err(err) => AddonHealth::Unreachable {
+                reason: format!("Search failed: {err}"),
+            },
+        }
     }
 
     pub async fn detect(&self) -> Result<&'static str, ProviderError> {
@@ -1552,7 +1698,11 @@ impl MusicProvider for AddonProvider {
             ));
         }
         let kind = self.detect().await?;
-        let url = self.search_url(kind, trimmed);
+        let manifest = self.latest_manifest().await;
+        let wants_atmos = manifest
+            .as_ref()
+            .is_some_and(AddonManifest::supports_dolby_atmos);
+        let url = self.search_url_with_settings(kind, trimmed, manifest.as_ref(), "lossless", wants_atmos);
         let mut req = self.client.get(url);
         for (name, value) in self.auth_headers() {
             req = req.header(name, value);
@@ -1721,12 +1871,22 @@ impl MusicProvider for AddonProvider {
             extra
         };
         let (audio_url, stream_headers) = if k == "rest" {
-            let primary = self.stream_url(k, &c.provider_id);
+            let manifest = self.latest_manifest().await;
+            let wants_atmos = manifest
+                .as_ref()
+                .is_some_and(AddonManifest::supports_dolby_atmos);
+            let primary =
+                self.stream_url_with_settings(k, &c.provider_id, manifest.as_ref(), "lossless", wants_atmos);
             let mut resp = self.get_stream_with_retry(&primary, &base_headers).await?;
             if resp.status() == reqwest::StatusCode::NOT_FOUND
                 || resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED
             {
-                let fallback = self.rest_stream_query_url(&c.provider_id);
+                let fallback = self.rest_stream_query_url_with_settings(
+                    &c.provider_id,
+                    manifest.as_ref(),
+                    "lossless",
+                    wants_atmos,
+                );
                 resp = self.get_stream_with_retry(&fallback, &base_headers).await?;
             }
             let resp = resp.error_for_status()?;
@@ -2163,5 +2323,14 @@ mod tests {
         let default_params = settings_for(Some(&manifest), "lossless", false);
         assert!(default_params.contains(&("quality".into(), "hi-res".into())));
         assert!(default_params.contains(&("atmos".into(), "auto".into())));
+    }
+
+    #[tokio::test]
+    async fn health_rejects_blank_and_invalid_urls() {
+        let blank = AddonProvider::new("   ".into());
+        assert!(matches!(blank.health().await, AddonHealth::Rejected { .. }));
+
+        let invalid = AddonProvider::new("not a url".into());
+        assert!(matches!(invalid.health().await, AddonHealth::Rejected { .. }));
     }
 }
