@@ -2313,6 +2313,9 @@ async fn resolve_and_play(
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
 
     let cached_upgrade = upgrade_mgr.forced_stream(&cache_key);
+    if cached_upgrade.is_none() {
+        upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
+    }
     let mut started_fast = false;
     let stream = if let Some(upgraded) = cached_upgrade {
         if upgraded.quality <= target_quality.max_tier() {
@@ -2387,6 +2390,7 @@ async fn resolve_and_play(
                     .await;
                 match res {
                     Ok(better) if better.quality > initial_quality => {
+                        up_mgr.finish_probe(&up_key, Some(better.clone()));
                         let still_current = up_app
                             .try_state::<ActiveStreamState>()
                             .filter(|st| st.is_current_play_seq(req_seq))
@@ -2401,45 +2405,56 @@ async fn resolve_and_play(
                             if let Some(audio) = up_app.try_state::<AudioEngine>() {
                                 let resume_pos = audio.snapshot().position_ms.max(last_pos);
                                 let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
-                                if audio
-                                    .play_url_at(
-                                        better.url.clone(),
-                                        better.headers.clone(),
-                                        start_ms,
-                                    )
-                                    .is_ok()
-                                {
-                                    record_nerd_stats_remote(&up_app, &better);
-                                    if let Some(st) = up_app.try_state::<ActiveStreamState>() {
-                                        if let Ok(mut g) = st.active.lock() {
-                                            if let Some(ref mut active) = *g {
-                                                if active.cache_key == up_key {
-                                                    active.url = better.url.clone();
-                                                    active.source_kind = better.source_kind;
-                                                    active.last_position_ms = resume_pos;
+                                match audio.play_url_at(
+                                    better.url.clone(),
+                                    better.headers.clone(),
+                                    start_ms,
+                                ) {
+                                    Ok(()) => {
+                                        up_mgr.confirm_upgrade_applied(
+                                            &up_key,
+                                            better.quality,
+                                            target_quality,
+                                        );
+                                        record_nerd_stats_remote(&up_app, &better);
+                                        if let Some(st) = up_app.try_state::<ActiveStreamState>() {
+                                            if let Ok(mut g) = st.active.lock() {
+                                                if let Some(ref mut active) = *g {
+                                                    if active.cache_key == up_key {
+                                                        active.url = better.url.clone();
+                                                        active.source_kind = better.source_kind;
+                                                        active.last_position_ms = resume_pos;
+                                                    }
                                                 }
                                             }
                                         }
+                                        let _ = up_app.emit(
+                                            "quality-upgraded",
+                                            QualityUpgradedPayload {
+                                                cache_key: up_key.clone(),
+                                                source_kind: better.source_kind,
+                                                quality: better.quality,
+                                                codec: better.codec.clone(),
+                                                resume_position_ms: resume_pos,
+                                            },
+                                        );
+                                        dev_log!(
+                                            "QualityUpgrade hot-swap complete: key={up_key} {:?} -> {:?} resume_ms={resume_pos}",
+                                            initial_quality,
+                                            better.quality
+                                        );
                                     }
-                                    let _ = up_app.emit(
-                                        "quality-upgraded",
-                                        QualityUpgradedPayload {
-                                            cache_key: up_key.clone(),
-                                            source_kind: better.source_kind,
-                                            quality: better.quality,
-                                            codec: better.codec.clone(),
-                                            resume_position_ms: resume_pos,
-                                        },
-                                    );
-                                    dev_log!(
-                                        "QualityUpgrade hot-swap complete: key={up_key} {:?} -> {:?} resume_ms={resume_pos}",
-                                        initial_quality,
-                                        better.quality
-                                    );
+                                    Err(err) => {
+                                        up_mgr.clear_unapplied_upgrade(&up_key, &better.url);
+                                        up_mgr.refuse(&up_key);
+                                        dev_log!(
+                                            "QualityUpgrade hot-swap failed: key={up_key} url={} err={err}",
+                                            better.url
+                                        );
+                                    }
                                 }
                             }
                         }
-                        up_mgr.finish_probe(&up_key, Some(better));
                         if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
                             stats.on_lossless_race_end(&up_key);
                         }
@@ -4214,6 +4229,117 @@ fn get_playback_state(app: AppHandle, audio: State<'_, AudioEngine>) -> Playback
 }
 
 #[tauri::command]
+async fn manual_upgrade_current_track(
+    app: AppHandle,
+    audio: State<'_, AudioEngine>,
+    providers: State<'_, ProviderState>,
+    quality_state: State<'_, QualitySettingsState>,
+) -> Result<bool, String> {
+    let (candidate, cache_key, last_pos, req_seq) = {
+        let Some(active_state) = app.try_state::<ActiveStreamState>() else {
+            return Ok(false);
+        };
+        let seq = active_state.play_request_seq.load(Ordering::Acquire);
+        let guard = active_state.active.lock().map_err(|e| e.to_string())?;
+        let Some(active) = guard.as_ref() else {
+            return Ok(false);
+        };
+        (
+            active.candidate.clone(),
+            active.cache_key.clone(),
+            active.last_position_ms,
+            seq,
+        )
+    };
+    let target_quality = quality_state
+        .streaming_quality
+        .read()
+        .map(|g| *g)
+        .unwrap_or_default();
+    if !target_quality.is_lossless() {
+        return Ok(false);
+    }
+    let resolver = providers
+        .resolver
+        .read()
+        .map(|g| Arc::clone(&*g))
+        .map_err(|e| e.to_string())?;
+    let up_mgr = Arc::clone(&quality_state.upgrade);
+    up_mgr.ask_by_hand(&cache_key);
+    if !up_mgr.begin_probe(&cache_key) {
+        return Ok(false);
+    }
+    if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+        stats.on_lossless_race_start(&cache_key);
+    }
+    let resolved = resolver
+        .resolve_for_quality(&candidate, target_quality, true, false)
+        .await;
+    let res = match resolved {
+        Ok(better) => {
+            up_mgr.finish_probe(&cache_key, Some(better.clone()));
+            let still_current = app
+                .try_state::<ActiveStreamState>()
+                .filter(|st| st.is_current_play_seq(req_seq))
+                .and_then(|st| {
+                    st.active
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|a| a.cache_key == cache_key))
+                })
+                .unwrap_or(false);
+            if !still_current {
+                Ok(false)
+            } else {
+                let resume_pos = audio.snapshot().position_ms.max(last_pos);
+                let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
+                match audio.play_url_at(better.url.clone(), better.headers.clone(), start_ms) {
+                    Ok(()) => {
+                        up_mgr.confirm_upgrade_applied(&cache_key, better.quality, target_quality);
+                        record_nerd_stats_remote(&app, &better);
+                        if let Some(st) = app.try_state::<ActiveStreamState>() {
+                            if let Ok(mut g) = st.active.lock() {
+                                if let Some(ref mut active) = *g {
+                                    if active.cache_key == cache_key {
+                                        active.url = better.url.clone();
+                                        active.source_kind = better.source_kind;
+                                        active.last_position_ms = resume_pos;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = app.emit(
+                            "quality-upgraded",
+                            QualityUpgradedPayload {
+                                cache_key: cache_key.clone(),
+                                source_kind: better.source_kind,
+                                quality: better.quality,
+                                codec: better.codec.clone(),
+                                resume_position_ms: resume_pos,
+                            },
+                        );
+                        Ok(true)
+                    }
+                    Err(err) => {
+                        up_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
+                        up_mgr.refuse(&cache_key);
+                        Err(err)
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            up_mgr.finish_probe(&cache_key, None);
+            Err(err.to_string())
+        }
+    };
+    if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+        stats.on_lossless_race_end(&cache_key);
+    }
+    res
+}
+
+#[tauri::command]
 async fn recover_playback_stream(
     app: AppHandle,
     audio: State<'_, AudioEngine>,
@@ -5754,6 +5880,7 @@ pub fn run() {
             get_download_quality,
             set_download_quality,
             recover_playback_stream,
+            manual_upgrade_current_track,
             analyze_track_file,
             probe_flac_file,
             verify_flac_file,
