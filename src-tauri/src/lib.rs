@@ -3,7 +3,8 @@ mod auth_bridge;
 mod diagnostics;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
-    extract_http_status, download_remote_bounded_with, flac_probe_format, flac_verify_file,
+    extract_http_status, extract_retry_after_ms, download_remote_bounded_with, flac_probe_format,
+    flac_verify_file,
     is_opus_decoder_available, list_output_devices, plan_transition, sanitize_band_gains,
     synthesize_analysis, AudioEngine, AudioOutputDeviceInfo, AutomixPerformanceMode,
     decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus,
@@ -839,6 +840,21 @@ fn maybe_trigger_stream_fallback(app: &AppHandle, snap: &PlaybackSnapshot) {
         if err.eq_ignore_ascii_case("Download cancelled") {
             return;
         }
+        let active_key = active_state
+            .active
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|a| a.cache_key.clone()));
+        if let Some(ref key) = active_key {
+            if active_state
+                .retry_state
+                .lock()
+                .map(|mut retry| retry.is_exhausted(Some(key)))
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
         let _ = trigger_stream_fallback_inner(app.clone(), err.to_owned(), snap.position_ms, false, false);
         return;
     }
@@ -957,22 +973,27 @@ fn trigger_stream_fallback_inner(
     };
 
     let http_status = extract_http_status(&err_msg);
+    let retry_after_ms = extract_retry_after_ms(&err_msg, http_status);
     let allow_client_rotation = snapshot.source_kind == SourceKind::YouTube;
     let decision = {
         let Ok(mut retry) = active_state.retry_state.lock() else {
             return false;
         };
-        retry.on_error(
+        let decision = retry.on_error(
             Some(&snapshot.cache_key),
             force_fresh_on_error,
             http_status,
-            0,
+            retry_after_ms,
             allow_client_rotation,
-        )
+        );
+        if !decision.should_retry {
+            retry.mark_exhausted(Some(&snapshot.cache_key));
+        }
+        decision
     };
     if !decision.should_retry {
         dev_log!(
-            "StreamFallback exhausted: key={} attempt={} http={http_status:?} err={err_msg}",
+            "StreamFallback exhausted: key={} attempt={} http={http_status:?} retry_after_ms={retry_after_ms} err={err_msg}",
             snapshot.cache_key,
             decision.attempt
         );
@@ -1710,8 +1731,10 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         })
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
     let cache_key = SourceResolver::cache_key_for(&candidate);
+    upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
         if let Ok(mut retry) = active_state.retry_state.lock() {
+            retry.on_user_play_requested(Some(&cache_key));
             retry.on_track_changed(Some(&cache_key));
         }
     }
@@ -2979,6 +3002,7 @@ async fn resolve_and_play(
             (q, Arc::clone(&qs.upgrade))
         })
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
+    upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
 
     let (stream, started_fast) = resolve_stream_with_upgrade_plan(
         &app,
@@ -4912,8 +4936,57 @@ fn pause(
 }
 
 #[tauri::command]
-fn resume(audio: State<'_, AudioEngine>, media: State<'_, MediaControls>) -> Result<(), String> {
+fn resume(
+    app: AppHandle,
+    audio: State<'_, AudioEngine>,
+    media: State<'_, MediaControls>,
+) -> Result<(), String> {
     dev_log!("IPC resume");
+    if let Some(active_state) = app.try_state::<ActiveStreamState>() {
+        active_state
+            .consecutive_track_errors
+            .store(0, Ordering::Release);
+        let exhausted_resume = {
+            let active_key = active_state
+                .active
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| (a.cache_key.clone(), a.last_position_ms)));
+            if let Some((key, last_pos)) = active_key {
+                let was_exhausted = active_state
+                    .retry_state
+                    .lock()
+                    .map(|mut retry| retry.on_user_play_requested(Some(&key)))
+                    .unwrap_or(false);
+                if was_exhausted {
+                    if let Ok(mut guard) = active_state.active.lock() {
+                        if let Some(ref mut active) = *guard {
+                            if active.cache_key == key {
+                                active.last_error_handled = None;
+                                active.stall_count = 0;
+                            }
+                        }
+                    }
+                    Some(audio.snapshot().position_ms.max(last_pos))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(pos_ms) = exhausted_resume {
+            let _ = trigger_stream_fallback_inner(
+                app.clone(),
+                "User resumed exhausted track".to_owned(),
+                pos_ms,
+                true,
+                false,
+            );
+            media.status(obsidian_audio::PlaybackState::Playing);
+            return Ok(());
+        }
+    }
     audio.resume()?;
     media.status(obsidian_audio::PlaybackState::Playing);
     Ok(())
