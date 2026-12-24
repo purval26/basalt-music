@@ -263,6 +263,27 @@ pub struct PoTokenEntry {
     pub minted_at_ms: u64,
 }
 
+/// Returns false when `exp` parses as an epoch-second timestamp that has already expired
+/// (within a 30-second safety margin). Unknown/unparseable expiry strings are treated as valid.
+pub fn is_monochrome_expiry_valid(exp: Option<&str>) -> bool {
+    let Some(raw) = exp.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Ok(parsed) = raw.parse::<i64>() else {
+        return true;
+    };
+    if parsed <= 0 {
+        return true;
+    }
+    let exp_sec = if parsed > 10_000_000_000 {
+        parsed / 1000
+    } else {
+        parsed
+    };
+    let now_sec = (now_ms() / 1000) as i64;
+    exp_sec > now_sec + 30
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthBridgeStatus {
@@ -435,7 +456,8 @@ impl AuthBridgeState {
             spotify_token_ready: spotify_token.is_some(),
             spotify_token_expires_at_ms: spotify_token.map(|t| t.expires_at_ms),
             spotify_client_token_ready: client_ready,
-            monochrome_session_ready: monochrome_session_present,
+            monochrome_session_ready: monochrome_session_present
+                && is_monochrome_expiry_valid(mono_exp.as_deref()),
             monochrome_session_expires: mono_exp,
             po_token_cached_count: po_count,
             po_token_manual_set: manual_po,
@@ -557,30 +579,36 @@ impl AuthBridgeState {
     }
 
     /// Clears any cached YouTube/Google WebView2 session cookies and closes the login window.
-    /// Uses targeted cookie deletion on existing windows so app localStorage/settings stay intact.
+    /// Runs off the main UI thread so WebView2's synchronous cookie APIs cannot deadlock Tauri.
     pub fn clear_youtube_webview_data(app: &AppHandle) {
-        if let Some(w) = app.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
-            let _ = w.clear_all_browsing_data();
-            let _ = w.close();
-        }
-        const TARGET_ORIGINS: &[&str] = &[
-            "https://music.youtube.com/",
-            "https://www.youtube.com/",
-            "https://youtube.com/",
-            "https://accounts.google.com/",
-            "https://google.com/",
-        ];
-        for (_label, w) in app.webview_windows() {
-            for origin in TARGET_ORIGINS {
-                if let Ok(url) = origin.parse::<tauri::Url>() {
-                    if let Ok(cookies) = w.cookies_for_url(url) {
-                        for cookie in cookies {
-                            let _ = w.delete_cookie(cookie);
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            if let Some(w) = app_handle.get_webview_window(YOUTUBE_LOGIN_WINDOW) {
+                let _ = w.clear_all_browsing_data();
+                let _ = w.close();
+            }
+            const TARGET_ORIGINS: &[&str] = &[
+                "https://music.youtube.com/",
+                "https://www.youtube.com/",
+                "https://youtube.com/",
+                "https://accounts.google.com/",
+                "https://google.com/",
+            ];
+            for (label, w) in app_handle.webview_windows() {
+                if label == YOUTUBE_LOGIN_WINDOW {
+                    continue;
+                }
+                for origin in TARGET_ORIGINS {
+                    if let Ok(url) = origin.parse::<tauri::Url>() {
+                        if let Ok(cookies) = w.cookies_for_url(url) {
+                            for cookie in cookies {
+                                let _ = w.delete_cookie(cookie);
+                            }
                         }
                     }
                 }
             }
-        }
+        });
     }
 
     pub fn set_youtube_needs_relogin(&self, expired: bool) {

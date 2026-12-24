@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconHome, IconLibrary, IconPlayerPause, IconPlayerPlay, IconSearch, IconUser } from "../Icons";
 import { TrackArt } from "../TrackArt";
+import { followGlass, GlassLayer, type GlassOptics } from "./liquid-glass/glass-layer";
 import { ObsidianGlassTabs, useGlassMode } from "./liquid-glass/ObsidianGlass";
 import { ObsidianSkipIcon } from "./ObsidianSkipIcon";
 import { PulseLoader } from "./PulseLoader";
@@ -23,6 +24,31 @@ const NAV_ITEMS: DockNavItem[] = [
 const MINI_PLAYER_RING_STEPS = 240;
 const DOCK_GAP_PX = 10;
 const CIRCLE_SIZE_PX = 58;
+
+// Exact GlassMenu / GlassPopup surface optics (glass-popup.tsx SURFACE_CARD)
+const DOCK_LIQUID_GLASS_OPTICS: GlassOptics = {
+  bendMode: "radial",
+  refraction: 1,
+  bendDepth: 0.7,
+  bendCurve: 12,
+  dispersion: 0,
+  magnify: 0,
+  light: 0,
+  cursorLight: false,
+  frostMix: 0.89,
+  frostEdge: 1.15,
+  saturation: 1.5,
+  borderColor: "#000000",
+  borderAlpha: 0.08,
+  borderWidth: 0.3,
+  shadow: 1,
+  dark: {
+    tint: 0.6,
+    tintColor: "#000000",
+    borderColor: "#ffffff",
+    borderAlpha: 0.79,
+  },
+};
 
 function quantizeRingStep(positionMs: number, durationMs: number): number {
   if (durationMs <= 0 || positionMs <= 0) return 0;
@@ -145,6 +171,11 @@ export function BottomNavigationDock({
   const playerIsExpanded = navState === "PLAYER_EXPANDED" || navState === "SECONDARY_SCREEN";
   const showTabLabels = navState === "NO_TRACK";
 
+  useEffect(() => {
+    if (!isLiquidGlass || !dockRowRef.current) return;
+    followGlass(dockRowRef.current);
+  }, [isLiquidGlass, navState]);
+
   const dockTabOptions = useMemo(
     () =>
       NAV_ITEMS.map(({ id, title: label, Icon }) => ({
@@ -175,6 +206,17 @@ export function BottomNavigationDock({
           aria-label="Primary navigation"
           aria-hidden={tabsWidth === 0}
         >
+          {isLiquidGlass && tabsWidth > 0 && (
+            <GlassLayer
+              material="clear"
+              tint={0.6}
+              blur={10.25}
+              live
+              swell={false}
+              except=".obsidian-nav-dock-wrap, .edge-beat-aura"
+              optics={DOCK_LIQUID_GLASS_OPTICS}
+            />
+          )}
           {/* Expanded tabs bar using ObsidianGlassTabs directly */}
           <div
             className={`dock-tabs-expanded${tabsIsCircle ? " is-hidden" : ""}`}
@@ -266,6 +308,18 @@ export function BottomNavigationDock({
             }
           }}
         >
+          {isLiquidGlass && playerWidth > 0 && (
+            <GlassLayer
+              material="clear"
+              tint={0.6}
+              blur={10.25}
+              live
+              swell={false}
+              except=".obsidian-nav-dock-wrap, .edge-beat-aura"
+              optics={DOCK_LIQUID_GLASS_OPTICS}
+            />
+          )}
+          <div className="dock-player-clip">
           {/* Circular Progress Ring (shown only when collapsed into 58px circle) */}
           {!playerIsExpanded && (
             <svg
@@ -359,6 +413,7 @@ export function BottomNavigationDock({
                 <ObsidianSkipIcon direction="next" size={23} pulseKey={nextPulse} />
               </button>
             </div>
+          </div>
           </div>
         </div>
       </div>

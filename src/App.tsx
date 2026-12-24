@@ -391,6 +391,9 @@ export default function App() {
       );
       setStreamNotice(`Upgraded to ${qual}`);
     });
+    const unlistenMonoSessionPromise = listen("monochrome-session-required", () => {
+      setStreamNotice("Lossless requires Monochrome verification — open Profile → Native Lossless to verify");
+    });
     const unlistenSleepPromise = listen("sleep-timer-expired", () => {
       setSleepRemaining(0);
       setStreamNotice("Sleep timer paused playback");
@@ -400,6 +403,7 @@ export default function App() {
       void unlistenQueuePromise.then((unlisten) => unlisten());
       void unlistenFallbackPromise.then((unlisten) => unlisten());
       void unlistenUpgradePromise.then((unlisten) => unlisten());
+      void unlistenMonoSessionPromise.then((unlisten) => unlisten());
       void unlistenSleepPromise.then((unlisten) => unlisten());
     };
   }, []);

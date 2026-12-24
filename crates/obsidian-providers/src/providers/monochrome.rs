@@ -1,6 +1,6 @@
 use crate::{
-    providers::addon::classify_container_magic, shared_http_client, AudioQualityTier,
-    MusicProvider, ProviderError, ResolvedStream, SourceKind, TrackCandidate,
+    providers::addon::{classify_container_magic, parse_flac_streaminfo}, shared_http_client,
+    AudioQualityTier, MusicProvider, ProviderError, ResolvedStream, SourceKind, TrackCandidate,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -9,7 +9,9 @@ use std::time::Duration;
 
 const UA: &str = "ObsidianMusic/3.5.3 (Android)";
 const LISTEN_BASE: &str = "https://apiv2.monochrome.st/listen/";
-const PROBE_TIMEOUT_MS: u64 = 5_000;
+const PROBE_TIMEOUT_MS: u64 = 6_000;
+const SEARCH_TIMEOUT_SECS: u64 = 10;
+const SESSION_TIMEOUT_SECS: u64 = 12;
 
 fn encode_part(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
@@ -86,6 +88,20 @@ pub fn parse_listen_stream_format(
         if trimmed.starts_with(b"{") || trimmed.starts_with(b"<") {
             return None;
         }
+    }
+    if let Some(flac_info) = parse_flac_streaminfo(head) {
+        let est_kbps = if flac_info.sample_rate_hz > 0 && flac_info.bit_depth > 0 && flac_info.channels > 0 {
+            ((flac_info.sample_rate_hz as u64 * flac_info.bit_depth as u64 * flac_info.channels as u64) / 2_000)
+                .max(320) as u32
+        } else {
+            header_bitrate_kbps.unwrap_or(0)
+        };
+        let tier = if flac_info.bit_depth > 16 || flac_info.sample_rate_hz > 48_000 {
+            AudioQualityTier::HiResLossless
+        } else {
+            AudioQualityTier::Lossless
+        };
+        return Some((tier, "audio/flac".into(), "flac".into(), est_kbps * 1000));
     }
     if let Some((tier, mime, codec)) = classify_container_magic(head) {
         let bitrate = if codec == "flac" {
@@ -279,6 +295,7 @@ impl MonochromeProvider {
         let v: Value = self
             .client
             .post("https://apiv2.monochrome.st/session")
+            .timeout(Duration::from_secs(SESSION_TIMEOUT_SECS))
             .header("User-Agent", UA)
             .json(&serde_json::json!({"token":turnstile_token}))
             .send()
@@ -407,6 +424,7 @@ impl MusicProvider for MonochromeProvider {
         let v = self
             .client
             .get("https://apiv2.monochrome.st/catalog/search/tracks")
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
             .query(&[("q", q), ("limit", "25")])
             .header("User-Agent", UA)
             .send()
@@ -546,5 +564,27 @@ mod tests {
         assert_eq!(normalize_session_expiry_epoch_sec(3600, 1_700_000_000), 1_700_003_600);
         assert_eq!(normalize_session_expiry_epoch_sec(1_700_003_600_000, 1_700_000_000), 1_700_003_600);
         assert_eq!(normalize_session_expiry_epoch_sec(1_700_003_600, 1_700_000_000), 1_700_003_600);
+    }
+
+    #[test]
+    fn detects_hires_flac_from_streaminfo_header() {
+        // Minimal valid 42-byte FLAC header: 96000 Hz, 2 ch, 24-bit
+        let mut head = vec![0u8; 42];
+        head[0..4].copy_from_slice(b"fLaC");
+        head[4] = 0x80; // last metadata block, type 0 (STREAMINFO)
+        head[7] = 34; // block length = 34
+        // STREAMINFO starts at offset 8; bytes 18..21 encode sample_rate(20), ch-1(3), bps-1(5)
+        // 96000 = 0x17700, ch-1 = 1 (001), bps-1 = 23 (10111)
+        let packed: u32 = (96_000u32 << 12) | (1u32 << 9) | (23u32 << 4);
+        head[18] = ((packed >> 24) & 0xFF) as u8;
+        head[19] = ((packed >> 16) & 0xFF) as u8;
+        head[20] = ((packed >> 8) & 0xFF) as u8;
+        head[21] = (packed & 0xFF) as u8;
+        let (tier, mime, codec, bitrate) = parse_listen_stream_format(&head, "audio/flac", "lossless", None)
+            .expect("hi-res flac parsed");
+        assert_eq!(tier, AudioQualityTier::HiResLossless);
+        assert_eq!(mime, "audio/flac");
+        assert_eq!(codec, "flac");
+        assert!(bitrate >= 2_000_000);
     }
 }

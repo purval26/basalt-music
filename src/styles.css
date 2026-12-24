@@ -720,7 +720,7 @@ body {
 }
 
 .ambient-aura {
-  position: fixed;
+  position: absolute;
   inset: -120px;
   z-index: -1;
   pointer-events: none;
@@ -6110,8 +6110,16 @@ input:focus-visible {
     background 220ms ease;
 }
 
-.dock-tabs-capsule.is-expanded {
+.dock-tabs-capsule.is-expanded,
+.dock-capsule.is-webgl-glass {
   overflow: visible;
+}
+
+.dock-player-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 
 .obsidian-app[data-glass-mode="liquid_glass"] .dock-capsule {
@@ -6526,7 +6534,7 @@ input:focus-visible {
 
 /* ── Dynamic colored fluid-warp gradient background (FluidWarpBackground.kt / DynamicBackgroundRenderer.kt) ── */
 .dyn-bg {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: -1;
   overflow: hidden;
@@ -10429,6 +10437,14 @@ input:focus-visible {
   color: rgba(255, 255, 255, 0.8);
   font-size: 11.5px;
   font-weight: 600;
+}
+
+.srch-row-card-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
 }
 
 .srch-load-more-wrap {

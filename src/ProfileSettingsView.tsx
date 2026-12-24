@@ -764,12 +764,27 @@ export function ProfileSettingsView({
     downloadCount: number;
     outputSampleRate: number;
     outputChannels: number;
+    eventCount?: number;
+    hasCrashReport?: boolean;
     formattedReport: string;
+  };
+
+  type ExportedLogResult = {
+    fileName: string;
+    path: string;
+    displayLocation: string;
+    eventCount: number;
+  };
+
+  type SharedLogResult = ExportedLogResult & {
+    formattedReport: string;
+    revealedInFolder: boolean;
   };
 
   const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsSnapshot | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [logActionBusy, setLogActionBusy] = useState<null | "export" | "share" | "clear">(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckSnapshot | null>(() => settingsSessionCache.updateResult);
   const [updateLoading, setUpdateLoading] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -884,6 +899,55 @@ export function ProfileSettingsView({
       .then(setDiagnosticsReport)
       .catch((err) => setDiagnosticsError(String(err)))
       .finally(() => setDiagnosticsLoading(false));
+  };
+
+  const handleDownloadAppLogs = () => {
+    if (logActionBusy) return;
+    setLogActionBusy("export");
+    void invoke<ExportedLogResult>("export_diagnostics_to_downloads")
+      .then((res) => {
+        showToast(`Saved to ${res.displayLocation} (${res.eventCount} events)`);
+      })
+      .catch((err) => {
+        showToast(`Failed to export logs: ${String(err)}`);
+      })
+      .finally(() => setLogActionBusy(null));
+  };
+
+  const handleShareAppLogs = () => {
+    if (logActionBusy) return;
+    setLogActionBusy("share");
+    void invoke<SharedLogResult>("share_diagnostics_log")
+      .then(async (res) => {
+        try {
+          await navigator.clipboard.writeText(res.formattedReport);
+        } catch {
+          // Clipboard may be unavailable if window loses focus to Explorer
+        }
+        showToast(
+          res.revealedInFolder
+            ? `Saved ${res.displayLocation}, copied to clipboard & opened folder`
+            : `Saved ${res.displayLocation} & copied to clipboard`,
+        );
+      })
+      .catch((err) => {
+        showToast(`Failed to share logs: ${String(err)}`);
+      })
+      .finally(() => setLogActionBusy(null));
+  };
+
+  const handleClearAppLogs = () => {
+    if (logActionBusy) return;
+    setLogActionBusy("clear");
+    void invoke("clear_diagnostic_logs")
+      .then(() => {
+        showToast("Session diagnostic logs cleared");
+        runDiagnosticsCheck();
+      })
+      .catch((err) => {
+        showToast(`Failed to clear logs: ${String(err)}`);
+      })
+      .finally(() => setLogActionBusy(null));
   };
 
   const runUpdateCheck = () => {
@@ -1962,8 +2026,22 @@ export function ProfileSettingsView({
                 />
                 <ActionRow
                   glassMode={glassMode}
-                  title="Download App Logs & Diagnostics"
-                  subtitle="Inspect live audio engine, provider status, and export diagnostic report"
+                  title="Download App Logs"
+                  subtitle="Export full diagnostic report & session logs straight to your Downloads folder"
+                  actionLabel={logActionBusy === "export" ? "Saving…" : "Download"}
+                  onClick={handleDownloadAppLogs}
+                />
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Share App Logs"
+                  subtitle="Save report to Downloads, copy to clipboard, and reveal the file in Explorer"
+                  actionLabel={logActionBusy === "share" ? "Preparing…" : "Share"}
+                  onClick={handleShareAppLogs}
+                />
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Inspect Live Diagnostics"
+                  subtitle="Preview audio engine, DSP, provider status, crash dumps, and live event timeline"
                   actionLabel="Inspect"
                   onClick={() => setOpenModal("diagnostics")}
                 />
@@ -2409,8 +2487,31 @@ export function ProfileSettingsView({
               )}
               {diagnosticsReport && (
                 <>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
+                    <span>{diagnosticsReport.eventCount ?? 0} session events captured</span>
+                    <span>·</span>
+                    <span>
+                      {diagnosticsReport.hasCrashReport
+                        ? "Crash dump attached"
+                        : "No uncaught crashes"}
+                    </span>
+                  </div>
                   <pre className="obs-diag-pre">{diagnosticsReport.formattedReport}</pre>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ObsidianGlassButton
+                      size="sm"
+                      disabled={logActionBusy !== null}
+                      onClick={handleDownloadAppLogs}
+                    >
+                      {logActionBusy === "export" ? "Saving…" : "Save to Downloads"}
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      size="sm"
+                      disabled={logActionBusy !== null}
+                      onClick={handleShareAppLogs}
+                    >
+                      {logActionBusy === "share" ? "Preparing…" : "Share / Reveal File"}
+                    </ObsidianGlassButton>
                     <ObsidianGlassButton
                       size="sm"
                       onClick={() => {
@@ -2421,22 +2522,15 @@ export function ProfileSettingsView({
                     >
                       Copy Report
                     </ObsidianGlassButton>
-                    <ObsidianGlassButton
-                      size="sm"
-                      onClick={() => {
-                        const blob = new Blob([diagnosticsReport.formattedReport], { type: "text/plain" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `obsidian-diagnostics-${new Date().toISOString().slice(0, 10)}.txt`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      }}
-                    >
-                      Save .txt
-                    </ObsidianGlassButton>
                     <ObsidianGlassButton size="sm" onClick={runDiagnosticsCheck}>
                       Refresh
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      size="sm"
+                      disabled={logActionBusy !== null}
+                      onClick={handleClearAppLogs}
+                    >
+                      Clear Logs
                     </ObsidianGlassButton>
                   </div>
                 </>

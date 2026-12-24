@@ -3,6 +3,8 @@ import {
   useContext,
   type ComponentProps,
   type CSSProperties,
+  type HTMLAttributes,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -118,6 +120,7 @@ export function ObsidianGlassCard({
   blur,
   live,
   style,
+  ...rest
 }: {
   children: ReactNode;
   className?: string;
@@ -125,16 +128,23 @@ export function ObsidianGlassCard({
   blur?: number;
   live?: boolean;
   style?: CSSProperties;
-}) {
+} & Omit<HTMLAttributes<HTMLDivElement>, "children" | "className" | "style">) {
   const mode = useGlassMode();
+  const hasRadius = /(^|\s)!?rounded-/.test(className);
+  const hasWidth = /(^|\s)(!?w-|dock-capsule)/.test(className);
+  const baseClasses = `${hasWidth ? "" : "w-full "}${hasRadius ? "" : "rounded-[22px] "}${className}`.trim();
   if (mode === "liquid_glass") {
     return (
-      <GlassCard tint={tint} blur={blur} live={live} style={style} className={`w-full rounded-[22px] ${className}`}>
+      <GlassCard tint={tint} blur={blur} live={live} style={style} className={baseClasses} {...rest}>
         {children}
       </GlassCard>
     );
   }
-  return <div style={style} className={`ps-card ps-card-${mode} ${className}`}>{children}</div>;
+  return (
+    <div style={style} className={`ps-card ps-card-${mode} ${className}`.trim()} {...rest}>
+      {children}
+    </div>
+  );
 }
 
 export function ObsidianGlassButton({
@@ -154,7 +164,7 @@ export function ObsidianGlassButton({
   size?: GlassButtonSize;
   variant?: "clear" | "tinted";
   active?: boolean;
-  onClick?: () => void;
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
   disabled?: boolean;
   title?: string;
   type?: "button" | "submit" | "reset";

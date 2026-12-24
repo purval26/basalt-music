@@ -1,5 +1,6 @@
 mod artwork;
 mod auth_bridge;
+mod diagnostics;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
     extract_http_status, download_remote_bounded_with, flac_probe_format, flac_verify_file,
@@ -50,11 +51,18 @@ const MAIN_WINDOW: &str = "main";
 
 #[cfg(debug_assertions)]
 macro_rules! dev_log {
-    ($($arg:tt)*) => { eprintln!("[obsidian-dev][tauri] {}", format_args!($($arg)*)); };
+    ($($arg:tt)*) => {{
+        let __msg = format!($($arg)*);
+        eprintln!("[obsidian-dev][tauri] {__msg}");
+        crate::diagnostics::record_event_auto("tauri", &__msg);
+    }};
 }
 #[cfg(not(debug_assertions))]
 macro_rules! dev_log {
-    ($($arg:tt)*) => {};
+    ($($arg:tt)*) => {{
+        let __msg = format!($($arg)*);
+        crate::diagnostics::record_event_auto("tauri", &__msg);
+    }};
 }
 
 #[cfg(windows)]
@@ -246,6 +254,27 @@ struct QueueState {
 struct TransitionScheduler {
     active_pair: Mutex<Option<String>>,
     prepared_pair: Mutex<Option<String>>,
+    preparing_pair: Mutex<Option<String>>,
+}
+
+/// Mirrors `reference-android` `CrossfadeEngine.effectiveHotSwapReserveMs`.
+/// Prevents late lossless hot-swaps from stealing the standby deck right before
+/// an AutoMix/Crossfade or gapless transition window.
+fn effective_hot_swap_reserve_ms(cfg: &PlaybackSettings) -> u64 {
+    if cfg.automix_enabled {
+        cfg.crossfade_ms.clamp(1_000, 15_000).saturating_add(8_000).max(20_000)
+    } else {
+        12_000
+    }
+}
+
+fn parse_crossfade_style(name: &str) -> obsidian_audio::TransitionStyle {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "dj_sweep" | "sweep" => obsidian_audio::TransitionStyle::DjSweep,
+        "dj_bass_handoff" | "bass_handoff" => obsidian_audio::TransitionStyle::DjBassHandoff,
+        "gapless" => obsidian_audio::TransitionStyle::Gapless,
+        _ => obsidian_audio::TransitionStyle::EqualPower,
+    }
 }
 
 impl QueueState {
@@ -802,7 +831,7 @@ fn trigger_stream_fallback_inner(
             });
         } else {
             if let Some(audio) = app.try_state::<AudioEngine>() {
-                audio.pause();
+                let _ = audio.pause();
             }
             if let Some(media) = app.try_state::<MediaControls>() {
                 media.status(PlaybackState::Paused);
@@ -864,17 +893,19 @@ fn trigger_stream_fallback_inner(
         }
 
         // 3. Resolve next provider/client (forcing direct YouTube fallback when appropriate).
-        match resolver
+        let resolved = resolver
             .resolve_with_options(&snapshot.candidate, force_fresh, direct_youtube)
-            .await
-        {
+            .await;
+        handle_monochrome_session_required(&app, &resolver);
+        match resolved {
             Ok(new_stream) => {
                 if let Some(audio) = app.try_state::<AudioEngine>() {
                     let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
-                    match audio.play_url_at(
+                    match audio.play_url_for_track(
                         new_stream.url.clone(),
                         new_stream.headers.clone(),
                         start_ms,
+                        Some(candidate_video_id(&snapshot.candidate)),
                     ) {
                         Ok(()) => {
                             record_nerd_stats_remote(&app, &new_stream);
@@ -1264,10 +1295,11 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
             retry.on_track_changed(Some(&cache_key));
         }
     }
-    let stream = resolver
+    let resolved = resolver
         .resolve_for_quality(&candidate, target_quality, false, false)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+    handle_monochrome_session_required(app, &resolver);
+    let stream = resolved.map_err(|e| e.to_string())?;
     if app
         .try_state::<ActiveStreamState>()
         .is_some_and(|s| !s.is_current_play_seq(req_seq))
@@ -1276,7 +1308,12 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         return Ok(());
     }
     record_nerd_stats_remote(app, &stream);
-    audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    audio.play_url_for_track(
+        stream.url.clone(),
+        stream.headers.clone(),
+        0,
+        Some(candidate_video_id(&candidate)),
+    )?;
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
         active_state.recovering.store(false, Ordering::Release);
         if let Ok(mut active) = active_state.active.lock() {
@@ -1525,6 +1562,12 @@ async fn fill_radio_queue(app: &AppHandle) -> Result<usize, String> {
 }
 
 async fn prewarm_next_track(app: &AppHandle) {
+    // Mirror reference-android: pause background prewarms while GlobalBotBreaker is open.
+    if let Some(providers) = app.try_state::<ProviderState>() {
+        if providers.breaker.remaining_ms().await > 0 {
+            return;
+        }
+    }
     let next_entry = {
         let queue = app.state::<QueueState>();
         let Ok(manager) = queue.manager.read() else { return };
@@ -1556,10 +1599,130 @@ async fn prewarm_next_track(app: &AppHandle) {
         let Ok(guard) = providers.resolver.read() else { return };
         Arc::clone(&*guard)
     };
+    // 1. Prewarm fast/standard stream cache (mirrors AudioStreamRepository.prewarm).
     resolver.prewarm(&candidate).await;
+
+    // 2. Mirror QualityUpgrade.prewarmNext: prewarm the lossless stream for the next
+    //    track in background so it starts or enters AutoMix standby at lossless directly.
+    let (target_quality, upgrade_mgr) = app
+        .try_state::<QualitySettingsState>()
+        .map(|qs| {
+            let q = qs.streaming_quality.read().map(|g| *g).unwrap_or_default();
+            (q, Arc::clone(&qs.upgrade))
+        })
+        .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
+    if !target_quality.is_lossless() || candidate.source_kind == SourceKind::Monochrome {
+        return;
+    }
+    let cache_key = SourceResolver::cache_key_for(&candidate);
+    if upgrade_mgr.forced_stream(&cache_key).is_some() || upgrade_mgr.has_recent_verdict(&cache_key) {
+        return;
+    }
+    if !upgrade_mgr.begin_probe(&cache_key) {
+        return;
+    }
+    let prewarm_res = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        resolver.resolve_for_quality(&candidate, target_quality, false, false),
+    )
+    .await;
+    handle_monochrome_session_required(app, &resolver);
+    match prewarm_res {
+        Ok(Ok(stream)) if stream.quality > AudioQualityTier::Standard => {
+            dev_log!(
+                "QualityUpgrade prewarmed next lossless stream: key={cache_key} quality={:?} source={:?}",
+                stream.quality,
+                stream.source_kind
+            );
+            upgrade_mgr.finish_probe(&cache_key, Some(stream));
+        }
+        _ => {
+            upgrade_mgr.finish_probe(&cache_key, None);
+        }
+    }
 }
 
 async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<SavedQueueEntry>, String> {
+    // Manual-skip crossfade: when AutoMix is enabled and the standby deck is already
+    // pre-buffered for the next track, perform a snappy crossfade instead of hard-reloading.
+    if !auto_transition {
+        let playback_cfg = app
+            .state::<PlaybackSettingsState>()
+            .0
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let audio = app.state::<AudioEngine>();
+        let playback = audio.snapshot();
+        if playback_cfg.automix_enabled
+            && playback.state == obsidian_audio::PlaybackState::Playing
+            && playback.standby_ready
+            && !playback.crossfading
+        {
+            let matched_pair = {
+                let queue = app.state::<QueueState>();
+                let guard = queue.manager.read().ok();
+                guard.and_then(|manager| {
+                    let snap = manager.snapshot();
+                    let idx = snap.index_of_entry(snap.current_entry.as_deref())?;
+                    let curr = snap.entries.get(idx)?;
+                    let upcoming = snap.entries.get(idx + 1).or_else(|| {
+                        (manager.repeat_mode() == RepeatMode::All)
+                            .then(|| snap.entries.first())
+                            .flatten()
+                    })?;
+                    let pair = format!("{}:{}", curr.entry, upcoming.entry);
+                    let sched = app.state::<TransitionScheduler>();
+                    let prepared = sched.prepared_pair.lock().ok().and_then(|p| p.clone());
+                    (prepared.as_deref() == Some(&pair)).then_some(pair)
+                })
+            };
+            if let Some(pair) = matched_pair {
+                let style = parse_crossfade_style(&playback_cfg.crossfade_style);
+                let fade_ms = playback_cfg.crossfade_ms.clamp(1_200, 4_000);
+                if audio.trigger_crossfade(style, fade_ms).is_ok() {
+                    let (next, snapshot) = {
+                        let queue = app.state::<QueueState>();
+                        let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
+                        let next = guard.advance_next(false);
+                        (next, guard.snapshot())
+                    };
+                    if let Some(ref entry) = next {
+                        let next_id = entry.video_id.as_deref().unwrap_or(&entry.id);
+                        app.state::<MediaControls>().loaded_meta(
+                            &entry.title,
+                            if entry.artist.is_empty() { "Unknown Artist" } else { &entry.artist },
+                            entry.album.as_deref().unwrap_or("Obsidian Music"),
+                            (!entry.art.is_empty()).then(|| entry.art.clone()),
+                        );
+                        let db = app.state::<Database>();
+                        let _ = db.record_play(
+                            next_id,
+                            &entry.title,
+                            &entry.artist,
+                            &entry.art,
+                            if entry.source_kind.is_empty() { "crossfade" } else { &entry.source_kind },
+                        );
+                        persist_queue_snapshot(&db, &app.state::<QueueState>(), Some(0));
+                    }
+                    emit_queue_updated(app, &snapshot);
+                    let sched = app.state::<TransitionScheduler>();
+                    if let Ok(mut slot) = sched.active_pair.lock() { *slot = Some(pair); }
+                    if let Ok(mut slot) = sched.prepared_pair.lock() { *slot = None; }
+                    if let Ok(mut slot) = sched.preparing_pair.lock() { *slot = None; }
+                    let refill_app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = fill_radio_queue(&refill_app).await {
+                            dev_log!("radio refill after manual crossfade failed: {error}");
+                        }
+                        prewarm_next_track(&refill_app).await;
+                    });
+                    return Ok(next);
+                }
+            }
+        }
+    }
+
     let (next, snapshot) = {
         let queue = app.state::<QueueState>();
         let mut guard = queue.manager.write().map_err(|_| "queue state unavailable")?;
@@ -1686,6 +1849,57 @@ fn make_resolver(
         providers.push(Arc::new(YouTubeProvider::new(Arc::clone(&breaker))));
     }
     Arc::new(SourceResolver::with_state(providers, breaker, cooldowns))
+}
+
+/// Mirrors `MonochromeSource.kt`: when Monochrome rejects playback with HTTP 401 / SESSION_REQUIRED,
+/// clear the stale session token from runtime + persisted `auth_state.json` and notify the UI to
+/// re-verify Turnstile under Profile -> Native Lossless.
+fn handle_monochrome_session_required(app: &AppHandle, resolver: &SourceResolver) {
+    if !resolver.take_monochrome_session_required() {
+        return;
+    }
+    let mut cleared_existing = false;
+    if let Some(providers) = app.try_state::<ProviderState>() {
+        let updated_config = providers.config.write().ok().and_then(|mut cfg| {
+            if cfg.monochrome_session.is_some() {
+                cfg.monochrome_session = None;
+                cleared_existing = true;
+                Some(cfg.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(config) = updated_config {
+            if let Ok(mut res_guard) = providers.resolver.write() {
+                *res_guard = make_resolver(
+                    &config,
+                    Arc::clone(&providers.breaker),
+                    Arc::clone(&providers.cooldowns),
+                );
+            }
+        }
+    }
+    if let Some(auth) = app.try_state::<auth_bridge::AuthBridgeState>() {
+        auth.set_monochrome_expires(None);
+        if cleared_existing {
+            if let Some(db) = app.try_state::<Database>() {
+                let _ = auth_bridge::save_persisted_auth(
+                    &auth_bridge::auth_state_path(db.data_dir()),
+                    &auth.export_persisted(None),
+                );
+            }
+        }
+    }
+    diagnostics::record_event(
+        "WARN",
+        "providers",
+        if cleared_existing {
+            "Monochrome session expired/rejected (HTTP 401) — cleared saved session; re-verify under Profile -> Native Lossless"
+        } else {
+            "Monochrome session required (HTTP 401) — verify under Profile -> Native Lossless for FLAC lossless"
+        },
+    );
+    let _ = app.emit("monochrome-session-required", ());
 }
 
 #[tauri::command]
@@ -2342,11 +2556,13 @@ async fn resolve_and_play(
                 .map_err(|e| e.to_string())?,
         }
     } else {
-        resolver
+        let resolved = resolver
             .resolve_for_quality(&candidate, target_quality, false, false)
-            .await
-            .map_err(|e| e.to_string())?
+            .await;
+        handle_monochrome_session_required(&app, &resolver);
+        resolved.map_err(|e| e.to_string())?
     };
+    handle_monochrome_session_required(&app, &resolver);
     if app
         .try_state::<ActiveStreamState>()
         .is_some_and(|s| !s.is_current_play_seq(req_seq))
@@ -2355,7 +2571,12 @@ async fn resolve_and_play(
         return Ok(stream);
     }
     record_nerd_stats_remote(&app, &stream);
-    audio.play_url(stream.url.clone(), stream.headers.clone())?;
+    audio.play_url_for_track(
+        stream.url.clone(),
+        stream.headers.clone(),
+        0,
+        Some(candidate_video_id(&candidate)),
+    )?;
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
         active_state.recovering.store(false, Ordering::Release);
         if let Ok(mut active) = active_state.active.lock() {
@@ -2388,6 +2609,7 @@ async fn resolve_and_play(
                 let res = up_resolver
                     .resolve_for_quality(&up_candidate, target_quality, true, false)
                     .await;
+                handle_monochrome_session_required(&up_app, &up_resolver);
                 match res {
                     Ok(better) if better.quality > initial_quality => {
                         up_mgr.finish_probe(&up_key, Some(better.clone()));
@@ -2403,54 +2625,75 @@ async fn resolve_and_play(
                             });
                         if let Some(last_pos) = still_current {
                             if let Some(audio) = up_app.try_state::<AudioEngine>() {
-                                let resume_pos = audio.snapshot().position_ms.max(last_pos);
-                                let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
-                                match audio.play_url_at(
-                                    better.url.clone(),
-                                    better.headers.clone(),
-                                    start_ms,
-                                ) {
-                                    Ok(()) => {
-                                        up_mgr.confirm_upgrade_applied(
-                                            &up_key,
-                                            better.quality,
-                                            target_quality,
-                                        );
-                                        record_nerd_stats_remote(&up_app, &better);
-                                        if let Some(st) = up_app.try_state::<ActiveStreamState>() {
-                                            if let Ok(mut g) = st.active.lock() {
-                                                if let Some(ref mut active) = *g {
-                                                    if active.cache_key == up_key {
-                                                        active.url = better.url.clone();
-                                                        active.source_kind = better.source_kind;
-                                                        active.last_position_ms = resume_pos;
+                                let playback_cfg = up_app
+                                    .try_state::<PlaybackSettingsState>()
+                                    .and_then(|s| s.0.read().ok().map(|g| g.clone()))
+                                    .unwrap_or_default();
+                                let snap = audio.snapshot();
+                                let reserve_ms = effective_hot_swap_reserve_ms(&playback_cfg);
+                                if snap.duration_ms > 0
+                                    && snap.duration_ms.saturating_sub(snap.position_ms) < reserve_ms
+                                {
+                                    dev_log!(
+                                        "QualityUpgrade hot-swap yielded to preserve transition window: key={up_key} remaining_ms={} reserve_ms={reserve_ms}",
+                                        snap.duration_ms.saturating_sub(snap.position_ms)
+                                    );
+                                } else {
+                                    let audio_clone = (*audio).clone();
+                                    let swap_url = better.url.clone();
+                                    let swap_headers = better.headers.clone();
+                                    let swap_result = tokio::task::spawn_blocking(move || {
+                                        audio_clone.hot_swap_url(swap_url, swap_headers)
+                                    })
+                                    .await
+                                    .map_err(|e| format!("hot-swap task failed: {e}"))
+                                    .and_then(|inner| inner);
+                                    match swap_result {
+                                        Ok(aligned_ms) => {
+                                            let resume_pos = aligned_ms.max(last_pos);
+                                            up_mgr.confirm_upgrade_applied(
+                                                &up_key,
+                                                better.quality,
+                                                target_quality,
+                                            );
+                                            record_nerd_stats_remote(&up_app, &better);
+                                            if let Some(st) = up_app.try_state::<ActiveStreamState>() {
+                                                if let Ok(mut g) = st.active.lock() {
+                                                    if let Some(ref mut active) = *g {
+                                                        if active.cache_key == up_key {
+                                                            active.url = better.url.clone();
+                                                            active.source_kind = better.source_kind;
+                                                            active.last_position_ms = resume_pos;
+                                                        }
                                                     }
                                                 }
                                             }
+                                            let _ = up_app.emit(
+                                                "quality-upgraded",
+                                                QualityUpgradedPayload {
+                                                    cache_key: up_key.clone(),
+                                                    source_kind: better.source_kind,
+                                                    quality: better.quality,
+                                                    codec: better.codec.clone(),
+                                                    resume_position_ms: resume_pos,
+                                                },
+                                            );
+                                            dev_log!(
+                                                "QualityUpgrade seamless hot-swap complete: key={up_key} {:?} -> {:?} aligned_ms={aligned_ms}",
+                                                initial_quality,
+                                                better.quality
+                                            );
                                         }
-                                        let _ = up_app.emit(
-                                            "quality-upgraded",
-                                            QualityUpgradedPayload {
-                                                cache_key: up_key.clone(),
-                                                source_kind: better.source_kind,
-                                                quality: better.quality,
-                                                codec: better.codec.clone(),
-                                                resume_position_ms: resume_pos,
-                                            },
-                                        );
-                                        dev_log!(
-                                            "QualityUpgrade hot-swap complete: key={up_key} {:?} -> {:?} resume_ms={resume_pos}",
-                                            initial_quality,
-                                            better.quality
-                                        );
-                                    }
-                                    Err(err) => {
-                                        up_mgr.clear_unapplied_upgrade(&up_key, &better.url);
-                                        up_mgr.refuse(&up_key);
-                                        dev_log!(
-                                            "QualityUpgrade hot-swap failed: key={up_key} url={} err={err}",
-                                            better.url
-                                        );
+                                        Err(err) => {
+                                            if !err.contains("aborted") && !err.contains("skipped") {
+                                                up_mgr.clear_unapplied_upgrade(&up_key, &better.url);
+                                                up_mgr.refuse(&up_key);
+                                            }
+                                            dev_log!(
+                                                "QualityUpgrade hot-swap failed: key={up_key} url={} err={err}",
+                                                better.url
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -2918,6 +3161,26 @@ fn spawn_background_analysis(
     file_path: String,
     apply_normalization: bool,
 ) {
+    spawn_background_analysis_with_guard(
+        db,
+        audio,
+        analyzer,
+        track_id,
+        file_path,
+        apply_normalization,
+        None,
+    );
+}
+
+fn spawn_background_analysis_with_guard(
+    db: Database,
+    audio: AudioEngine,
+    analyzer: std::sync::Arc<TrackAnalyzer>,
+    track_id: String,
+    file_path: String,
+    apply_normalization: bool,
+    temp_guard: Option<Arc<obsidian_audio::TempFileCleanup>>,
+) {
     let tid = track_id.trim().to_owned();
     if tid.is_empty() || file_path.trim().is_empty() {
         return;
@@ -2944,6 +3207,7 @@ fn spawn_background_analysis(
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let _keep_alive = temp_guard;
         match analyzer.analyze_and_cache(&tid, &file_path) {
             Ok(Some(analysis)) => {
                 if let Ok(payload) = serde_json::to_string(&analysis) {
@@ -2999,12 +3263,25 @@ fn load_or_synthesize_analysis(db: &Database, track_id: &str, duration_ms: i64) 
     None
 }
 
-async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CrossfadeProgressPayload {
+    is_crossfading: bool,
+    progress: f32,
+    is_automix: bool,
+}
+
+async fn prepare_standby_entry(
+    app: &AppHandle,
+    entry: &SavedQueueEntry,
+    cue_ms: Option<u64>,
+    playback_rate: f64,
+) -> Result<(), String> {
     let audio = app.state::<AudioEngine>();
     let db = app.state::<Database>();
 
     if entry.source_kind == "local" && Path::new(&entry.provider_id).is_file() {
-        return audio.queue_next_file(entry.provider_id.clone());
+        return audio.queue_next_file_with_plan(entry.provider_id.clone(), cue_ms, playback_rate);
     }
 
     let candidate = entry_to_candidate(entry);
@@ -3012,8 +3289,30 @@ async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Resu
     if let Ok(Some(record)) = db.get_completed_download(&video_id) {
         if let Some(local_path) = record.local_file_path {
             if Path::new(&local_path).is_file() {
-                return audio.queue_next_file(local_path);
+                return audio.queue_next_file_with_plan(local_path, cue_ms, playback_rate);
             }
+        }
+    }
+
+    let cache_key = SourceResolver::cache_key_for(&candidate);
+    let (target_quality, upgrade_mgr) = app
+        .try_state::<QualitySettingsState>()
+        .map(|qs| {
+            let q = qs.streaming_quality.read().map(|g| *g).unwrap_or_default();
+            (q, Arc::clone(&qs.upgrade))
+        })
+        .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
+
+    // Reuse prewarmed lossless stream immediately if available (zero re-resolve).
+    if let Some(upgraded) = upgrade_mgr.forced_stream(&cache_key) {
+        if upgraded.quality <= target_quality.max_tier() {
+            return audio.queue_next_url_with_plan(
+                upgraded.url,
+                upgraded.headers,
+                cue_ms,
+                playback_rate,
+                Some(video_id),
+            );
         }
     }
 
@@ -3025,20 +3324,56 @@ async fn prepare_standby_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Resu
             .map_err(|_| "provider state unavailable")?;
         Arc::clone(&*guard)
     };
-    let stream = resolver
-        .resolve(&candidate)
-        .await
-        .map_err(|e| e.to_string())?;
-    audio.queue_next_url(stream.url, stream.headers)
+    let first = resolver
+        .resolve_for_quality(&candidate, target_quality, false, false)
+        .await;
+    handle_monochrome_session_required(&app, &resolver);
+    let stream = match first {
+        Ok(s) => s,
+        Err(_) => resolver
+            .resolve_for_quality(&candidate, target_quality, false, true)
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    audio.queue_next_url_with_plan(
+        stream.url,
+        stream.headers,
+        cue_ms,
+        playback_rate,
+        Some(video_id),
+    )
 }
 
 async fn transition_scheduler_loop(app: AppHandle) {
     let mut last_standby_promotions = app.state::<AudioEngine>().snapshot().standby_promotions;
     let mut last_track_completions = app.state::<AudioEngine>().snapshot().track_completions;
+    let mut was_crossfading = false;
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let tick_ms = if was_crossfading { 80 } else { 400 };
+        tokio::time::sleep(std::time::Duration::from_millis(tick_ms)).await;
         let audio = app.state::<AudioEngine>();
         let playback = audio.snapshot();
+        if playback.crossfading {
+            was_crossfading = true;
+            let _ = app.emit(
+                "crossfade-progress",
+                CrossfadeProgressPayload {
+                    is_crossfading: true,
+                    progress: playback.crossfade_progress,
+                    is_automix: playback.crossfade_is_automix,
+                },
+            );
+        } else if was_crossfading {
+            was_crossfading = false;
+            let _ = app.emit(
+                "crossfade-progress",
+                CrossfadeProgressPayload {
+                    is_crossfading: false,
+                    progress: 1.0,
+                    is_automix: false,
+                },
+            );
+        }
         if playback.standby_promotions != last_standby_promotions {
             last_standby_promotions = playback.standby_promotions;
             let queue = app.state::<QueueState>();
@@ -3068,6 +3403,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
                 let scheduler = app.state::<TransitionScheduler>();
                 if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
                 if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
+                if let Ok(mut slot) = scheduler.preparing_pair.lock() { *slot = None; }
                 let refill_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = fill_radio_queue(&refill_handle).await {
@@ -3082,6 +3418,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
             let scheduler = app.state::<TransitionScheduler>();
             if let Ok(mut slot) = scheduler.active_pair.lock() { *slot = None; }
             if let Ok(mut slot) = scheduler.prepared_pair.lock() { *slot = None; }
+            if let Ok(mut slot) = scheduler.preparing_pair.lock() { *slot = None; }
             if let Err(error) = navigate_next(&app, true).await {
                 dev_log!("auto-advance on track end failed: {error}");
             }
@@ -3139,7 +3476,43 @@ async fn transition_scheduler_loop(app: AppHandle) {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
+        // Even when AutoMix is disabled, prepare the standby deck ~15s before track end
+        // so the audio engine performs a true gapless EOF handoff.
         if !playback_cfg.automix_enabled {
+            let remaining_ms = playback.duration_ms.saturating_sub(playback.position_ms);
+            let prepared = scheduler.prepared_pair.lock().ok().and_then(|p| p.clone());
+            let preparing = scheduler.preparing_pair.lock().ok().and_then(|p| p.clone());
+            if playback.duration_ms > 0
+                && remaining_ms <= 15_000
+                && prepared.as_deref() != Some(&pair)
+                && preparing.as_deref() != Some(&pair)
+            {
+                if let Ok(mut slot) = scheduler.preparing_pair.lock() {
+                    *slot = Some(pair.clone());
+                }
+                let prep_app = app.clone();
+                let prep_next = next.clone();
+                let prep_pair = pair.clone();
+                tauri::async_runtime::spawn(async move {
+                    let res = prepare_standby_entry(&prep_app, &prep_next, Some(0), 1.0).await;
+                    let sched = prep_app.state::<TransitionScheduler>();
+                    if let Ok(mut slot) = sched.preparing_pair.lock() {
+                        if slot.as_deref() == Some(&prep_pair) {
+                            *slot = None;
+                        }
+                    }
+                    match res {
+                        Ok(()) => {
+                            if let Ok(mut slot) = sched.prepared_pair.lock() {
+                                *slot = Some(prep_pair);
+                            }
+                        }
+                        Err(error) => {
+                            dev_log!("gapless standby preparation failed: {error}");
+                        }
+                    }
+                });
+            }
             continue;
         }
         let crossfade_mode = if playback_cfg.dynamic_analysis {
@@ -3166,22 +3539,63 @@ async fn transition_scheduler_loop(app: AppHandle) {
             continue;
         }
         let prepared = scheduler.prepared_pair.lock().ok().and_then(|p| p.clone());
+        let preparing = scheduler.preparing_pair.lock().ok().and_then(|p| p.clone());
         if prepared.as_deref() != Some(&pair)
+            && preparing.as_deref() != Some(&pair)
             && playback.position_ms as f64 / 1_000.0 >= (plan.transition_start - 25.0).max(0.0)
         {
-            if let Err(error) = prepare_standby_entry(&app, &next).await {
-                dev_log!("automix standby preparation failed: {error}");
-                continue;
-            }
-            if let Ok(mut slot) = scheduler.prepared_pair.lock() {
+            if let Ok(mut slot) = scheduler.preparing_pair.lock() {
                 *slot = Some(pair.clone());
             }
+            let cue_ms = if playback_cfg.dynamic_analysis && plan.incoming_cue_time > 0.05 {
+                Some((plan.incoming_cue_time * 1_000.0).round() as u64)
+            } else {
+                None
+            };
+            let playback_rate = if playback_cfg.dynamic_analysis {
+                plan.incoming_playback_rate
+            } else {
+                1.0
+            };
+            let prep_app = app.clone();
+            let prep_next = next.clone();
+            let prep_pair = pair.clone();
+            tauri::async_runtime::spawn(async move {
+                let res =
+                    prepare_standby_entry(&prep_app, &prep_next, cue_ms, playback_rate).await;
+                let sched = prep_app.state::<TransitionScheduler>();
+                if let Ok(mut slot) = sched.preparing_pair.lock() {
+                    if slot.as_deref() == Some(&prep_pair) {
+                        *slot = None;
+                    }
+                }
+                match res {
+                    Ok(()) => {
+                        if let Ok(mut slot) = sched.prepared_pair.lock() {
+                            *slot = Some(prep_pair);
+                        }
+                    }
+                    Err(error) => {
+                        dev_log!("automix standby preparation failed: {error}");
+                    }
+                }
+            });
         }
         if plan.should_start
             && playback.standby_ready
             && scheduler.prepared_pair.lock().ok().and_then(|p| p.clone()).as_deref() == Some(&pair)
         {
-            if let Err(error) = audio.trigger_crossfade(plan.to_engine_style(), plan.fade_ms().max(1) as u64) {
+            let style_override = if playback_cfg.dynamic_analysis {
+                None
+            } else {
+                Some(parse_crossfade_style(&playback_cfg.crossfade_style))
+            };
+            if let Err(error) = audio.trigger_crossfade_plan(
+                &plan,
+                style_override,
+                plan.fade_ms().max(1) as u64,
+                playback_cfg.dynamic_analysis,
+            ) {
                 dev_log!("automix trigger failed: {error}");
                 continue;
             }
@@ -3638,10 +4052,11 @@ async fn start_download(
             None,
             None,
         );
-        let stream = match resolver
+        let dl_res = resolver
             .resolve_for_quality(&candidate, dl_quality.to_audio_quality(), false, false)
-            .await
-        {
+            .await;
+        handle_monochrome_session_required(&app, &resolver);
+        let stream = match dl_res {
             Ok(s) => s,
             Err(error) => {
                 let msg = error.to_string();
@@ -4275,6 +4690,7 @@ async fn manual_upgrade_current_track(
     let resolved = resolver
         .resolve_for_quality(&candidate, target_quality, true, false)
         .await;
+    handle_monochrome_session_required(&app, &resolver);
     let res = match resolved {
         Ok(better) => {
             up_mgr.finish_probe(&cache_key, Some(better.clone()));
@@ -4291,10 +4707,18 @@ async fn manual_upgrade_current_track(
             if !still_current {
                 Ok(false)
             } else {
-                let resume_pos = audio.snapshot().position_ms.max(last_pos);
-                let start_ms = if resume_pos > 1_500 { resume_pos } else { 0 };
-                match audio.play_url_at(better.url.clone(), better.headers.clone(), start_ms) {
-                    Ok(()) => {
+                let audio_clone = (*audio).clone();
+                let swap_url = better.url.clone();
+                let swap_headers = better.headers.clone();
+                let swap_result = tokio::task::spawn_blocking(move || {
+                    audio_clone.hot_swap_url(swap_url, swap_headers)
+                })
+                .await
+                .map_err(|e| format!("hot-swap task failed: {e}"))
+                .and_then(|inner| inner);
+                match swap_result {
+                    Ok(aligned_ms) => {
+                        let resume_pos = aligned_ms.max(last_pos);
                         up_mgr.confirm_upgrade_applied(&cache_key, better.quality, target_quality);
                         record_nerd_stats_remote(&app, &better);
                         if let Some(st) = app.try_state::<ActiveStreamState>() {
@@ -4321,8 +4745,10 @@ async fn manual_upgrade_current_track(
                         Ok(true)
                     }
                     Err(err) => {
-                        up_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
-                        up_mgr.refuse(&cache_key);
+                        if !err.contains("aborted") && !err.contains("skipped") {
+                            up_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
+                            up_mgr.refuse(&cache_key);
+                        }
                         Err(err)
                     }
                 }
@@ -5217,6 +5643,8 @@ struct DiagnosticsReport {
     flac_cache: FlacCacheStats,
     output_sample_rate: u32,
     output_channels: usize,
+    event_count: usize,
+    has_crash_report: bool,
     formatted_report: String,
 }
 
@@ -5341,14 +5769,13 @@ fn import_app_backup(
     })
 }
 
-#[tauri::command]
-fn get_diagnostics_report(
-    db: State<'_, Database>,
-    providers: State<'_, ProviderState>,
-    auth: State<'_, auth_bridge::AuthBridgeState>,
-    cache: State<'_, FlacCacheManager>,
-    audio: State<'_, AudioEngine>,
-) -> Result<DiagnosticsReport, String> {
+fn build_diagnostics_report_for_app(app: &AppHandle) -> Result<DiagnosticsReport, String> {
+    let db = app.state::<Database>();
+    let providers = app.state::<ProviderState>();
+    let auth = app.state::<auth_bridge::AuthBridgeState>();
+    let cache = app.state::<FlacCacheManager>();
+    let audio = app.state::<AudioEngine>();
+
     let cfg = providers.config.read().ok().map(|c| c.clone());
     let mut providers_enabled = Vec::new();
     let mono_ready = cfg
@@ -5379,30 +5806,41 @@ fn get_diagnostics_report(
     let os = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
     let data_dir = db.data_dir().display().to_string();
     let opus_supported = is_opus_decoder_available();
-    let formatted_report = format!(
-        "Obsidian Music Desktop Diagnostics\n\
-         Version: v{app_version}\n\
-         OS / Arch: {os}\n\
-         Data Dir: {data_dir}\n\
-         Opus Decoder: {}\n\
-         Audio Output: {} Hz / {} ch\n\
-         Enabled Providers: {}\n\
-         Auth: Monochrome={} | YouTube={} | Spotify Canvas={}\n\
-         Library: {} playlists | {} history entries | {} downloads\n\
-         FLAC Cache: {} entries ({} bytes)",
-        if opus_supported { "Available" } else { "Unavailable" },
-        snap.output_sample_rate,
-        snap.output_channels,
-        if providers_enabled.is_empty() { "None".to_owned() } else { providers_enabled.join(", ") },
-        auth_status.monochrome_session_ready,
-        auth_status.youtube_logged_in,
-        auth_status.spotify_token_ready,
-        playlist_count,
-        history_count,
-        download_count,
-        flac_cache.entry_count,
-        flac_cache.total_bytes,
+    let app_settings = app
+        .try_state::<AppSettingsState>()
+        .and_then(|s| s.0.read().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let nerd_stats = app
+        .try_state::<obsidian_providers::NerdStatsState>()
+        .map(|s| s.current());
+    let dsp_session = app
+        .try_state::<DspProfilesState>()
+        .and_then(|s| s.0.read().ok().map(|g| g.session_state.clone()));
+
+    let (formatted_report, event_count, has_crash_report) = diagnostics::build_diagnostic_report(
+        &diagnostics::DiagnosticContext {
+            app_version: &app_version,
+            os: &os,
+            data_dir: db.data_dir(),
+            opus_supported,
+            streaming_quality: &app_settings.streaming_quality,
+            download_quality: &app_settings.download_quality,
+            bit_perfect: app_settings.bit_perfect,
+            provider_config: cfg.as_ref(),
+            providers_enabled: &providers_enabled,
+            monochrome_verified: auth_status.monochrome_session_ready,
+            youtube_logged_in: auth_status.youtube_logged_in,
+            spotify_ready: auth_status.spotify_token_ready,
+            playlist_count,
+            history_count,
+            download_count,
+            flac_cache: &flac_cache,
+            audio_snapshot: &snap,
+            nerd_stats: nerd_stats.as_ref(),
+            dsp_session: dsp_session.as_ref(),
+        },
     );
+
     Ok(DiagnosticsReport {
         app_version,
         os,
@@ -5416,8 +5854,54 @@ fn get_diagnostics_report(
         flac_cache,
         output_sample_rate: snap.output_sample_rate,
         output_channels: snap.output_channels,
+        event_count,
+        has_crash_report,
         formatted_report,
     })
+}
+
+#[tauri::command]
+fn get_diagnostics_report(app: AppHandle) -> Result<DiagnosticsReport, String> {
+    build_diagnostics_report_for_app(&app)
+}
+
+#[tauri::command]
+fn export_diagnostics_to_downloads(
+    app: AppHandle,
+) -> Result<diagnostics::ExportedLogResult, String> {
+    let report = build_diagnostics_report_for_app(&app)?;
+    let db = app.state::<Database>();
+    diagnostics::export_report_to_downloads(
+        &report.formatted_report,
+        db.data_dir(),
+        report.event_count,
+    )
+}
+
+#[tauri::command]
+fn share_diagnostics_log(app: AppHandle) -> Result<diagnostics::SharedLogResult, String> {
+    let report = build_diagnostics_report_for_app(&app)?;
+    let db = app.state::<Database>();
+    let exported = diagnostics::export_report_to_downloads(
+        &report.formatted_report,
+        db.data_dir(),
+        report.event_count,
+    )?;
+    let revealed_in_folder = diagnostics::reveal_file_in_folder(Path::new(&exported.path));
+    Ok(diagnostics::SharedLogResult {
+        file_name: exported.file_name,
+        path: exported.path,
+        display_location: exported.display_location,
+        event_count: exported.event_count,
+        formatted_report: report.formatted_report,
+        revealed_in_folder,
+    })
+}
+
+#[tauri::command]
+fn clear_diagnostic_logs() -> Result<(), String> {
+    diagnostics::clear_events();
+    Ok(())
 }
 
 #[tauri::command]
@@ -5712,26 +6196,26 @@ async fn refresh_youtube_account(
 }
 
 #[tauri::command]
-fn sign_out_youtube_music(
+async fn sign_out_youtube_music(
     app: tauri::AppHandle,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
-) -> auth_bridge::AuthBridgeStatus {
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
     auth.clear_youtube_session();
     auth_bridge::AuthBridgeState::clear_youtube_webview_data(&app);
     let mono = providers.config.read().ok().and_then(|c| c.monochrome_session.clone());
     let _ = auth_bridge::save_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()), &auth.export_persisted(mono.clone()));
-    auth.status(mono.is_some())
+    Ok(auth.status(mono.is_some()))
 }
 
 #[tauri::command]
-fn clear_auth_bridges(
+async fn clear_auth_bridges(
     app: tauri::AppHandle,
     auth: State<'_, auth_bridge::AuthBridgeState>,
     providers: State<'_, ProviderState>,
     db: State<'_, Database>,
-) -> auth_bridge::AuthBridgeStatus {
+) -> Result<auth_bridge::AuthBridgeStatus, String> {
     auth.clear_all();
     auth_bridge::AuthBridgeState::clear_youtube_webview_data(&app);
     auth_bridge::clear_persisted_auth(&auth_bridge::auth_state_path(db.data_dir()));
@@ -5748,7 +6232,7 @@ fn clear_auth_bridges(
             );
         }
     }
-    auth.status(false)
+    Ok(auth.status(false))
 }
 
 
@@ -5914,6 +6398,9 @@ pub fn run() {
             export_app_backup,
             import_app_backup,
             get_diagnostics_report,
+            export_diagnostics_to_downloads,
+            share_diagnostics_log,
+            clear_diagnostic_logs,
             check_github_update,
             get_sleep_timer_status,
             get_nerd_stats,
@@ -5993,6 +6480,8 @@ pub fn run() {
             toggle_repeat
         ])
         .setup(|app| {
+            obsidian_providers::set_diagnostic_log_sink(diagnostics::record_external_event);
+            obsidian_audio::set_diagnostic_log_sink(diagnostics::record_external_event);
             let opus_ok = is_opus_decoder_available();
             obsidian_providers::set_youtube_opus_enabled(opus_ok);
             dev_log!("startup: opus_decoder_available={opus_ok}");
@@ -6020,6 +6509,23 @@ pub fn run() {
                 saved_queue.entries.len()
             );
             let audio = AudioEngine::new().map_err(std::io::Error::other)?;
+            if let Some(analyzer_state) = app.try_state::<std::sync::Arc<TrackAnalyzer>>() {
+                let cb_db = db.clone();
+                let cb_audio = audio.clone();
+                let cb_analyzer = Arc::clone(&*analyzer_state);
+                audio.set_stream_complete_callback(Arc::new(move |track_id, path, cleanup| {
+                    let path_str = path.to_string_lossy().into_owned();
+                    spawn_background_analysis_with_guard(
+                        cb_db.clone(),
+                        cb_audio.clone(),
+                        Arc::clone(&cb_analyzer),
+                        track_id,
+                        path_str,
+                        false,
+                        Some(cleanup),
+                    );
+                }));
+            }
             let media = MediaControls::start(audio.clone(), app.handle().clone())
                 .map_err(std::io::Error::other)?;
             dev_log!("audio engine and Windows media controls ready");
@@ -6082,8 +6588,15 @@ pub fn run() {
                 )));
             }
             if saved_auth.monochrome_session.is_some() {
-                config.monochrome_session = saved_auth.monochrome_session.clone();
-                dev_log!("restored persisted Monochrome session from auth_state.json");
+                if auth_bridge::is_monochrome_expiry_valid(saved_auth.monochrome_expires.as_deref()) {
+                    config.monochrome_session = saved_auth.monochrome_session.clone();
+                    dev_log!("restored persisted Monochrome session from auth_state.json");
+                } else {
+                    if let Some(auth_state) = app.try_state::<auth_bridge::AuthBridgeState>() {
+                        auth_state.set_monochrome_expires(None);
+                    }
+                    dev_log!("discarded expired persisted Monochrome session from auth_state.json");
+                }
             }
             if saved_auth.manual_po_token.is_some() {
                 dev_log!("restored persisted YouTube PoToken from auth_state.json");

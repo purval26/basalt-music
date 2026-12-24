@@ -26,7 +26,11 @@ macro_rules! decoder_log {
 }
 #[cfg(not(debug_assertions))]
 macro_rules! decoder_log {
-    ($($arg:tt)*) => {{}};
+    ($($arg:tt)*) => {{
+        if false {
+            let _ = format_args!($($arg)*);
+        }
+    }};
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -39,6 +43,19 @@ pub struct TrackInfo {
 }
 
 static FFMPEG_BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Builds a `Command` for `ffmpeg` with `CREATE_NO_WINDOW` on Windows so GUI
+/// release builds never flash or open a visible console window.
+pub(crate) fn ffmpeg_command(ffmpeg: &Path) -> Command {
+    let mut cmd = Command::new(ffmpeg);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 pub(crate) fn find_ffmpeg_binary() -> Option<&'static Path> {
     FFMPEG_BINARY
@@ -64,7 +81,7 @@ pub(crate) fn find_ffmpeg_binary() -> Option<&'static Path> {
                 candidates.push(PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"));
             }
             for cand in candidates {
-                let ok = Command::new(&cand)
+                let ok = ffmpeg_command(&cand)
                     .arg("-version")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -130,7 +147,7 @@ fn spawn_ffmpeg_pcm(
     channels: usize,
     seek_ms: u64,
 ) -> Result<(Child, ChildStdout), String> {
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = ffmpeg_command(ffmpeg);
     cmd.arg("-v").arg("error").arg("-nostdin");
     if seek_ms > 0 {
         cmd.arg("-ss").arg(format!("{:.3}", seek_ms as f64 / 1_000.0));
@@ -171,7 +188,7 @@ fn spawn_ffmpeg_progressive_pcm(
     if state.is_done() {
         return spawn_ffmpeg_pcm(ffmpeg, source_path, sample_rate, channels, seek_ms);
     }
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = ffmpeg_command(ffmpeg);
     cmd.arg("-v")
         .arg("error")
         .arg("-i")

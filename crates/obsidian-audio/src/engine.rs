@@ -22,22 +22,32 @@ use rubato::{
 };
 
 use crate::{
+    automix::TransitionPlan,
+    beat_meter::RealTimeBeatMeter,
     clamp_fade_ms,
-    dsp::{DjFilterMode, DspChain, DspParameters, EqBandConfig, JadooDspSettings, LoudnessProcessor},
-    wasapi_exclusive::{AudioOutputMode, WasapiExclusiveStream},
-    equal_power_gains,
+    download::TempFileCleanup,
+    dsp::{CrossfadeRender, DspChain, DspParameters, EqBandConfig, JadooDspSettings, LoudnessProcessor},
     state::PlaybackClock,
+    wasapi_exclusive::{AudioOutputMode, WasapiExclusiveStream},
     AudioDecoder, FloatAudioProcessor, PlaybackSnapshot, PlaybackState, TrackInfo, TransitionStyle,
     INCOMING_CUE_MS,
 };
 
+pub type StreamCompleteCallback =
+    Arc<dyn Fn(String, PathBuf, Arc<TempFileCleanup>) + Send + Sync>;
+
 #[cfg(debug_assertions)]
 macro_rules! dev_log {
-    ($($arg:tt)*) => { eprintln!("[obsidian-dev][audio] {}", format_args!($($arg)*)) };
+    ($($arg:tt)*) => {{
+        eprintln!("[obsidian-dev][audio] {}", format_args!($($arg)*));
+        crate::__emit_diagnostic_log(format_args!($($arg)*));
+    }};
 }
 #[cfg(not(debug_assertions))]
 macro_rules! dev_log {
-    ($($arg:tt)*) => {};
+    ($($arg:tt)*) => {{
+        crate::__emit_diagnostic_log(format_args!($($arg)*));
+    }};
 }
 
 const DECODER_CHUNK_FRAMES: usize = 1_024;
@@ -45,15 +55,37 @@ const DECODER_CHUNK_FRAMES: usize = 1_024;
 // ~512 ms at 48 kHz stereo; seeks remain immediate because generation tags
 // cause stale queued samples to be skipped in the output callback.
 const OUTPUT_QUEUE_SAMPLES: usize = 49_152;
+/// Matches reference-android `CrossfadeEngine.HOT_SWAP_CROSSFADE_MS = 65L`.
+const HOT_SWAP_CROSSFADE_MS: u64 = 65;
+/// Decode-to-output lead compensation when aligning a hot-swap standby deck.
+const HOT_SWAP_ALIGN_LEAD_MS: u64 = 90;
+const HOT_SWAP_REALIGN_THRESHOLD_MS: u64 = 120;
+/// Matches reference-android `CrossfadeEngine` tempo matching & post-mix ease constants.
+const TEMPO_MIN_RATE: f64 = 0.90;
+const TEMPO_MAX_RATE: f64 = 1.12;
+const TEMPO_STEP_PER_BEAT: f64 = 0.0075;
+const TEMPO_EASE_DONE: f64 = 1e-4;
+const TEMPO_EASE_INTERVAL_MS: u64 = 500;
+
+fn sanitize_playback_rate(rate: f64) -> f64 {
+    if rate.is_finite() && rate > 0.0 {
+        rate.clamp(TEMPO_MIN_RATE, TEMPO_MAX_RATE)
+    } else {
+        1.0
+    }
+}
 
 fn build_resampler(
     input_rate: u32,
     output_rate: u32,
     output_channels: usize,
+    playback_rate: f64,
 ) -> Result<Option<SincFixedIn<f32>>, String> {
-    if input_rate == output_rate {
+    let rate = sanitize_playback_rate(playback_rate);
+    if input_rate == output_rate && (rate - 1.0).abs() <= TEMPO_EASE_DONE {
         return Ok(None);
     }
+    let effective_ratio = (f64::from(output_rate) / f64::from(input_rate.max(1))) / rate;
     let params = SincInterpolationParameters {
         sinc_len: 256,
         f_cutoff: 0.95,
@@ -62,7 +94,7 @@ fn build_resampler(
         window: WindowFunction::BlackmanHarris2,
     };
     SincFixedIn::<f32>::new(
-        f64::from(output_rate) / f64::from(input_rate),
+        effective_ratio,
         2.0,
         params,
         DECODER_CHUNK_FRAMES,
@@ -125,6 +157,7 @@ struct QueuedSample {
 struct StandbyDeck {
     decoder: AudioDecoder,
     resampler: Option<SincFixedIn<f32>>,
+    playback_rate: f64,
     pending: Vec<f32>,
     cursor: usize,
     processed: bool,
@@ -143,18 +176,27 @@ impl std::fmt::Debug for StandbyDeck {
             .debug_struct("StandbyDeck")
             .field("track", self.decoder.info())
             .field("cue_ms", &self.cue_ms)
+            .field("playback_rate", &self.playback_rate)
             .finish()
     }
 }
 
 impl StandbyDeck {
-    fn open(input: MediaInput, output_rate: u32, output_channels: usize) -> Result<Self, String> {
+    fn open(
+        input: MediaInput,
+        output_rate: u32,
+        output_channels: usize,
+        cue_ms_override: Option<u64>,
+        playback_rate: f64,
+    ) -> Result<Self, String> {
         let decoder = input.open()?;
         let info = decoder.info().clone();
-        let resampler = build_resampler(info.sample_rate, output_rate, output_channels)?;
+        let rate = sanitize_playback_rate(playback_rate);
+        let resampler = build_resampler(info.sample_rate, output_rate, output_channels, rate)?;
         let mut deck = Self {
             decoder,
             resampler,
+            playback_rate: rate,
             pending: Vec::new(),
             cursor: 0,
             processed: false,
@@ -166,7 +208,12 @@ impl StandbyDeck {
             output_rate,
             output_channels,
         };
-        deck.cue_ms = INCOMING_CUE_MS.min(info.duration_ms);
+        let requested_cue = cue_ms_override.unwrap_or(INCOMING_CUE_MS);
+        deck.cue_ms = if info.duration_ms > 0 {
+            requested_cue.min(info.duration_ms.saturating_sub(500))
+        } else {
+            requested_cue
+        };
         if deck.cue_ms > 0 {
             match deck.decoder.seek_to_ms(deck.cue_ms) {
                 Ok(_) => {
@@ -184,6 +231,64 @@ impl StandbyDeck {
                     deck.input_frames = 0;
                     deck.output_frames = 0;
                 }
+            }
+        }
+        // Pre-decode the first chunk on the background thread so crossfade/gapless
+        // start has zero I/O or decode stall on the audio worker thread.
+        let _ = deck.ensure_samples();
+        Ok(deck)
+    }
+
+    /// Opens an upgraded stream on a background thread and phase-aligns it to the
+    /// live active playback position before handing it off for a 65ms de-click crossfade.
+    fn open_for_hotswap(
+        input: MediaInput,
+        output_rate: u32,
+        output_channels: usize,
+        shared: &SharedState,
+    ) -> Result<Self, String> {
+        let decoder = input.open()?;
+        let info = decoder.info().clone();
+        let resampler = build_resampler(info.sample_rate, output_rate, output_channels, 1.0)?;
+        let mut deck = Self {
+            decoder,
+            resampler,
+            playback_rate: 1.0,
+            pending: Vec::new(),
+            cursor: 0,
+            processed: false,
+            cue_ms: 0,
+            played_output_frames: 0,
+            input_frames: 0,
+            output_frames: 0,
+            eof: false,
+            output_rate,
+            output_channels,
+        };
+        for attempt in 0..2 {
+            let live_pos = shared.clock.position_ms();
+            let raw_target = live_pos.saturating_add(HOT_SWAP_ALIGN_LEAD_MS);
+            let target_ms = if info.duration_ms > 2_000 {
+                raw_target.min(info.duration_ms.saturating_sub(1_000))
+            } else {
+                raw_target
+            };
+            if target_ms > 0 {
+                deck.decoder.seek_to_ms(target_ms)?;
+            }
+            deck.pending.clear();
+            deck.cursor = 0;
+            deck.processed = false;
+            deck.cue_ms = target_ms;
+            deck.played_output_frames = 0;
+            deck.input_frames = (target_ms as u128 * info.sample_rate as u128 / 1_000) as u64;
+            deck.output_frames = (target_ms as u128 * output_rate as u128 / 1_000) as u64;
+            if !deck.ensure_samples()? {
+                return Err("Hot-swap stream reached EOF before alignment".to_owned());
+            }
+            let after_live = shared.clock.position_ms().saturating_add(HOT_SWAP_ALIGN_LEAD_MS);
+            if after_live.abs_diff(target_ms) <= HOT_SWAP_REALIGN_THRESHOLD_MS || attempt == 1 {
+                break;
             }
         }
         Ok(deck)
@@ -240,6 +345,9 @@ impl StandbyDeck {
 
 struct FadeState {
     style: TransitionStyle,
+    render: CrossfadeRender,
+    is_automix: bool,
+    is_hotswap: bool,
     total_frames: u64,
     elapsed_frames: u64,
     pre_limiter_peak: f32,
@@ -262,10 +370,17 @@ struct SharedState {
     fade_style: AtomicU8,
     fade_duration_ms: AtomicU64,
     fade_requested: AtomicBool,
+    pending_render: std::sync::Mutex<Option<CrossfadeRender>>,
+    pending_fade_is_automix: AtomicBool,
+    crossfading: AtomicBool,
+    crossfade_progress_bits: AtomicU32,
+    crossfade_is_automix: AtomicBool,
     underrun_frames: AtomicU64,
     ring_full_retries: AtomicU64,
     active_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     standby_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    hotswap_stream: std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
+    stream_complete_cb: RwLock<Option<StreamCompleteCallback>>,
     standby_promotions: AtomicU64,
     track_completions: AtomicU64,
     natural_eof: AtomicBool,
@@ -286,10 +401,24 @@ enum Command {
         input: Result<MediaInput, String>,
         start_position_ms: Option<u64>,
     },
-    QueueNext(MediaInput),
+    QueueNext {
+        input: MediaInput,
+        cue_ms: Option<u64>,
+        playback_rate: f64,
+    },
     QueueNextReady {
         generation: u32,
         result: Result<StandbyDeck, String>,
+    },
+    HotSwap {
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+        reply: mpsc::SyncSender<Result<u64, String>>,
+    },
+    HotSwapReady {
+        generation: u32,
+        result: Result<StandbyDeck, String>,
+        reply: mpsc::SyncSender<Result<u64, String>>,
     },
     ReconfigureOutput {
         sample_rate: u32,
@@ -312,6 +441,7 @@ enum MediaInput {
         url: String,
         headers: std::collections::HashMap<String, String>,
         start_position_ms: Option<u64>,
+        track_id: Option<String>,
     },
 }
 impl std::fmt::Debug for MediaInput {
@@ -327,6 +457,7 @@ impl std::fmt::Debug for MediaInput {
                 url,
                 headers,
                 start_position_ms,
+                track_id,
             } => {
                 let safe_url = url.split('?').next().unwrap_or("remote stream");
                 formatter
@@ -334,16 +465,20 @@ impl std::fmt::Debug for MediaInput {
                     .field("endpoint", &safe_url)
                     .field("header_names", &headers.keys().collect::<Vec<_>>())
                     .field("start_position_ms", start_position_ms)
+                    .field("track_id", track_id)
                     .finish()
             }
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn spawn_progressive_remote_download(
     slot: &std::sync::Mutex<Option<Arc<crate::download::ProgressiveState>>>,
     prefix: &str,
     url: String,
     headers: std::collections::HashMap<String, String>,
+    track_id: Option<String>,
+    complete_cb: Option<StreamCompleteCallback>,
     on_ready: impl FnOnce(Result<MediaInput, String>) + Send + 'static,
     on_error_after_ready: impl FnOnce(String) + Send + 'static,
 ) -> Result<(), String> {
@@ -365,7 +500,7 @@ fn spawn_progressive_remote_download(
             prev.cancel();
         }
     }
-    let _cleanup = state.cleanup();
+    let cleanup = state.cleanup();
     let thread_state = Arc::clone(&state);
     thread::Builder::new()
         .name(format!("obsidian-{prefix}-stream"))
@@ -378,7 +513,7 @@ fn spawn_progressive_remote_download(
                 &url,
                 &headers,
                 &path,
-                thread_state,
+                Arc::clone(&thread_state),
                 |written, total| {
                     sent_ready = true;
                     dev_log!(
@@ -394,7 +529,14 @@ fn spawn_progressive_remote_download(
                 },
             );
             match result {
-                Ok(bytes) => dev_log!("remote progressive stream complete: bytes={bytes}"),
+                Ok(bytes) => {
+                    dev_log!("remote progressive stream complete: bytes={bytes}");
+                    if !thread_state.is_cancelled() {
+                        if let (Some(tid), Some(cb)) = (track_id, complete_cb) {
+                            cb(tid, path.clone(), Arc::clone(&cleanup));
+                        }
+                    }
+                }
                 Err(error) => {
                     if !sent_ready {
                         if let Some(cb) = ready_cb.take() {
@@ -405,7 +547,7 @@ fn spawn_progressive_remote_download(
                     }
                 }
             }
-            drop(_cleanup);
+            drop(cleanup);
         })
         .map_err(|error| format!("Unable to start remote stream: {error}"))?;
     Ok(())
@@ -467,10 +609,17 @@ impl AudioEngine {
             fade_style: AtomicU8::new(TransitionStyle::EqualPower as u8),
             fade_duration_ms: AtomicU64::new(6_000),
             fade_requested: AtomicBool::new(false),
+            pending_render: std::sync::Mutex::new(None),
+            pending_fade_is_automix: AtomicBool::new(false),
+            crossfading: AtomicBool::new(false),
+            crossfade_progress_bits: AtomicU32::new(0.0f32.to_bits()),
+            crossfade_is_automix: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             ring_full_retries: AtomicU64::new(0),
             active_stream: std::sync::Mutex::new(None),
             standby_stream: std::sync::Mutex::new(None),
+            hotswap_stream: std::sync::Mutex::new(None),
+            stream_complete_cb: RwLock::new(None),
             standby_promotions: AtomicU64::new(0),
             track_completions: AtomicU64::new(0),
             natural_eof: AtomicBool::new(false),
@@ -555,9 +704,12 @@ impl AudioEngine {
                      shared: Arc<SharedState>|
                      -> Result<(ActiveOutputStream, u32, usize), String> {
                         let cb_shared = Arc::clone(&shared);
+                        let mut meter = RealTimeBeatMeter::new(
+                            cb_shared.output_sample_rate.load(Ordering::Relaxed),
+                        );
                         let stream = WasapiExclusiveStream::start(move |output: &mut [f32]| {
                             if let Ok(mut guard) = consumer.try_lock() {
-                                fill_output(output, &mut *guard, &cb_shared);
+                                fill_output(output, &mut *guard, &cb_shared, &mut meter);
                             } else {
                                 output.fill(0.0);
                             }
@@ -658,6 +810,12 @@ impl AudioEngine {
         Ok(Self { commands, output_control, shared })
     }
 
+    pub fn set_stream_complete_callback(&self, cb: StreamCompleteCallback) {
+        if let Ok(mut guard) = self.shared.stream_complete_cb.write() {
+            *guard = Some(cb);
+        }
+    }
+
     pub fn play_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
         self.send(Command::Play(MediaInput::Local(path.into())))
     }
@@ -667,7 +825,7 @@ impl AudioEngine {
         url: String,
         headers: std::collections::HashMap<String, String>,
     ) -> Result<(), String> {
-        self.play_url_at(url, headers, 0)
+        self.play_url_for_track(url, headers, 0, None)
     }
 
     pub fn play_url_at(
@@ -676,40 +834,152 @@ impl AudioEngine {
         headers: std::collections::HashMap<String, String>,
         start_position_ms: u64,
     ) -> Result<(), String> {
+        self.play_url_for_track(url, headers, start_position_ms, None)
+    }
+
+    pub fn play_url_for_track(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+        start_position_ms: u64,
+        track_id: Option<String>,
+    ) -> Result<(), String> {
         self.send(Command::Play(MediaInput::Remote {
             url,
             headers,
             start_position_ms: (start_position_ms > 0).then_some(start_position_ms),
+            track_id,
         }))
     }
 
     pub fn queue_next_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
-        self.send(Command::QueueNext(MediaInput::Local(path.into())))
+        self.queue_next_file_with_plan(path, None, 1.0)
+    }
+    pub fn queue_next_file_at(
+        &self,
+        path: impl Into<PathBuf>,
+        cue_ms: Option<u64>,
+    ) -> Result<(), String> {
+        self.queue_next_file_with_plan(path, cue_ms, 1.0)
+    }
+    pub fn queue_next_file_with_plan(
+        &self,
+        path: impl Into<PathBuf>,
+        cue_ms: Option<u64>,
+        playback_rate: f64,
+    ) -> Result<(), String> {
+        self.send(Command::QueueNext {
+            input: MediaInput::Local(path.into()),
+            cue_ms,
+            playback_rate,
+        })
     }
     pub fn queue_next_url(
         &self,
         url: String,
         headers: std::collections::HashMap<String, String>,
     ) -> Result<(), String> {
-        self.send(Command::QueueNext(MediaInput::Remote {
-            url,
-            headers,
-            start_position_ms: None,
-        }))
+        self.queue_next_url_with_plan(url, headers, None, 1.0, None)
+    }
+    pub fn queue_next_url_at(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+        cue_ms: Option<u64>,
+    ) -> Result<(), String> {
+        self.queue_next_url_with_plan(url, headers, cue_ms, 1.0, None)
+    }
+    pub fn queue_next_url_with_plan(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+        cue_ms: Option<u64>,
+        playback_rate: f64,
+        track_id: Option<String>,
+    ) -> Result<(), String> {
+        self.send(Command::QueueNext {
+            input: MediaInput::Remote {
+                url,
+                headers,
+                start_position_ms: None,
+                track_id,
+            },
+            cue_ms,
+            playback_rate,
+        })
+    }
+
+    /// Seamlessly upgrades the currently playing stream in the background:
+    /// buffers and phase-aligns the new stream on a standby decoder, then executes
+    /// a crisp 65 ms equal-power de-click crossfade without interrupting playback.
+    pub fn hot_swap_url(
+        &self,
+        url: String,
+        headers: std::collections::HashMap<String, String>,
+    ) -> Result<u64, String> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.send(Command::HotSwap { url, headers, reply })?;
+        rx.recv_timeout(Duration::from_secs(25))
+            .map_err(|_| "Hot-swap timed out waiting for upgraded stream".to_owned())?
     }
     pub fn trigger_crossfade(
         &self,
         style: TransitionStyle,
         duration_ms: u64,
     ) -> Result<(), String> {
+        let clamped_ms = clamp_fade_ms(duration_ms, true);
+        if let Ok(mut guard) = self.shared.pending_render.lock() {
+            *guard = Some(CrossfadeRender::simple(style));
+        }
+        self.shared
+            .pending_fade_is_automix
+            .store(false, Ordering::Relaxed);
         self.shared.fade_style.store(style as u8, Ordering::Relaxed);
         self.shared
             .fade_duration_ms
-            .store(clamp_fade_ms(duration_ms, true), Ordering::Relaxed);
+            .store(clamped_ms, Ordering::Relaxed);
+        self.shared.fade_requested.store(true, Ordering::Release);
+        dev_log!("crossfade requested: style={style:?} duration_ms={clamped_ms}");
+        Ok(())
+    }
+
+    pub fn trigger_crossfade_plan(
+        &self,
+        plan: &TransitionPlan,
+        style_override: Option<TransitionStyle>,
+        duration_ms: u64,
+        is_automix: bool,
+    ) -> Result<(), String> {
+        let clamped_ms = clamp_fade_ms(duration_ms, true);
+        let render = CrossfadeRender::from_plan(plan, style_override, is_automix);
+        let fallback_style = style_override.unwrap_or_else(|| match render.style {
+            crate::automix::PlannedTransitionStyle::Gapless => TransitionStyle::Gapless,
+            crate::automix::PlannedTransitionStyle::DjFilter => match render.filter_variant {
+                crate::automix::FilterTransitionVariant::BassHandoff => {
+                    TransitionStyle::DjBassHandoff
+                }
+                _ => TransitionStyle::DjSweep,
+            },
+            _ => TransitionStyle::EqualPower,
+        });
+        if let Ok(mut guard) = self.shared.pending_render.lock() {
+            *guard = Some(render);
+        }
+        self.shared
+            .pending_fade_is_automix
+            .store(is_automix, Ordering::Relaxed);
+        self.shared
+            .fade_style
+            .store(fallback_style as u8, Ordering::Relaxed);
+        self.shared
+            .fade_duration_ms
+            .store(clamped_ms, Ordering::Relaxed);
         self.shared.fade_requested.store(true, Ordering::Release);
         dev_log!(
-            "crossfade requested: style={style:?} duration_ms={}",
-            clamp_fade_ms(duration_ms, true)
+            "crossfade plan requested: style={:?} bass_swap={} vocal_overlap={:.2} duration_ms={clamped_ms} automix={is_automix}",
+            render.style,
+            render.bass_swap,
+            render.vocal_overlap
         );
         Ok(())
     }
@@ -824,6 +1094,9 @@ impl AudioEngine {
             self.shared.standby_promotions.load(Ordering::Acquire),
             self.shared.standby_ready.load(Ordering::Acquire),
             self.shared.track_completions.load(Ordering::Acquire),
+            self.shared.crossfading.load(Ordering::Acquire),
+            f32::from_bits(self.shared.crossfade_progress_bits.load(Ordering::Acquire)),
+            self.shared.crossfade_is_automix.load(Ordering::Acquire),
         )
     }
 
@@ -857,12 +1130,13 @@ fn build_shared_output_stream<T>(
 where
     T: SizedSample + Sample + FromSample<f32>,
 {
+    let mut meter = RealTimeBeatMeter::new(config.sample_rate.0);
     device
         .build_output_stream(
             &config,
             move |output: &mut [T], _| {
                 if let Ok(mut guard) = consumer.try_lock() {
-                    fill_output(output, &mut *guard, &shared);
+                    fill_output(output, &mut *guard, &shared, &mut meter);
                 } else {
                     for sample in output.iter_mut() {
                         *sample = T::from_sample(0.0f32);
@@ -879,10 +1153,13 @@ fn fill_output<T>(
     output: &mut [T],
     consumer: &mut impl Consumer<Item = QueuedSample>,
     shared: &SharedState,
+    meter: &mut RealTimeBeatMeter,
 ) where
     T: Sample + FromSample<f32>,
 {
     let channels = shared.output_channels.load(Ordering::Relaxed).max(1);
+    let inv_ch = 1.0 / (channels as f32);
+    meter.set_sample_rate(shared.output_sample_rate.load(Ordering::Relaxed));
     let generation = shared.generation.load(Ordering::Acquire);
     let volume = f32::from_bits(shared.volume_bits.load(Ordering::Acquire));
     let playing = shared.clock.state() == PlaybackState::Playing;
@@ -891,12 +1168,13 @@ fn fill_output<T>(
     for frame in output.chunks_mut(channels) {
         let mut frame_has_audio = false;
         let mut frame_underrun = false;
+        let mut raw_mono = 0.0f32;
         for sample in frame {
-            let value = if playing {
+            let raw = if playing {
                 match pop_current_sample(consumer, generation) {
                     Some(value) => {
                         frame_has_audio = true;
-                        value * volume
+                        value
                     }
                     None => {
                         frame_underrun = true;
@@ -906,14 +1184,23 @@ fn fill_output<T>(
             } else {
                 0.0
             };
+            raw_mono += if raw.is_finite() { raw } else { 0.0 };
+            let value = raw * volume;
             *sample = T::from_sample(if value.is_finite() { value } else { 0.0 });
         }
+        meter.push_sample(raw_mono * inv_ch);
         if frame_has_audio {
             rendered_frames += 1;
         } else if frame_underrun && !shared.producer_done.load(Ordering::Acquire) {
             shared.underrun_frames.fetch_add(1, Ordering::Relaxed);
         }
     }
+
+    let (rms, bass, mid, beat) = meter.levels();
+    shared.meter_rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+    shared.meter_bass_bits.store(bass.to_bits(), Ordering::Relaxed);
+    shared.meter_mid_bits.store(mid.to_bits(), Ordering::Relaxed);
+    shared.meter_beat_bits.store(beat.to_bits(), Ordering::Relaxed);
 
     shared.clock.advance_output_frames(rendered_frames);
     if playing && shared.producer_done.load(Ordering::Acquire) && consumer.is_empty() {
@@ -951,6 +1238,8 @@ fn run_decode_worker(
     let mut output_channels = shared.output_channels.load(Ordering::Acquire);
     let mut decoder: Option<AudioDecoder> = None;
     let mut resampler: Option<SincFixedIn<f32>> = None;
+    let mut active_playback_rate: f64 = 1.0;
+    let mut last_tempo_ease_frame: u64 = 0;
     let mut pending = Vec::<f32>::new();
     let mut pending_cursor = 0usize;
     let mut eof = false;
@@ -964,9 +1253,6 @@ fn run_decode_worker(
     let mut standby: Option<StandbyDeck> = None;
     let mut standby_dsp: Option<DspChain> = None;
     let mut fade: Option<FadeState> = None;
-    let mut meter_lp: f32 = 0.0;
-    let mut meter_bass_avg: f32 = 0.0;
-    let mut meter_beat: f32 = 0.0;
     let mut channels = output_channels.max(1);
     let mut frame_buf = vec![0.0f32; channels];
     let mut queued_buf = vec![
@@ -984,14 +1270,31 @@ fn run_decode_worker(
         {
             let style = TransitionStyle::from_u8(shared.fade_style.load(Ordering::Relaxed));
             let duration_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
-            dev_log!("crossfade started: style={style:?} duration_ms={duration_ms} cue_ms={INCOMING_CUE_MS}");
+            let is_automix = shared.pending_fade_is_automix.load(Ordering::Acquire);
+            let render = shared
+                .pending_render
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or_else(|| CrossfadeRender::simple(style));
+            let cue_ms = standby.as_ref().map(|d| d.cue_ms).unwrap_or(INCOMING_CUE_MS);
+            dev_log!(
+                "crossfade started: style={style:?} render_style={:?} duration_ms={duration_ms} cue_ms={cue_ms} automix={is_automix}",
+                render.style
+            );
             let frames = if style == TransitionStyle::Gapless {
                 1
             } else {
                 (duration_ms as u128 * output_sample_rate as u128 / 1_000).max(1) as u64
             };
+            shared.crossfading.store(true, Ordering::Release);
+            shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+            shared.crossfade_is_automix.store(is_automix, Ordering::Release);
             fade = Some(FadeState {
                 style,
+                render,
+                is_automix,
+                is_hotswap: false,
                 total_frames: frames,
                 elapsed_frames: 0,
                 pre_limiter_peak: 0.0,
@@ -1020,6 +1323,7 @@ fn run_decode_worker(
                     &mut fade,
                     &mut decoder,
                     &mut resampler,
+                    &mut active_playback_rate,
                     &mut processors,
                     &mut pending,
                     &mut pending_cursor,
@@ -1059,6 +1363,7 @@ fn run_decode_worker(
                         &mut fade,
                         &mut decoder,
                         &mut resampler,
+                        &mut active_playback_rate,
                         &mut processors,
                         &mut pending,
                         &mut pending_cursor,
@@ -1101,27 +1406,33 @@ fn run_decode_worker(
                             as f32
                             / current_fade.total_frames.max(1) as f32)
                             .clamp(0.0, 1.0);
-                        let (g_out, g_in) = if current_fade.style == TransitionStyle::Gapless {
-                            (0.0, 1.0)
-                        } else {
-                            equal_power_gains(progress)
-                        };
+                        let frame_params = current_fade.render.evaluate(progress);
+                        let g_out = frame_params.outgoing_gain;
+                        let g_in = frame_params.incoming_gain;
                         mix_loudness.set_crossfade_gains(g_out, g_in);
-                        let mode = match current_fade.style {
-                            TransitionStyle::DjSweep => DjFilterMode::Sweep,
-                            TransitionStyle::DjBassHandoff => DjFilterMode::BassHandoff,
-                            // Echo ride is disabled to match Android (avoids repeating outgoing lyrics).
-                            TransitionStyle::DjEchoRide | _ => DjFilterMode::Off,
-                        };
                         if current_fade.elapsed_frames % 64 == 0 {
-                            dsp.set_transition(mode, progress, false);
+                            dsp.set_transition_cutoffs(
+                                frame_params.outgoing_lp_hz,
+                                frame_params.outgoing_hp_hz,
+                            );
                             if let Some(next_dsp) = standby_dsp.as_mut() {
-                                next_dsp.set_transition(mode, progress, true);
+                                next_dsp.set_transition_cutoffs(
+                                    frame_params.incoming_lp_hz,
+                                    frame_params.incoming_hp_hz,
+                                );
+                            }
+                            if !current_fade.is_hotswap {
+                                shared
+                                    .crossfade_progress_bits
+                                    .store(progress.to_bits(), Ordering::Relaxed);
                             }
                         }
                         if !next.processed {
                             if let Some(next_dsp) = standby_dsp.as_mut() {
-                                next_dsp.set_transition(mode, progress, true);
+                                next_dsp.set_transition_cutoffs(
+                                    frame_params.incoming_lp_hz,
+                                    frame_params.incoming_hp_hz,
+                                );
                                 next_dsp.sync_parameters(&dsp_parameters);
                                 next_dsp.process(&mut next.pending);
                             }
@@ -1192,11 +1503,26 @@ fn run_decode_worker(
                     let position = next.position_ms();
                     decoder = Some(next.decoder);
                     resampler = next.resampler;
+                    active_playback_rate = next.playback_rate;
+                    last_tempo_ease_frame = next.output_frames;
                     pending = next.pending;
                     pending_cursor = next.cursor;
                     input_frames_total = next.input_frames;
                     output_frames_total = next.output_frames;
                     eof = next.eof;
+                    // Promote the incoming progressive stream handle into active_stream
+                    // so the replaced lower-quality or outgoing stream cancels immediately.
+                    let promoted_stream = if done_fade.is_hotswap {
+                        shared.hotswap_stream.lock().ok().and_then(|mut s| s.take())
+                    } else {
+                        shared.standby_stream.lock().ok().and_then(|mut s| s.take())
+                    };
+                    if let Ok(mut active_slot) = shared.active_stream.lock() {
+                        if let Some(old_stream) = active_slot.take() {
+                            old_stream.cancel();
+                        }
+                        *active_slot = promoted_stream;
+                    }
                     for processor in processors.iter_mut() {
                         processor.reset();
                         processor.prepare(output_sample_rate, output_channels);
@@ -1208,21 +1534,33 @@ fn run_decode_worker(
                         dsp.prepare(output_sample_rate, output_channels);
                         dsp.sync_parameters(&dsp_parameters);
                     }
-                    dsp.set_transition(DjFilterMode::Off, 1.0, true);
+                    dsp.open_transition();
                     if let Ok(mut slot) = shared.track.write() {
                         *slot = Some(track.clone());
                     }
                     shared.clock.begin(track.duration_ms);
                     shared.clock.seek(position);
-                    dev_log!(
-                        "crossfade completed: style={:?} position_ms={position} elapsed_ms={} underrun_frames={underruns} ring_full_retries={ring_full} pre_limiter_peak={:.4} min_limiter_gain={:.4}",
-                        done_fade.style,
-                        done_fade.started_at.elapsed().as_millis(),
-                        done_fade.pre_limiter_peak,
-                        done_fade.min_limiter_gain
-                    );
+                    if done_fade.is_hotswap {
+                        dev_log!(
+                            "hotswap de-click crossfade completed: position_ms={position} elapsed_ms={} underrun_frames={underruns}",
+                            done_fade.started_at.elapsed().as_millis()
+                        );
+                    } else {
+                        dev_log!(
+                            "crossfade completed: style={:?} automix={} rate={:.4} position_ms={position} elapsed_ms={} underrun_frames={underruns} ring_full_retries={ring_full} pre_limiter_peak={:.4} min_limiter_gain={:.4}",
+                            done_fade.style,
+                            done_fade.is_automix,
+                            active_playback_rate,
+                            done_fade.started_at.elapsed().as_millis(),
+                            done_fade.pre_limiter_peak,
+                            done_fade.min_limiter_gain
+                        );
+                    }
                 }
                 mix_loudness.set_headroom_trim(1.0);
+                shared.crossfading.store(false, Ordering::Release);
+                shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+                shared.crossfade_is_automix.store(false, Ordering::Release);
                 shared.fade_requested.store(false, Ordering::Release);
             }
             if pending_cursor + channels > pending.len() {
@@ -1247,11 +1585,21 @@ fn run_decode_worker(
                     );
                     decoder = Some(next.decoder);
                     resampler = next.resampler;
+                    active_playback_rate = next.playback_rate;
+                    last_tempo_ease_frame = next.output_frames;
                     pending = next.pending;
                     pending_cursor = next.cursor;
                     input_frames_total = next.input_frames;
                     output_frames_total = next.output_frames;
                     eof = next.eof;
+                    let promoted_stream =
+                        shared.standby_stream.lock().ok().and_then(|mut s| s.take());
+                    if let Ok(mut active_slot) = shared.active_stream.lock() {
+                        if let Some(old_stream) = active_slot.take() {
+                            old_stream.cancel();
+                        }
+                        *active_slot = promoted_stream;
+                    }
                     for processor in processors.iter_mut() {
                         processor.reset();
                         processor.prepare(output_sample_rate, output_channels);
@@ -1263,7 +1611,7 @@ fn run_decode_worker(
                         dsp.prepare(output_sample_rate, output_channels);
                         dsp.sync_parameters(&dsp_parameters);
                     }
-                    dsp.set_transition(DjFilterMode::Off, 1.0, true);
+                    dsp.open_transition();
                     if let Ok(mut slot) = shared.track.write() {
                         *slot = Some(track.clone());
                     }
@@ -1283,6 +1631,37 @@ fn run_decode_worker(
                 let source_rate = active_decoder.info().sample_rate.max(1);
                 let source_frames = samples.len() / input_channels.max(1);
                 input_frames_total = input_frames_total.saturating_add(source_frames as u64);
+                // Smooth post-mix tempo ease back to 1.0x (matches CrossfadeEngine TEMPO_STEP_PER_BEAT).
+                if fade.is_none() && (active_playback_rate - 1.0).abs() > TEMPO_EASE_DONE {
+                    let ease_step_frames =
+                        (u64::from(output_sample_rate) * TEMPO_EASE_INTERVAL_MS / 1_000).max(1);
+                    if output_frames_total.saturating_sub(last_tempo_ease_frame) >= ease_step_frames
+                    {
+                        last_tempo_ease_frame = output_frames_total;
+                        let delta = 1.0 - active_playback_rate;
+                        if delta.abs() <= TEMPO_STEP_PER_BEAT {
+                            active_playback_rate = 1.0;
+                        } else {
+                            active_playback_rate += delta.signum() * TEMPO_STEP_PER_BEAT;
+                        }
+                        if (active_playback_rate - 1.0).abs() <= TEMPO_EASE_DONE {
+                            active_playback_rate = 1.0;
+                            if source_rate == output_sample_rate {
+                                resampler = None;
+                            } else if let Some(r) = resampler.as_mut() {
+                                let base_ratio =
+                                    f64::from(output_sample_rate) / f64::from(source_rate);
+                                let _ = r.set_resample_ratio(base_ratio, true);
+                            }
+                            dev_log!("post-mix tempo ease completed (settled at 1.0000x)");
+                        } else if let Some(r) = resampler.as_mut() {
+                            let target_ratio = (f64::from(output_sample_rate)
+                                / f64::from(source_rate))
+                                / active_playback_rate;
+                            let _ = r.set_resample_ratio(target_ratio, true);
+                        }
+                    }
+                }
                 if fade.is_none() && shared.skip_silence.load(Ordering::Acquire) {
                     let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
                     if peak < 0.004 {
@@ -1333,44 +1712,6 @@ fn run_decode_worker(
                 }
                 dsp.sync_parameters(&dsp_parameters);
                 dsp.process(&mut pending);
-                if !pending.is_empty() && channels > 0 {
-                    let frames = pending.len() / channels;
-                    if frames > 0 {
-                        let sr = output_sample_rate.max(8_000) as f32;
-                        let lp_alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / sr).exp();
-                        let mut sum_sq = 0.0f32;
-                        let mut bass_sq = 0.0f32;
-                        let mut mid_sq = 0.0f32;
-                        let inv_ch = 1.0 / (channels as f32);
-                        for f in 0..frames {
-                            let base = f * channels;
-                            let mut mono = 0.0f32;
-                            for c in 0..channels {
-                                mono += pending[base + c];
-                            }
-                            mono *= inv_ch;
-                            meter_lp += lp_alpha * (mono - meter_lp);
-                            let mid = mono - meter_lp;
-                            sum_sq += mono * mono;
-                            bass_sq += meter_lp * meter_lp;
-                            mid_sq += mid * mid;
-                        }
-                        let inv_f = 1.0 / (frames as f32);
-                        let rms = (sum_sq * inv_f).sqrt().clamp(0.0, 1.0);
-                        let bass = ((bass_sq * inv_f).sqrt() * 2.1).clamp(0.0, 1.0);
-                        let mid_val = ((mid_sq * inv_f).sqrt() * 2.4).clamp(0.0, 1.0);
-                        meter_bass_avg += 0.08 * (bass - meter_bass_avg);
-                        if bass > meter_bass_avg * 1.24 + 0.045 && bass > 0.08 {
-                            meter_beat = ((bass - meter_bass_avg) * 2.6).clamp(0.55, 1.0);
-                        } else {
-                            meter_beat *= 0.84;
-                        }
-                        shared.meter_rms_bits.store((rms * 1.8).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-                        shared.meter_bass_bits.store(bass.to_bits(), Ordering::Relaxed);
-                        shared.meter_mid_bits.store(mid_val.to_bits(), Ordering::Relaxed);
-                        shared.meter_beat_bits.store(meter_beat.to_bits(), Ordering::Relaxed);
-                    }
-                }
             }
             Err(error) => {
                 dev_log!("active decoder failed: {error}");
@@ -1397,6 +1738,7 @@ fn open_active_deck(
     fade: &mut Option<FadeState>,
     decoder: &mut Option<AudioDecoder>,
     resampler: &mut Option<SincFixedIn<f32>>,
+    active_playback_rate: &mut f64,
     processors: &mut [Box<dyn FloatAudioProcessor>],
     pending: &mut Vec<f32>,
     pending_cursor: &mut usize,
@@ -1408,9 +1750,13 @@ fn open_active_deck(
     dev_log!("opening active deck");
     shared.fade_requested.store(false, Ordering::Release);
     shared.standby_ready.store(false, Ordering::Release);
+    shared.crossfading.store(false, Ordering::Release);
+    shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+    shared.crossfade_is_automix.store(false, Ordering::Release);
     *standby = None;
     *standby_dsp = None;
     *fade = None;
+    *active_playback_rate = 1.0;
     *generation = shared
         .generation
         .fetch_add(1, Ordering::AcqRel)
@@ -1440,7 +1786,7 @@ fn open_active_deck(
         track.channels,
         track.duration_ms
     );
-    *resampler = build_resampler(track.sample_rate, output_sample_rate, output_channels)?;
+    *resampler = build_resampler(track.sample_rate, output_sample_rate, output_channels, 1.0)?;
     for processor in processors.iter_mut() {
         processor.reset();
         processor.prepare(output_sample_rate, output_channels);
@@ -1468,7 +1814,7 @@ fn open_active_deck(
 #[allow(clippy::too_many_arguments)]
 fn apply_command(
     command: Command,
-    shared: &SharedState,
+    shared: &Arc<SharedState>,
     worker_commands: &Sender<Command>,
     output_sample_rate: &mut u32,
     output_channels: &mut usize,
@@ -1482,6 +1828,7 @@ fn apply_command(
     fade: &mut Option<FadeState>,
     decoder: &mut Option<AudioDecoder>,
     resampler: &mut Option<SincFixedIn<f32>>,
+    active_playback_rate: &mut f64,
     processors: &mut [Box<dyn FloatAudioProcessor>],
     pending: &mut Vec<f32>,
     pending_cursor: &mut usize,
@@ -1533,6 +1880,9 @@ fn apply_command(
             );
             shared.fade_requested.store(false, Ordering::Release);
             shared.standby_ready.store(false, Ordering::Release);
+            shared.crossfading.store(false, Ordering::Release);
+            shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+            shared.crossfade_is_automix.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
@@ -1547,7 +1897,12 @@ fn apply_command(
             }
             if let Some(active) = decoder.as_ref() {
                 let sr = active.info().sample_rate;
-                *resampler = build_resampler(sr, *output_sample_rate, *output_channels)?;
+                *resampler = build_resampler(
+                    sr,
+                    *output_sample_rate,
+                    *output_channels,
+                    *active_playback_rate,
+                )?;
                 *output_frames_total = ((shared.clock.position_ms() as u128
                     * u128::from(*output_sample_rate))
                     / 1_000) as u64;
@@ -1557,17 +1912,27 @@ fn apply_command(
             url,
             headers,
             start_position_ms,
+            track_id,
         }) => {
             if let Ok(mut slot) = shared.standby_stream.lock() {
                 if let Some(prev) = slot.take() {
                     prev.cancel();
                 }
             }
+            if let Ok(mut slot) = shared.hotswap_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
             shared.fade_requested.store(false, Ordering::Release);
             shared.standby_ready.store(false, Ordering::Release);
+            shared.crossfading.store(false, Ordering::Release);
+            shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+            shared.crossfade_is_automix.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
+            *active_playback_rate = 1.0;
             // Silence and detach the outgoing deck immediately while the new remote
             // track buffers so it cannot glitch or hit EOF during download.
             reset_pending(pending, pending_cursor);
@@ -1585,11 +1950,18 @@ fn apply_command(
             shared.producer_done.store(true, Ordering::Release);
             let expected_gen = *generation;
             let commands = worker_commands.clone();
+            let complete_cb = shared
+                .stream_complete_cb
+                .read()
+                .ok()
+                .and_then(|g| g.clone());
             spawn_progressive_remote_download(
                 &shared.active_stream,
                 "stream",
                 url,
                 headers,
+                track_id,
+                complete_cb,
                 move |res| {
                     if let Err(error) = commands.send(Command::PlayReady {
                         generation: expected_gen,
@@ -1627,6 +1999,7 @@ fn apply_command(
                 fade,
                 decoder,
                 resampler,
+                active_playback_rate,
                 processors,
                 pending,
                 pending_cursor,
@@ -1647,6 +2020,11 @@ fn apply_command(
                     prev.cancel();
                 }
             }
+            if let Ok(mut slot) = shared.hotswap_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
             open_active_deck(
                 input,
                 None,
@@ -1659,6 +2037,7 @@ fn apply_command(
                 fade,
                 decoder,
                 resampler,
+                active_playback_rate,
                 processors,
                 pending,
                 pending_cursor,
@@ -1668,20 +2047,38 @@ fn apply_command(
                 generation,
             )?;
         }
-        Command::QueueNext(MediaInput::Remote { url, headers, .. }) => {
+        Command::QueueNext {
+            input:
+                MediaInput::Remote {
+                    url,
+                    headers,
+                    track_id,
+                    ..
+                },
+            cue_ms,
+            playback_rate,
+        } => {
             shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
             let standby_sr = *output_sample_rate;
             let standby_ch = *output_channels;
+            let complete_cb = shared
+                .stream_complete_cb
+                .read()
+                .ok()
+                .and_then(|g| g.clone());
             spawn_progressive_remote_download(
                 &shared.standby_stream,
                 "standby",
                 url,
                 headers,
+                track_id,
+                complete_cb,
                 move |res| {
-                    let result =
-                        res.and_then(|ready| StandbyDeck::open(ready, standby_sr, standby_ch));
+                    let result = res.and_then(|ready| {
+                        StandbyDeck::open(ready, standby_sr, standby_ch, cue_ms, playback_rate)
+                    });
                     if let Err(error) = commands.send(Command::QueueNextReady {
                         generation: expected_gen,
                         result,
@@ -1691,9 +2088,15 @@ fn apply_command(
                 },
                 |error| dev_log!("remote standby progressive stream ended: {error}"),
             )?;
-            dev_log!("remote standby progressive prefetch started in background");
+            dev_log!(
+                "remote standby progressive prefetch started in background (cue_ms={cue_ms:?}, rate={playback_rate:.4})"
+            );
         }
-        Command::QueueNext(input) => {
+        Command::QueueNext {
+            input,
+            cue_ms,
+            playback_rate,
+        } => {
             shared.standby_ready.store(false, Ordering::Release);
             let commands = worker_commands.clone();
             let expected_gen = *generation;
@@ -1702,7 +2105,8 @@ fn apply_command(
             thread::Builder::new()
                 .name("obsidian-standby-prepare".into())
                 .spawn(move || {
-                    let result = StandbyDeck::open(input, standby_sr, standby_ch);
+                    let result =
+                        StandbyDeck::open(input, standby_sr, standby_ch, cue_ms, playback_rate);
                     if let Err(error) = commands.send(Command::QueueNextReady {
                         generation: expected_gen,
                         result,
@@ -1711,7 +2115,112 @@ fn apply_command(
                     }
                 })
                 .map_err(|error| format!("Unable to prepare standby deck: {error}"))?;
-            dev_log!("local standby open started in background");
+            dev_log!(
+                "local standby open started in background (cue_ms={cue_ms:?}, rate={playback_rate:.4})"
+            );
+        }
+        Command::HotSwap { url, headers, reply } => {
+            if decoder.is_none() || fade.is_some() {
+                let _ = reply.send(Err(
+                    "Hot-swap skipped: no active deck or transition in progress".to_owned(),
+                ));
+                return Ok(());
+            }
+            let commands = worker_commands.clone();
+            let expected_gen = *generation;
+            let hotswap_sr = *output_sample_rate;
+            let hotswap_ch = *output_channels;
+            let hotswap_shared = Arc::clone(shared);
+            if let Err(err) = spawn_progressive_remote_download(
+                &shared.hotswap_stream,
+                "hotswap",
+                url,
+                headers,
+                None,
+                None,
+                move |res| {
+                    let result = res.and_then(|ready| {
+                        StandbyDeck::open_for_hotswap(
+                            ready,
+                            hotswap_sr,
+                            hotswap_ch,
+                            &hotswap_shared,
+                        )
+                    });
+                    if let Err(error) = commands.send(Command::HotSwapReady {
+                        generation: expected_gen,
+                        result,
+                        reply,
+                    }) {
+                        dev_log!("hotswap ready discarded: {error}");
+                    }
+                },
+                |error| dev_log!("hotswap progressive stream ended: {error}"),
+            ) {
+                dev_log!("hotswap download failed to start: {err}");
+            } else {
+                dev_log!("hotswap background audition started (gen={expected_gen})");
+            }
+        }
+        Command::HotSwapReady {
+            generation: ready_gen,
+            result,
+            reply,
+        } => {
+            if ready_gen != *generation || fade.is_some() || decoder.is_none() {
+                dev_log!(
+                    "discarding stale hotswap deck: ready_gen={ready_gen} current_gen={}",
+                    *generation
+                );
+                if let Ok(mut slot) = shared.hotswap_stream.lock() {
+                    if let Some(prev) = slot.take() {
+                        prev.cancel();
+                    }
+                }
+                let _ = reply.send(Err(
+                    "Hot-swap aborted: track changed or transition active".to_owned(),
+                ));
+                return Ok(());
+            }
+            match result {
+                Ok(deck) => {
+                    let aligned_ms = deck.cue_ms;
+                    let mut next_dsp = DspChain::default();
+                    next_dsp.prepare(*output_sample_rate, *output_channels);
+                    next_dsp.sync_parameters(&shared.dsp_parameters);
+                    *standby = Some(deck);
+                    *standby_dsp = Some(next_dsp);
+                    let frames = (HOT_SWAP_CROSSFADE_MS as u128 * (*output_sample_rate) as u128
+                        / 1_000)
+                        .max(1) as u64;
+                    *fade = Some(FadeState {
+                        style: TransitionStyle::EqualPower,
+                        render: CrossfadeRender::simple(TransitionStyle::EqualPower),
+                        is_automix: false,
+                        is_hotswap: true,
+                        total_frames: frames,
+                        elapsed_frames: 0,
+                        pre_limiter_peak: 0.0,
+                        min_limiter_gain: 1.0,
+                        start_underruns: shared.underrun_frames.load(Ordering::Relaxed),
+                        start_ring_full: shared.ring_full_retries.load(Ordering::Relaxed),
+                        started_at: std::time::Instant::now(),
+                    });
+                    dev_log!(
+                        "hotswap de-click crossfade started: aligned_ms={aligned_ms} duration_ms={HOT_SWAP_CROSSFADE_MS}"
+                    );
+                    let _ = reply.send(Ok(aligned_ms));
+                }
+                Err(err) => {
+                    dev_log!("hotswap audition failed (retaining active stream): {err}");
+                    if let Ok(mut slot) = shared.hotswap_stream.lock() {
+                        if let Some(prev) = slot.take() {
+                            prev.cancel();
+                        }
+                    }
+                    let _ = reply.send(Err(err));
+                }
+            }
         }
         Command::QueueNextReady {
             generation: ready_gen,
@@ -1766,11 +2275,25 @@ fn apply_command(
                     prev.cancel();
                 }
             }
+            if let Ok(mut slot) = shared.standby_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
+            if let Ok(mut slot) = shared.hotswap_stream.lock() {
+                if let Some(prev) = slot.take() {
+                    prev.cancel();
+                }
+            }
             shared.fade_requested.store(false, Ordering::Release);
             shared.standby_ready.store(false, Ordering::Release);
+            shared.crossfading.store(false, Ordering::Release);
+            shared.crossfade_progress_bits.store(0.0f32.to_bits(), Ordering::Release);
+            shared.crossfade_is_automix.store(false, Ordering::Release);
             *standby = None;
             *standby_dsp = None;
             *fade = None;
+            *active_playback_rate = 1.0;
             start_new_generation(shared, generation);
             reset_pending(pending, pending_cursor);
             *decoder = None;
@@ -1933,7 +2456,7 @@ mod tests {
         let input_rate = 44_100u32;
         let output_rate = 48_000u32;
         let freq = 440.0f32;
-        let mut resampler = build_resampler(input_rate, output_rate, 2)
+        let mut resampler = build_resampler(input_rate, output_rate, 2, 1.0)
             .expect("resampler should build")
             .expect("rates differ");
         let mut out = Vec::new();

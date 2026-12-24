@@ -22,16 +22,35 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
 
+pub type DiagnosticLogSink = fn(&str, &str, &str);
+
+static DIAGNOSTIC_LOG_SINK: std::sync::OnceLock<DiagnosticLogSink> = std::sync::OnceLock::new();
+
+pub fn set_diagnostic_log_sink(sink: DiagnosticLogSink) {
+    let _ = DIAGNOSTIC_LOG_SINK.set(sink);
+}
+
+#[doc(hidden)]
+pub fn __emit_diagnostic_log(args: std::fmt::Arguments<'_>) {
+    if let Some(sink) = DIAGNOSTIC_LOG_SINK.get() {
+        let msg = args.to_string();
+        sink("", "providers", &msg);
+    }
+}
+
 #[cfg(debug_assertions)]
 #[macro_export]
 macro_rules! dev_log {
-    ($($arg:tt)*) => {{ eprintln!("[obsidian-dev][providers] {}", format_args!($($arg)*)); }};
+    ($($arg:tt)*) => {{
+        eprintln!("[obsidian-dev][providers] {}", format_args!($($arg)*));
+        $crate::__emit_diagnostic_log(format_args!($($arg)*));
+    }};
 }
 #[cfg(not(debug_assertions))]
 #[macro_export]
 macro_rules! dev_log {
     ($($arg:tt)*) => {{
-        ()
+        $crate::__emit_diagnostic_log(format_args!($($arg)*));
     }};
 }
 
@@ -674,6 +693,7 @@ pub struct SourceResolver {
     pub cooldowns: Arc<Cooldowns>,
     stream_cache: tokio::sync::RwLock<HashMap<String, CachedStream>>,
     in_flight_prewarms: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    monochrome_session_required: std::sync::atomic::AtomicBool,
 }
 const FILTER_SONGS: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA==";
 const FILTER_VIDEOS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
@@ -759,7 +779,13 @@ impl SourceResolver {
             cooldowns,
             stream_cache: tokio::sync::RwLock::new(HashMap::new()),
             in_flight_prewarms: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            monochrome_session_required: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn take_monochrome_session_required(&self) -> bool {
+        self.monochrome_session_required
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
     pub async fn search(&self, query: &str) -> Vec<TrackCandidate> {
         self.search_page(query, None, None).await.results
@@ -1509,81 +1535,120 @@ impl SourceResolver {
             candidate.title,
             quality
         );
+        let is_valid_yt_id = |id: &str| -> bool {
+            id.len() == 11
+                && id
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        };
         // Look up same-title siblings across providers so a low-tier search hit can
         // be upgraded to a lossless match while retaining this candidate as fallback.
         let query_list = build_sibling_queries(&candidate.title, &candidate.artist);
         let mut siblings: Vec<(TrackCandidate, i32)> = vec![(candidate.clone(), 10_000)];
+        let mut has_direct_youtube_id = false;
         if direct_youtube_only {
-            if let Some(vid) = candidate.video_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(vid) = candidate.video_id.as_deref().filter(|s| is_valid_yt_id(s)) {
                 let mut yt_candidate = candidate.clone();
                 yt_candidate.source_kind = SourceKind::YouTube;
                 yt_candidate.provider_id = vid.to_owned();
                 yt_candidate.id = vid.to_owned();
                 siblings = vec![(yt_candidate, 10_000)];
+                has_direct_youtube_id = true;
             } else {
                 siblings.retain(|(item, _)| item.source_kind == SourceKind::YouTube);
-                if siblings.is_empty() {
+                if let Some((item, _)) = siblings.first() {
+                    let pid = if item.provider_id.is_empty() {
+                        item.id.as_str()
+                    } else {
+                        item.provider_id.as_str()
+                    };
+                    has_direct_youtube_id = is_valid_yt_id(pid);
+                } else {
                     siblings.push((candidate.clone(), 10_000));
                 }
             }
         }
-        for provider in &self.providers {
-            if direct_youtube_only && provider.kind() != SourceKind::YouTube {
-                continue;
-            }
-            if !direct_youtube_only && !quality.permits(provider.kind()) {
-                continue;
-            }
-            let mut matched_for_provider: Vec<(TrackCandidate, i32)> = Vec::new();
-            let mut last_total = 0usize;
-            for query in &query_list {
-                match provider.search(query).await {
-                    Ok(matches) => {
-                        last_total = matches.len();
-                        let mut scored: Vec<(TrackCandidate, i32)> = matches
-                            .into_iter()
-                            .filter_map(|item| {
-                                // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
-                                if item.source_kind == SourceKind::YouTube {
-                                    let pid = if item.provider_id.is_empty() {
-                                        item.id.as_str()
-                                    } else {
-                                        item.provider_id.as_str()
-                                    };
-                                    if pid.len() != 11
-                                        || !pid.chars().all(|ch| {
-                                            ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
+        // Skip redundant sibling search when fast-starting a candidate that already carries
+        // a valid 11-char YouTube video ID. Otherwise fan out provider searches in parallel
+        // with a per-provider budget (matching Android SourceResolver.kt:165).
+        if !(direct_youtube_only && has_direct_youtube_id) {
+            const SIBLING_SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
+            let search_futures = self.providers.iter().filter_map(|provider| {
+                if direct_youtube_only && provider.kind() != SourceKind::YouTube {
+                    return None;
+                }
+                if !direct_youtube_only && !quality.permits(provider.kind()) {
+                    return None;
+                }
+                let query_list = &query_list;
+                Some(async move {
+                    let kind = provider.kind();
+                    let work = async {
+                        let mut matched_for_provider: Vec<(TrackCandidate, i32)> = Vec::new();
+                        let mut last_total = 0usize;
+                        for query in query_list {
+                            match provider.search(query).await {
+                                Ok(matches) => {
+                                    last_total = matches.len();
+                                    let mut scored: Vec<(TrackCandidate, i32)> = matches
+                                        .into_iter()
+                                        .filter_map(|item| {
+                                            // Ignore non-video YouTube browse IDs (playlists/albums/artists like VLPL...).
+                                            if item.source_kind == SourceKind::YouTube {
+                                                let pid = if item.provider_id.is_empty() {
+                                                    item.id.as_str()
+                                                } else {
+                                                    item.provider_id.as_str()
+                                                };
+                                                if !is_valid_yt_id(pid) {
+                                                    return None;
+                                                }
+                                            }
+                                            let score = matcher::score_candidate(&item, candidate)?;
+                                            Some((item, score))
                                         })
-                                    {
-                                        return None;
+                                        .collect();
+                                    scored.sort_by(|a, b| b.1.cmp(&a.1));
+                                    if !scored.is_empty() {
+                                        matched_for_provider = scored;
+                                        break;
                                     }
                                 }
-                                let score = matcher::score_candidate(&item, candidate)?;
-                                Some((item, score))
-                            })
-                            .collect();
-                        scored.sort_by(|a, b| b.1.cmp(&a.1));
-                        if !scored.is_empty() {
-                            matched_for_provider = scored;
-                            break;
+                                Err(error) => {
+                                    crate::dev_log!(
+                                        "sibling search failed: source={:?} query={:?} error={error}",
+                                        kind,
+                                        query
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        (matched_for_provider, last_total)
+                    };
+                    match tokio::time::timeout(SIBLING_SEARCH_TIMEOUT, work).await {
+                        Ok((matched_for_provider, last_total)) => {
+                            crate::dev_log!(
+                                "sibling search: source={:?} results={last_total} matched={}",
+                                kind,
+                                matched_for_provider.len()
+                            );
+                            matched_for_provider
+                        }
+                        Err(_) => {
+                            crate::dev_log!(
+                                "sibling search timed out: source={:?} budget={}ms",
+                                kind,
+                                SIBLING_SEARCH_TIMEOUT.as_millis()
+                            );
+                            Vec::new()
                         }
                     }
-                    Err(error) => {
-                        crate::dev_log!(
-                            "sibling search failed: source={:?} query={:?} error={error}",
-                            provider.kind(),
-                            query
-                        );
-                        break;
-                    }
-                }
+                })
+            });
+            for matched in futures_util::future::join_all(search_futures).await {
+                siblings.extend(matched);
             }
-            crate::dev_log!(
-                "sibling search: source={:?} results={last_total} matched={}",
-                provider.kind(),
-                matched_for_provider.len()
-            );
-            siblings.extend(matched_for_provider);
         }
         let mut seen_siblings = std::collections::HashSet::<(SourceKind, String)>::new();
         siblings.retain(|(item, _)| {
@@ -1660,20 +1725,28 @@ impl SourceResolver {
                             );
                             continue;
                         }
-                        if let Err(error) = self
-                            .prober
-                            .probe_with_cooldowns(&stream.url, &stream.headers, Some(&self.cooldowns))
-                            .await
-                        {
-                            self.cooldowns.record_url_failure(&stream.url).await;
-                            crate::dev_log!("stream rejected before selection: source={:?} quality={:?} error={error}", stream.source_kind, stream.quality);
-                            continue;
+                        // YouTube, Monochrome, and Addon already pre-flight probe their stream URLs
+                        // inside provider.resolve(); only probe providers that do not self-probe (JioSaavn).
+                        if stream.source_kind == SourceKind::JioSaavn {
+                            if let Err(error) = self
+                                .prober
+                                .probe_with_cooldowns(&stream.url, &stream.headers, Some(&self.cooldowns))
+                                .await
+                            {
+                                self.cooldowns.record_url_failure(&stream.url).await;
+                                crate::dev_log!("stream rejected before selection: source={:?} quality={:?} error={error}", stream.source_kind, stream.quality);
+                                continue;
+                            }
+                            crate::dev_log!(
+                                "candidate stream probe passed: source={:?} quality={:?}",
+                                stream.source_kind,
+                                stream.quality
+                            );
                         }
-                        crate::dev_log!(
-                            "candidate stream probe passed: source={:?} quality={:?}",
-                            stream.source_kind,
-                            stream.quality
-                        );
+                        if stream.source_kind == SourceKind::Monochrome {
+                            self.monochrome_session_required
+                                .store(false, std::sync::atomic::Ordering::Release);
+                        }
                         crate::dev_log!(
                             "provider stream resolved: source={:?} quality={:?}",
                             stream.source_kind,
@@ -1713,6 +1786,10 @@ impl SourceResolver {
                             || msg.contains("403")
                             || msg.to_ascii_lowercase().contains("session required")
                         {
+                            if provider.kind() == SourceKind::Monochrome {
+                                self.monochrome_session_required
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                            }
                             crate::dev_log!(
                                 "provider skipped for remainder of resolve (auth/session): source={:?} error={msg}",
                                 provider.kind()
@@ -1924,6 +2001,66 @@ mod tests {
             isrc: None,
         };
         assert!(has_altered_version_mismatch(&target.title, &remix.title));
+    }
+
+    #[tokio::test]
+    async fn direct_youtube_only_skips_redundant_search_and_reprobe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct MockYouTubeProvider {
+            search_calls: Arc<AtomicUsize>,
+            resolve_calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl MusicProvider for MockYouTubeProvider {
+            fn kind(&self) -> SourceKind {
+                SourceKind::YouTube
+            }
+            async fn search(&self, _query: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+                self.search_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+            async fn resolve(
+                &self,
+                candidate: &TrackCandidate,
+            ) -> Result<Option<ResolvedStream>, ProviderError> {
+                self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(ResolvedStream {
+                    candidate: candidate.clone(),
+                    source_kind: SourceKind::YouTube,
+                    quality: AudioQualityTier::Standard,
+                    url: "https://example.invalid/audio.m4a".into(),
+                    mime_type: "audio/mp4".into(),
+                    codec: "aac".into(),
+                    bitrate: 128_000,
+                    headers: HashMap::new(),
+                }))
+            }
+        }
+
+        let search_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolver = SourceResolver::new(vec![Arc::new(MockYouTubeProvider {
+            search_calls: search_calls.clone(),
+            resolve_calls: resolve_calls.clone(),
+        })]);
+        let candidate = TrackCandidate {
+            id: "2GaYUi91Ngc".into(),
+            title: "Rap Killa".into(),
+            artist: "Artist".into(),
+            source_kind: SourceKind::YouTube,
+            provider_id: "2GaYUi91Ngc".into(),
+            video_id: Some("2GaYUi91Ngc".into()),
+            ..Default::default()
+        };
+        let resolved = resolver
+            .resolve_for_quality(&candidate, AudioQuality::MonochromeLossless, true, true)
+            .await
+            .expect("direct youtube resolve should succeed without re-probing");
+        assert_eq!(resolved.source_kind, SourceKind::YouTube);
+        assert_eq!(search_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
     }
 }
 pub use providers::youtube::{

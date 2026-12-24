@@ -156,6 +156,9 @@ pub struct PlaybackSnapshot {
     pub standby_promotions: u64,
     pub standby_ready: bool,
     pub track_completions: u64,
+    pub crossfading: bool,
+    pub crossfade_progress: f32,
+    pub crossfade_is_automix: bool,
 }
 
 impl PlaybackSnapshot {
@@ -170,6 +173,9 @@ impl PlaybackSnapshot {
         standby_promotions: u64,
         standby_ready: bool,
         track_completions: u64,
+        crossfading: bool,
+        crossfade_progress: f32,
+        crossfade_is_automix: bool,
     ) -> Self {
         let duration_ms = track.as_ref().map_or(0, |track| track.duration_ms);
         Self {
@@ -184,6 +190,9 @@ impl PlaybackSnapshot {
             standby_promotions,
             standby_ready,
             track_completions,
+            crossfading,
+            crossfade_progress,
+            crossfade_is_automix,
         }
     }
 }

@@ -339,7 +339,7 @@ pub fn transcode_to_flac(
     }
     let tmp = target.with_extension("flac.part");
     let sample_fmt = if bits_per_sample == 24 { "s32" } else { "s16" };
-    let status = std::process::Command::new(ffmpeg)
+    let status = crate::decoder::ffmpeg_command(ffmpeg)
         .arg("-v")
         .arg("error")
         .arg("-y")

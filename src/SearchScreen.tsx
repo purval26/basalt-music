@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassMenu,
+  ObsidianGlassMenuContent,
+  ObsidianGlassMenuItem,
+  ObsidianGlassMenuSeparator,
+  ObsidianGlassMenuTrigger,
   ObsidianGlassSearch,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
@@ -13,10 +18,14 @@ import {
   IconHeart,
   IconMoreVertical,
   IconMusicNote,
+  IconNext,
   IconPause,
   IconPlay,
   IconPlus,
+  IconQueue,
   IconSearch,
+  IconSparkle,
+  IconWaveform,
 } from "@/Icons";
 
 export type SearchFilter = "ALL" | "SONGS" | "VIDEOS" | "ALBUMS" | "ARTISTS" | "PLAYLISTS";
@@ -250,7 +259,12 @@ export function SearchScreen({
     }
   };
 
-  const renderCandidateRow = (candidate: SearchCandidate, index: number, keyPrefix: string) => {
+  const renderCandidateRow = (
+    candidate: SearchCandidate,
+    index: number,
+    keyPrefix: string,
+    compact = false,
+  ) => {
     const browse = isBrowseEntity(candidate);
     const artist = isArtistEntity(candidate);
     const trackId = candidate.video_id || candidate.provider_id || candidate.id;
@@ -258,10 +272,16 @@ export function SearchScreen({
     const isLiked = Boolean(!browse && likedIds.has(trackId));
     const viewsText = formatViews(candidate.views);
     const durText = formatDuration(candidate.duration_ms);
+    const subtitle = browse
+      ? candidate.artist ||
+        ((candidate.item_type ?? "item")[0].toUpperCase() +
+          (candidate.item_type ?? "item").slice(1))
+      : compact
+      ? ["Song", candidate.artist, viewsText].filter(Boolean).join(" · ")
+      : [candidate.artist || "Song", viewsText, durText].filter(Boolean).join(" · ");
 
     return (
       <div
-        className={`srch-row${isCurrent ? " is-current" : ""}`}
         key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}
         onContextMenu={(e) => {
           if (browse) return;
@@ -269,130 +289,112 @@ export function SearchScreen({
           onOpenContextMenu(candidate, e.clientX, e.clientY);
         }}
       >
-        <button
-          type="button"
-          className="srch-row-main"
-          onClick={() => openCandidate(candidate)}
+        <ObsidianGlassCard
+          tint={isCurrent ? 0.56 : 0.42}
+          blur={8}
+          className={`rounded-[14px]${isCurrent ? " ring-1 ring-white/25" : ""}`}
         >
-          <div className={`srch-row-art-wrap${artist ? " is-circle" : ""}`}>
-            <TrackArt
-              src={candidate.thumbnail_url}
-              videoId={candidate.video_id || candidate.provider_id}
-              source={candidate.source_kind}
-              title={candidate.title}
-              className={`srch-row-art${artist ? " is-circle" : ""}`}
-            />
-            {isCurrent && isPlaying && (
-              <span className="srch-playing-indicator" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
+          <div className="srch-row-card-inner">
+            <button
+              type="button"
+              className="srch-row-main"
+              onClick={() => openCandidate(candidate)}
+            >
+              <div className={`srch-row-art-wrap${artist ? " is-circle" : ""}`}>
+                <TrackArt
+                  src={candidate.thumbnail_url}
+                  videoId={candidate.video_id || candidate.provider_id}
+                  source={candidate.source_kind}
+                  title={candidate.title}
+                  className={`srch-row-art${artist ? " is-circle" : ""}`}
+                />
+                {isCurrent && isPlaying && (
+                  <span className="srch-playing-indicator" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+              </div>
+              <div className="srch-row-meta">
+                <strong>{candidate.title}</strong>
+                <small>{subtitle}</small>
+              </div>
+            </button>
+
+            {browse ? (
+              <div className="srch-row-actions">
+                <ObsidianGlassButton
+                  size="sm"
+                  className="!h-[26px] !px-3 !text-[11.5px]"
+                  onClick={() => openCandidate(candidate)}
+                >
+                  {(candidate.item_type ?? "item")[0].toUpperCase() +
+                    (candidate.item_type ?? "item").slice(1)}
+                </ObsidianGlassButton>
+              </div>
+            ) : (
+              <div className="srch-row-actions">
+                <ObsidianGlassMenu>
+                  <ObsidianGlassMenuTrigger
+                    aria-label={`More actions for ${candidate.title}`}
+                    title={`More actions for ${candidate.title}`}
+                    className="!h-[34px] !w-[34px] !px-0"
+                  >
+                    <IconMoreVertical size={15} />
+                  </ObsidianGlassMenuTrigger>
+                  <ObsidianGlassMenuContent
+                    side="bottom"
+                    align="end"
+                    sideOffset={8}
+                    className="np-glass-menu-content min-w-[200px]"
+                  >
+                    <ObsidianGlassMenuItem onSelect={() => onToggleLike(candidate)}>
+                      <IconHeart filled={isLiked} size={15} />
+                      <span>{isLiked ? "Unlike" : "Like"}</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuItem onSelect={() => onQueueNext(candidate)}>
+                      <IconNext size={15} />
+                      <span>Play Next</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuItem onSelect={() => onQueueTrack(candidate)}>
+                      <IconQueue size={15} />
+                      <span>Add to Queue</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuItem onSelect={() => onStartRadio(candidate)}>
+                      <IconSparkle size={15} />
+                      <span>Start Radio</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuItem onSelect={() => onCrossfadeTrack(candidate)}>
+                      <IconWaveform size={15} />
+                      <span>Crossfade</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuSeparator />
+                    <ObsidianGlassMenuItem onSelect={() => onOpenPlaylistPicker(candidate)}>
+                      <IconPlus size={15} />
+                      <span>Add to Playlist</span>
+                    </ObsidianGlassMenuItem>
+                    <ObsidianGlassMenuItem onSelect={() => onStartDownload(candidate)}>
+                      <IconDownload size={15} />
+                      <span>Download</span>
+                    </ObsidianGlassMenuItem>
+                  </ObsidianGlassMenuContent>
+                </ObsidianGlassMenu>
+                <ObsidianGlassButton
+                  size="sm"
+                  variant={isCurrent && isPlaying ? "tinted" : "clear"}
+                  active={Boolean(isCurrent && isPlaying)}
+                  className="!h-[34px] !w-[34px] !p-0"
+                  title={isCurrent && isPlaying ? `Playing ${candidate.title}` : `Play ${candidate.title}`}
+                  aria-label={`Play ${candidate.title}`}
+                  onClick={() => onPlayCandidate(candidate)}
+                >
+                  {isCurrent && isPlaying ? <IconPause size={14} /> : <IconPlay size={14} />}
+                </ObsidianGlassButton>
+              </div>
             )}
           </div>
-          <div className="srch-row-meta">
-            <strong>{candidate.title}</strong>
-            <small>
-              {browse
-                ? candidate.artist ||
-                  ((candidate.item_type ?? "item")[0].toUpperCase() +
-                    (candidate.item_type ?? "item").slice(1))
-                : [candidate.artist || "Song", viewsText, durText].filter(Boolean).join(" · ")}
-            </small>
-          </div>
-        </button>
-
-        {browse ? (
-          <div className="srch-row-actions">
-            <span className="srch-type-pill">
-              {(candidate.item_type ?? "item")[0].toUpperCase() +
-                (candidate.item_type ?? "item").slice(1)}
-            </span>
-          </div>
-        ) : (
-          <div className="srch-row-actions">
-            <button
-              type="button"
-              className={`srch-icon-btn${isLiked ? " is-liked" : ""}`}
-              title={isLiked ? `Unlike ${candidate.title}` : `Like ${candidate.title}`}
-              aria-label={isLiked ? `Unlike ${candidate.title}` : `Like ${candidate.title}`}
-              onClick={() => onToggleLike(candidate)}
-            >
-              <IconHeart filled={isLiked} size={15} />
-            </button>
-            <button
-              type="button"
-              className="srch-icon-btn"
-              title={`Add ${candidate.title} to playlist`}
-              aria-label={`Add ${candidate.title} to playlist`}
-              onClick={() => onOpenPlaylistPicker(candidate)}
-            >
-              <IconPlus size={15} />
-            </button>
-            <button
-              type="button"
-              className="srch-icon-btn"
-              title={`Download ${candidate.title}`}
-              aria-label={`Download ${candidate.title}`}
-              onClick={() => onStartDownload(candidate)}
-            >
-              <IconDownload size={15} />
-            </button>
-            <button
-              type="button"
-              className="srch-pill-btn"
-              title={`Add ${candidate.title} to queue`}
-              onClick={() => onQueueTrack(candidate)}
-            >
-              Queue
-            </button>
-            <button
-              type="button"
-              className="srch-pill-btn"
-              title={`Play ${candidate.title} next`}
-              onClick={() => onQueueNext(candidate)}
-            >
-              Next
-            </button>
-            <button
-              type="button"
-              className="srch-pill-btn"
-              title={`Start radio from ${candidate.title}`}
-              onClick={() => onStartRadio(candidate)}
-            >
-              Radio
-            </button>
-            <button
-              type="button"
-              className="srch-pill-btn"
-              title={`Crossfade to ${candidate.title}`}
-              onClick={() => onCrossfadeTrack(candidate)}
-            >
-              Fade
-            </button>
-            <button
-              type="button"
-              className="srch-icon-btn"
-              title={`More actions for ${candidate.title}`}
-              aria-label={`More actions for ${candidate.title}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenContextMenu(candidate, e.clientX, e.clientY);
-              }}
-            >
-              <IconMoreVertical size={15} />
-            </button>
-            <button
-              type="button"
-              className={`srch-play-circle${isCurrent && isPlaying ? " is-playing" : ""}`}
-              title={isCurrent && isPlaying ? `Playing ${candidate.title}` : `Play ${candidate.title}`}
-              aria-label={`Play ${candidate.title}`}
-              onClick={() => onPlayCandidate(candidate)}
-            >
-              {isCurrent && isPlaying ? <IconPause size={14} /> : <IconPlay size={14} />}
-            </button>
-          </div>
-        )}
+        </ObsidianGlassCard>
       </div>
     );
   };
@@ -468,7 +470,7 @@ export function SearchScreen({
 
       {/* ── STATE 1: TYPEAHEAD (typing before submitting) ──────────────── */}
       {!searchActive && query.trim().length > 0 && (
-        <ObsidianGlassCard className="p-4">
+        <ObsidianGlassCard tint={0.42} blur={10} className="p-4 srch-typeahead-card">
           <div className="srch-typeahead-stack">
             {searchSuggestions.slice(0, 4).length > 0 && (
               <div className="srch-suggestion-list" aria-label="Search suggestions">
@@ -480,18 +482,18 @@ export function SearchScreen({
                       onClick={() => onSubmitSearch(term)}
                     >
                       <IconSearch size={15} />
-                      <span>{term}</span>
+                      <span>{idx === 0 ? `Search "${term}"` : term}</span>
                     </button>
                     {idx > 0 && (
-                      <button
-                        type="button"
-                        className="srch-icon-btn"
+                      <ObsidianGlassButton
+                        size="sm"
+                        className="!h-7 !w-7 !p-0"
                         title={`Fill "${term}"`}
                         aria-label={`Fill "${term}"`}
                         onClick={() => onQueryChange(term)}
                       >
                         ↖
-                      </button>
+                      </ObsidianGlassButton>
                     )}
                   </div>
                 ))}
@@ -503,7 +505,7 @@ export function SearchScreen({
                 <div className="srch-divider" />
                 <div className="srch-results-list">
                   {typeaheadEntities.map((entity, idx) =>
-                    renderCandidateRow(entity, idx, "ta")
+                    renderCandidateRow(entity, idx, "ta", true)
                   )}
                 </div>
               </>
@@ -570,46 +572,50 @@ export function SearchScreen({
                 {visibleRecents.map((item) => {
                   const isCurrent = Boolean(currentPlayingId && item.video_id === currentPlayingId);
                   return (
-                    <div
-                      className={`srch-recent-row${isCurrent ? " is-current" : ""}`}
+                    <ObsidianGlassCard
                       key={item.video_id}
+                      tint={isCurrent ? 0.56 : 0.42}
+                      blur={8}
+                      className={`rounded-[14px]${isCurrent ? " ring-1 ring-white/25" : ""}`}
                     >
-                      <button
-                        type="button"
-                        className="srch-recent-main"
-                        onClick={() => onPlayHistoryItem(item)}
-                      >
-                        <div className="srch-row-art-wrap">
-                          <TrackArt
-                            src={item.thumbnail_url}
-                            videoId={item.video_id}
-                            source="you_tube"
-                            title={item.title}
-                            className="srch-row-art"
-                          />
-                          {isCurrent && isPlaying && (
-                            <span className="srch-playing-indicator" aria-hidden="true">
-                              <i />
-                              <i />
-                              <i />
-                            </span>
-                          )}
-                        </div>
-                        <div className="srch-row-meta">
-                          <strong>{item.title}</strong>
-                          <small>{item.uploader || "Recent search"}</small>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        className="srch-icon-btn"
-                        title={`Remove ${item.title} from recents`}
-                        aria-label={`Remove ${item.title} from recents`}
-                        onClick={() => onRemoveHistoryItem(item.video_id)}
-                      >
-                        <IconClose size={13} />
-                      </button>
-                    </div>
+                      <div className="srch-row-card-inner">
+                        <button
+                          type="button"
+                          className="srch-recent-main"
+                          onClick={() => onPlayHistoryItem(item)}
+                        >
+                          <div className="srch-row-art-wrap">
+                            <TrackArt
+                              src={item.thumbnail_url}
+                              videoId={item.video_id}
+                              source="you_tube"
+                              title={item.title}
+                              className="srch-row-art"
+                            />
+                            {isCurrent && isPlaying && (
+                              <span className="srch-playing-indicator" aria-hidden="true">
+                                <i />
+                                <i />
+                                <i />
+                              </span>
+                            )}
+                          </div>
+                          <div className="srch-row-meta">
+                            <strong>{item.title}</strong>
+                            <small>{item.uploader || "Recent search"}</small>
+                          </div>
+                        </button>
+                        <ObsidianGlassButton
+                          size="sm"
+                          className="!h-7 !w-7 !p-0"
+                          title={`Remove ${item.title} from recents`}
+                          aria-label={`Remove ${item.title} from recents`}
+                          onClick={() => onRemoveHistoryItem(item.video_id)}
+                        >
+                          <IconClose size={13} />
+                        </ObsidianGlassButton>
+                      </div>
+                    </ObsidianGlassCard>
                   );
                 })}
               </div>
@@ -816,72 +822,97 @@ export function SearchScreen({
                           <div className="srch-top-match">
                             <span className="srch-top-match-eyebrow">TOP MATCH</span>
                             <div
-                              className="srch-top-match-card"
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => openCandidate(effectiveTopMatch)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  openCandidate(effectiveTopMatch);
-                                }
-                              }}
                               onContextMenu={(e) => {
                                 if (tmBrowse) return;
                                 e.preventDefault();
                                 onOpenContextMenu(effectiveTopMatch, e.clientX, e.clientY);
                               }}
                             >
-                              <div
-                                className={`srch-top-match-art-wrap${tmArtist ? " is-circle" : ""}`}
+                              <ObsidianGlassCard
+                                tint={0.5}
+                                blur={12}
+                                className="rounded-[20px]"
                               >
-                                <TrackArt
-                                  src={effectiveTopMatch.thumbnail_url}
-                                  videoId={
-                                    effectiveTopMatch.video_id || effectiveTopMatch.provider_id
-                                  }
-                                  source={effectiveTopMatch.source_kind}
-                                  title={effectiveTopMatch.title}
-                                  className={`srch-top-match-art${tmArtist ? " is-circle" : ""}`}
-                                />
-                              </div>
-                              <div className="srch-top-match-meta">
-                                <strong>{effectiveTopMatch.title}</strong>
-                                <span>
-                                  {tmArtist
-                                    ? effectiveTopMatch.artist &&
-                                      effectiveTopMatch.artist !== effectiveTopMatch.title
-                                      ? effectiveTopMatch.artist
-                                      : "Artist"
-                                    : tmBrowse
-                                    ? `${(effectiveTopMatch.item_type ?? "album")[0].toUpperCase()}${(effectiveTopMatch.item_type ?? "album").slice(1)}${effectiveTopMatch.artist ? ` · ${effectiveTopMatch.artist}` : ""}`
-                                    : ["Song", effectiveTopMatch.artist, tmViews]
-                                        .filter(Boolean)
-                                        .join(" · ")}
-                                </span>
-                              </div>
-                              {tmBrowse ? (
-                                <span className="srch-type-pill">
-                                  {(effectiveTopMatch.item_type ?? "View")[0].toUpperCase() +
-                                    (effectiveTopMatch.item_type ?? "View").slice(1)}
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="srch-top-match-play"
-                                  aria-label={`Play ${effectiveTopMatch.title}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onPlayCandidate(effectiveTopMatch);
+                                <div
+                                  className="srch-row-card-inner !p-4 !gap-4 cursor-pointer"
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => openCandidate(effectiveTopMatch)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      openCandidate(effectiveTopMatch);
+                                    }
                                   }}
                                 >
-                                  {tmCurrent && isPlaying ? (
-                                    <IconPause size={20} />
+                                  <div
+                                    className={`srch-top-match-art-wrap${tmArtist ? " is-circle" : ""}`}
+                                  >
+                                    <TrackArt
+                                      src={effectiveTopMatch.thumbnail_url}
+                                      videoId={
+                                        effectiveTopMatch.video_id || effectiveTopMatch.provider_id
+                                      }
+                                      source={effectiveTopMatch.source_kind}
+                                      title={effectiveTopMatch.title}
+                                      className={`srch-top-match-art${tmArtist ? " is-circle" : ""}`}
+                                    />
+                                    {!tmBrowse && tmCurrent && isPlaying && (
+                                      <span className="srch-playing-indicator" aria-hidden="true">
+                                        <i />
+                                        <i />
+                                        <i />
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="srch-top-match-meta">
+                                    <strong>{effectiveTopMatch.title}</strong>
+                                    <span>
+                                      {tmArtist
+                                        ? effectiveTopMatch.artist &&
+                                          effectiveTopMatch.artist !== effectiveTopMatch.title
+                                          ? effectiveTopMatch.artist
+                                          : "Artist"
+                                        : tmBrowse
+                                        ? `${(effectiveTopMatch.item_type ?? "album")[0].toUpperCase()}${(effectiveTopMatch.item_type ?? "album").slice(1)}${effectiveTopMatch.artist ? ` · ${effectiveTopMatch.artist}` : ""}`
+                                        : ["Song", effectiveTopMatch.artist, tmViews]
+                                            .filter(Boolean)
+                                            .join(" · ")}
+                                    </span>
+                                  </div>
+                                  {tmBrowse ? (
+                                    <ObsidianGlassButton
+                                      size="sm"
+                                      className="!h-[28px] !px-3 !text-[12px]"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openCandidate(effectiveTopMatch);
+                                      }}
+                                    >
+                                      {(effectiveTopMatch.item_type ?? "View")[0].toUpperCase() +
+                                        (effectiveTopMatch.item_type ?? "View").slice(1)}
+                                    </ObsidianGlassButton>
                                   ) : (
-                                    <IconPlay size={20} />
+                                    <ObsidianGlassButton
+                                      size="md"
+                                      variant="tinted"
+                                      active
+                                      className="!h-[46px] !w-[46px] !p-0"
+                                      aria-label={`Play ${effectiveTopMatch.title}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onPlayCandidate(effectiveTopMatch);
+                                      }}
+                                    >
+                                      {tmCurrent && isPlaying ? (
+                                        <IconPause size={20} />
+                                      ) : (
+                                        <IconPlay size={20} />
+                                      )}
+                                    </ObsidianGlassButton>
                                   )}
-                                </button>
-                              )}
+                                </div>
+                              </ObsidianGlassCard>
                             </div>
                           </div>
                         );

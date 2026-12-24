@@ -135,11 +135,13 @@ export function TrackArt({
 
   const candidatesKey = candidates.join("\n");
   const [candidateIdx, setCandidateIdx] = useState(0);
+  const [useCors, setUseCors] = useState(true);
   const [failed, setFailed] = useState(false);
   const [isLetterbox, setIsLetterbox] = useState(false);
 
   useEffect(() => {
     setCandidateIdx(0);
+    setUseCors(true);
     setFailed(false);
   }, [candidatesKey]);
 
@@ -198,8 +200,13 @@ export function TrackArt({
   }
 
   const handleError = () => {
+    if (useCors) {
+      setUseCors(false);
+      return;
+    }
     if (candidateIdx + 1 < candidates.length) {
       setCandidateIdx((i) => i + 1);
+      setUseCors(true);
     } else {
       setFailed(true);
     }
@@ -208,11 +215,12 @@ export function TrackArt({
   const cropClass = autoCropLetterbox && isLetterbox ? " obs-art-yt-crop" : "";
   const imgEl = (
     <img
-      key={primaryIdentity ?? resolved}
+      key={`${primaryIdentity ?? resolved}:${useCors ? "cors" : "nocors"}`}
       src={resolved}
       alt={title || "Track artwork"}
       className={`${animClass ? `${className} ${animClass}` : className}${cropClass}`}
       loading={effectiveTier === "player" ? "eager" : "lazy"}
+      crossOrigin={useCors ? "anonymous" : undefined}
       referrerPolicy="no-referrer"
       onLoad={(e) => {
         if (!autoCropLetterbox) return;

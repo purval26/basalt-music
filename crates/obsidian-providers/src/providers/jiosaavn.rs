@@ -237,6 +237,7 @@ impl JioSaavnProvider {
             let response = self
                 .client
                 .get(API)
+                .timeout(std::time::Duration::from_secs(10))
                 .query(params)
                 .header("User-Agent", UA)
                 .header("Accept", "application/json")
@@ -250,6 +251,9 @@ impl JioSaavnProvider {
                         match resp.json::<Value>().await {
                             Ok(v) => {
                                 self.failures.store(0, Ordering::Relaxed);
+                                if let Ok(mut slot) = self.cooldown_until.lock() {
+                                    *slot = None;
+                                }
                                 return Ok(v);
                             }
                             Err(e) => {

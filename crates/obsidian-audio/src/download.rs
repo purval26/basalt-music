@@ -17,7 +17,11 @@ macro_rules! dl_log {
 }
 #[cfg(not(debug_assertions))]
 macro_rules! dl_log {
-    ($($arg:tt)*) => {};
+    ($($arg:tt)*) => {{
+        if false {
+            let _ = format_args!($($arg)*);
+        }
+    }};
 }
 
 pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
@@ -32,9 +36,14 @@ pub const DOWNLOAD_CHUNK_WINDOWS: &[u64] = &[
     1024,
 ];
 
+/// Fast first-chunk burst size (512 KiB) so cold-start playback gets headers + initial
+/// audio frames on the very first HTTP range response before ramping up to 2 MiB chunks.
+pub const INITIAL_CHUNK_BYTES: u64 = 512 * 1024;
+
 /// Minimum buffered bytes before progressive playback starts decoding.
-/// 3 MiB gives ~14s of 44.1 kHz FLAC headroom while keeping startup crisp.
-pub const PROGRESSIVE_INITIAL_BYTES: u64 = 3 * 1024 * 1024;
+/// 384 KiB holds MP4 moov / FLAC STREAMINFO + ~4s of 16-bit FLAC (~24s of 128 kbps AAC),
+/// cutting cold-start buffering latency dramatically compared to multi-megabyte thresholds.
+pub const PROGRESSIVE_INITIAL_BYTES: u64 = 384 * 1024;
 
 const RETRY_BACKOFF_MS: u64 = 150;
 const CHUNK_RETRY_ATTEMPTS: usize = 3;
@@ -376,7 +385,10 @@ fn download_remote_inner(
                 if is_cancelled(cancel) {
                     return Err("Download cancelled".to_owned());
                 }
-                let window = DOWNLOAD_CHUNK_WINDOWS[window_idx];
+                let mut window = DOWNLOAD_CHUNK_WINDOWS[window_idx];
+                if offset == 0 && window_idx == 0 {
+                    window = window.min(INITIAL_CHUNK_BYTES);
+                }
                 let mut end = offset.saturating_add(window - 1);
                 if let Some(total) = total_len {
                     end = end.min(total.saturating_sub(1));
@@ -408,6 +420,11 @@ fn download_remote_inner(
                     );
                     last_forbidden = Some(status);
                     window_idx += 1;
+                    while window_idx < DOWNLOAD_CHUNK_WINDOWS.len()
+                        && DOWNLOAD_CHUNK_WINDOWS[window_idx] >= window
+                    {
+                        window_idx += 1;
+                    }
                     thread::sleep(Duration::from_millis(RETRY_BACKOFF_MS));
                     continue;
                 }

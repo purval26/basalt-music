@@ -1248,11 +1248,11 @@ export function NowPlayingSheet({
             <ObsidianGlassButton
               size="md"
               variant="clear"
-              active={showExtraControls || shuffled || repeatMode > 0}
+              active={showExtraControls}
               onClick={() => setShowExtraControls((v) => !v)}
               title="Shuffle, Repeat & Volume"
               aria-label="Extra controls"
-              className={`np-action-glass-btn${showExtraControls || shuffled || repeatMode > 0 ? " is-active" : ""}`}
+              className={`np-action-glass-btn${showExtraControls ? " is-active" : ""}`}
             >
               <IconSliders size={20} />
             </ObsidianGlassButton>
@@ -1334,7 +1334,7 @@ export function NowPlayingSheet({
               transform: `translate3d(${((1 - lyricsProgress) * 56).toFixed(1)}px, 0, 0) scale(${lerpFloat(0.92, 1, lyricsProgress).toFixed(3)})`,
             }}
           >
-          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14} live={state === "playing"}>
+          <ObsidianGlassCard className="np-sheet-right" tint={0.04} blur={14} live>
             <div className="np-side-header">
               <ObsidianGlassTabs<"lyrics" | "queue">
                 aria-label="Now Playing side panel"

@@ -1,4 +1,20 @@
+pub type DiagnosticLogSink = fn(&str, &str, &str);
+
+static DIAGNOSTIC_LOG_SINK: std::sync::OnceLock<DiagnosticLogSink> = std::sync::OnceLock::new();
+
+pub fn set_diagnostic_log_sink(sink: DiagnosticLogSink) {
+    let _ = DIAGNOSTIC_LOG_SINK.set(sink);
+}
+
+pub(crate) fn __emit_diagnostic_log(args: std::fmt::Arguments<'_>) {
+    if let Some(sink) = DIAGNOSTIC_LOG_SINK.get() {
+        let msg = args.to_string();
+        sink("", "audio", &msg);
+    }
+}
+
 pub mod automix;
+pub mod beat_meter;
 mod decoder;
 pub mod download;
 pub mod dsp;
@@ -39,12 +55,12 @@ pub use dsp::{
     encode_peq_bands, sanitize_band_gains, DspBackup, DspDeviceType, DspSessionState,
     SavedEqPreset, DEFAULT_PEQ_FREQUENCIES_HZ, DSP_BACKUP_FORMAT_VERSION, EQ_BAND_COUNT,
     PEQ_MAX_BANDS,
-    compute_iso226_contour_db, sbc_crest_band_cutoff_hz, DbfbMode, DjFilterMode, DspParameters,
-    EqBandConfig, EqFilterType, HdrMode, JadooDspProcessor, JadooDspSettings, LoudnessProcessor,
-    MultiBandCompressor4, ParametricEq16, SpatialAudioProcessor, SurroundMode,
-    TransitionFilterProcessor,
+    compute_iso226_contour_db, sbc_crest_band_cutoff_hz, CrossfadeFrameParams, CrossfadeRender,
+    DbfbMode, DjFilterMode, DspParameters, EqBandConfig, EqFilterType, HdrMode, JadooDspProcessor,
+    JadooDspSettings, LoudnessProcessor, MultiBandCompressor4, ParametricEq16,
+    SpatialAudioProcessor, SurroundMode, TransitionFilterProcessor,
 };
-pub use engine::AudioEngine;
+pub use engine::{AudioEngine, StreamCompleteCallback};
 pub use flac::{
     flac_encode_pcm, flac_probe_format, flac_verify_file, transcode_to_flac, FlacStreamInfo,
     FlacVerifyReport,

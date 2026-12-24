@@ -26,7 +26,9 @@ pub use jadoo::{
 };
 pub use loudness::LoudnessProcessor;
 pub use spatial::SpatialAudioProcessor;
-pub use transition::{DjFilterMode, TransitionFilterProcessor};
+pub use transition::{
+    CrossfadeFrameParams, CrossfadeRender, DjFilterMode, TransitionFilterProcessor,
+};
 
 use crate::FloatAudioProcessor;
 use std::sync::{
@@ -208,6 +210,12 @@ impl DspChain {
     }
     pub fn set_transition(&mut self, mode: DjFilterMode, progress: f32, incoming: bool) {
         self.transition.configure(mode, progress, incoming);
+    }
+    pub fn set_transition_cutoffs(&mut self, low_pass_hz: f32, high_pass_hz: f32) {
+        self.transition.set_cutoffs(low_pass_hz, high_pass_hz);
+    }
+    pub fn open_transition(&mut self) {
+        self.transition.open();
     }
     pub fn sync_parameters(&mut self, params: &DspParameters) {
         let base_threshold_db = LoudnessProcessor::base_limiter_threshold_db();

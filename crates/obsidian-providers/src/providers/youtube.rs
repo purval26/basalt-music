@@ -739,6 +739,11 @@ impl YouTubeProvider {
             .header("X-YouTube-Client-Name", client_id)
             .header("X-YouTube-Client-Version", version)
             .json(&body);
+        if endpoint == "player" {
+            // Bound per-client InnerTube player calls so a stalled client fails over
+            // quickly instead of hanging for the shared 30s read timeout.
+            request = request.timeout(std::time::Duration::from_secs(6));
+        }
         if let Some(origin) = headers.get("Origin") {
             request = request.header("Origin", origin);
         }
@@ -746,22 +751,36 @@ impl YouTubeProvider {
             request = request.header("Referer", referer);
         }
         if let Some(cookie) = active_cookie.as_deref() {
-            // Match Android YouTubeInnertubeResolver.kt: send Cookie + SAPISIDHASH + X-Goog-AuthUser
-            // + X-Goog-PageId on web-shaped clients (avoid sending browser cookies to mobile/VR clients).
-            if matches!(client, "WEB_REMIX" | "WEB" | "TVHTML5") {
+            // Match Android YouTubeInnertubeResolver.kt:680-694: send user auth Cookie +
+            // SAPISIDHASH + X-Goog-AuthUser + X-Goog-PageId to all supports_cookie clients
+            // (including ANDROID_MUSIC and ANDROID). Only anonymous SOCS cookies are web-only.
+            let supports_cookie = PLAYER_CLIENTS
+                .iter()
+                .find(|s| s.key == client)
+                .is_some_and(|s| s.supports_cookie);
+            if supports_cookie {
                 request = request.header("Cookie", cookie);
-                let auth_origin = headers.get("Origin").map(String::as_str).unwrap_or(host);
-                request = request.header("X-Origin", auth_origin);
+                let auth_origin = headers
+                    .get("Origin")
+                    .map(String::as_str)
+                    .unwrap_or("https://www.youtube.com");
+                if headers.contains_key("Origin") {
+                    request = request.header("X-Origin", auth_origin);
+                }
                 if let Some(sapisid) = extract_sapisid(cookie) {
                     request = request.header(
                         "Authorization",
                         generate_sapisid_hash(&sapisid, auth_origin),
                     );
                 }
-                if let Some(auth_user) = auth_user_override() {
+                if let Some(auth_user) = auth_user_override()
+                    .filter(|u| !u.is_empty() && u.chars().all(|ch| ch.is_ascii_digit()))
+                {
                     request = request.header("X-Goog-AuthUser", auth_user);
                 }
-                if let Some(page_id) = page_id_override() {
+                if let Some(page_id) = page_id_override()
+                    .filter(|p| !p.is_empty() && p != "null" && p != "undefined")
+                {
                     request = request.header("X-Goog-PageId", page_id);
                 }
             }
@@ -784,11 +803,10 @@ impl YouTubeProvider {
             .find(|(key, _)| key == "clen")
             .and_then(|(_, value)| value.parse::<u64>().ok());
         let Some(length) = length else { return Ok(()) };
-        // Probe both past 1 MiB and near the tail of the file so GVS URLs that
-        // cap out around ~1.1 MiB are rejected before prefetch starts.
-        for start in deep_probe_offsets(length) {
+        // Probe both past 1 MiB and near the tail of the file in parallel so GVS URLs
+        // that cap out around ~1.1 MiB are rejected in a single RTT before playback starts.
+        let probe_futs = deep_probe_offsets(length).into_iter().map(|start| async move {
             let mut last_error = String::new();
-            let mut passed = false;
             for window in [16 * 1024u64, 4 * 1024, 1024] {
                 let end = start.saturating_add(window - 1).min(length - 1);
                 let mut request = self
@@ -810,17 +828,15 @@ impl YouTubeProvider {
                     crate::dev_log!(
                         "YouTube deep range probe passed: client={client_name} range={start}-{end}"
                     );
-                    passed = true;
-                    break;
+                    return Ok(());
                 }
                 last_error = format!("bytes={start}-{end} returned no bytes");
             }
-            if !passed {
-                return Err(ProviderError::Response(format!(
-                    "deep media range failed after smaller retries: {last_error}"
-                )));
-            }
-        }
+            Err(ProviderError::Response(format!(
+                "deep media range failed after smaller retries: {last_error}"
+            )))
+        });
+        futures_util::future::try_join_all(probe_futs).await?;
         Ok(())
     }
 
@@ -1820,7 +1836,13 @@ impl MusicProvider for YouTubeProvider {
         };
         let mut saw_bot_or_limit = false;
         let mut invalidated_visitor = false;
+        let mut cookie_session_active = has_session;
         for spec in clients_to_try {
+            // Match YouTubeInnertubeResolver.kt:825/906: once a cookie-backed client gets a clear
+            // LOGIN_REQUIRED reject, skip remaining stale-cookie clients straight to anonymous ones.
+            if !cookie_session_active && has_session && spec.supports_cookie {
+                continue;
+            }
             let (name, ver, client_id) = (spec.key, spec.version, spec.client_id);
             let v = match self
                 .call("player", Value::Null, name, ver, client_id, id)
@@ -1863,7 +1885,21 @@ impl MusicProvider for YouTubeProvider {
             };
             let status = v["playabilityStatus"]["status"].as_str();
             let reason = v["playabilityStatus"]["reason"].as_str().unwrap_or("");
-            if status == Some("LOGIN_REQUIRED") || is_bot_check_message(reason) {
+            let reason_lower = reason.to_ascii_lowercase();
+            let is_bot_or_rate = is_bot_check_message(reason);
+            let is_clear_login_reject = status == Some("LOGIN_REQUIRED")
+                && !is_bot_or_rate
+                && !reason_lower.contains("confirm your age")
+                && !reason_lower.contains("age-restricted");
+            let is_reload_unplayable = status == Some("UNPLAYABLE")
+                && reason_lower.contains("needs to be reloaded");
+            if is_clear_login_reject && cookie_session_active && spec.supports_cookie {
+                saw_bot_or_limit = true;
+                cookie_session_active = false;
+                if let Ok(mut health) = self.client_health.write() {
+                    health.mark_failed(name, now_unix_ms());
+                }
+            } else if status == Some("LOGIN_REQUIRED") || is_bot_or_rate || is_reload_unplayable {
                 saw_bot_or_limit = true;
                 if let Ok(mut health) = self.client_health.write() {
                     health.mark_failed(name, now_unix_ms());
@@ -1926,28 +1962,26 @@ impl MusicProvider for YouTubeProvider {
                         bitrate: f["bitrate"].as_u64().unwrap_or(0) as u32,
                         headers: media_headers(&actual_client),
                     };
-                    match self.prober.probe(&stream.url, &stream.headers).await {
-                        Ok(()) => match self.android_style_probe(&stream, &actual_client).await {
-                            Ok(()) => {
-                                if let Ok(mut health) = self.client_health.write() {
-                                    health.mark_healthy(name);
-                                }
-                                self.breaker.record_success().await;
-                                return Ok(Some(stream));
+                    let has_clen = url::Url::parse(&stream.url).ok().is_some_and(|u| {
+                        u.query_pairs()
+                            .any(|(k, v)| k == "clen" && v.parse::<u64>().is_ok())
+                    });
+                    let probe_result = if has_clen {
+                        self.android_style_probe(&stream, &actual_client).await
+                    } else {
+                        self.prober.probe(&stream.url, &stream.headers).await
+                    };
+                    match probe_result {
+                        Ok(()) => {
+                            if let Ok(mut health) = self.client_health.write() {
+                                health.mark_healthy(name);
                             }
-                            Err(error) => {
-                                if error.to_string().contains("403") {
-                                    saw_bot_or_limit = true;
-                                }
-                                crate::dev_log!(
-                                    "YouTube deep range refused: video_id={id} client={actual_client} error={error}"
-                                );
-                            }
-                        },
+                            self.breaker.record_success().await;
+                            return Ok(Some(stream));
+                        }
                         Err(error) => {
-                            if error.to_string().contains("403")
-                                || error.to_string().contains("429")
-                            {
+                            let msg = error.to_string();
+                            if msg.contains("403") || msg.contains("429") {
                                 saw_bot_or_limit = true;
                             }
                             crate::dev_log!(

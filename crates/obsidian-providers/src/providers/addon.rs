@@ -1122,7 +1122,8 @@ fn no_redirect_client() -> reqwest::Client {
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(12)
                 .pool_idle_timeout(std::time::Duration::from_secs(120))
-                .connect_timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(6))
+                .read_timeout(std::time::Duration::from_secs(15))
                 .build()
                 .expect("valid no-redirect HTTP client")
         })
@@ -1465,7 +1466,10 @@ impl AddonProvider {
             "/System/Info/Public",
         ] {
             let probe_url = self.with_base_query(&format!("{}{path}", self.base));
-            let mut req = self.client.get(probe_url);
+            let mut req = self
+                .client
+                .get(probe_url)
+                .timeout(std::time::Duration::from_secs(4));
             for (name, value) in &headers {
                 req = req.header(name, value);
             }
@@ -1514,7 +1518,9 @@ impl AddonProvider {
             .map_err(|e| ProviderError::Response(format!("invalid addon URL: {e}")))?;
         let mut send_auth = true;
         for _ in 0..5 {
-            let mut req = client.get(current.clone());
+            let mut req = client
+                .get(current.clone())
+                .timeout(std::time::Duration::from_secs(15));
             for (name, value) in headers {
                 if !send_auth && name.eq_ignore_ascii_case("authorization") {
                     continue;
@@ -1594,6 +1600,7 @@ impl AddonProvider {
         let mut req = self
             .client
             .get(url)
+            .timeout(std::time::Duration::from_secs(5))
             .header("Accept", "*/*")
             .header("Range", "bytes=0-63");
         for (name, value) in headers {
@@ -1654,6 +1661,12 @@ impl AddonProvider {
                 info.bit_depth,
                 info.channels
             );
+            let tier = if info.bit_depth > 16 || info.sample_rate_hz > 48_000 {
+                AudioQualityTier::HiResLossless
+            } else {
+                AudioQualityTier::Lossless
+            };
+            return Ok((tier, "audio/flac", "flac"));
         }
         if let Some(detected) = classify_container_magic(&b) {
             return Ok(detected);
@@ -1703,7 +1716,10 @@ impl MusicProvider for AddonProvider {
             .as_ref()
             .is_some_and(AddonManifest::supports_dolby_atmos);
         let url = self.search_url_with_settings(kind, trimmed, manifest.as_ref(), "lossless", wants_atmos);
-        let mut req = self.client.get(url);
+        let mut req = self
+            .client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10));
         for (name, value) in self.auth_headers() {
             req = req.header(name, value);
         }

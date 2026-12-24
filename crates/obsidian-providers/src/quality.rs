@@ -72,8 +72,7 @@ impl AudioQuality {
 
     pub const fn permits(self, kind: SourceKind) -> bool {
         match self {
-            Self::MonochromeLossless => true,
-            Self::Lossless => !matches!(kind, SourceKind::Monochrome),
+            Self::MonochromeLossless | Self::Lossless => true,
             Self::High => !matches!(kind, SourceKind::Monochrome | SourceKind::Addon),
             Self::Medium | Self::Low => matches!(kind, SourceKind::YouTube),
         }
@@ -492,7 +491,7 @@ mod tests {
         assert!(AudioQuality::High.permits(SourceKind::JioSaavn));
         assert!(!AudioQuality::High.permits(SourceKind::Monochrome));
         assert!(AudioQuality::Lossless.permits(SourceKind::Addon));
-        assert!(!AudioQuality::Lossless.permits(SourceKind::Monochrome));
+        assert!(AudioQuality::Lossless.permits(SourceKind::Monochrome));
         assert!(AudioQuality::MonochromeLossless.permits(SourceKind::Monochrome));
 
         assert_eq!(AudioQuality::from_name("normal"), AudioQuality::Medium);

@@ -124,7 +124,7 @@ export function EdgeBeatAura({
         .finally(() => {
           inFlight = false;
         });
-    }, 36);
+    }, 16);
     return () => {
       cancelled = true;
       window.clearInterval(poll);
