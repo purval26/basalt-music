@@ -15,15 +15,53 @@
     <code>Windows</code> · <code>Tauri v2</code> · <code>Rust 2021</code> · <code>React 19</code> · <code>TypeScript</code>
   </p>
 
-  [**Installation**](#installation) · [**Features**](#features) · [**Progress**](#progress) · [**Tech Stack**](#tech-stack) · [**Architecture**](#architecture) · [**Building**](#building-from-source) · [**Contributing**](#contributing) · [**Credits**](#credits) · [**Disclaimer**](#disclaimer) · [**License**](#license)
+  [**Screenshots**](#screenshots) · [**Installation**](#installation) · [**Features**](#features) · [**Progress**](#progress) · [**Tech Stack**](#tech-stack) · [**Architecture**](#architecture) · [**Building**](#building-from-source) · [**Contributing**](#contributing) · [**Credits**](#credits) · [**Disclaimer**](#disclaimer) · [**License**](#license)
 </div>
 
 > [!IMPORTANT]
 > Basalt Music is a standalone open-source desktop client and local audio player. It has no affiliation with, sponsorship from, or endorsement by YouTube, Google, Spotify, or any external streaming service.
 
+> [!NOTE]
+> **v0.1.1 Beta & Exam Break:** I'm stepping away briefly for university exams, so issue replies and new releases may be slower than usual until exams wrap up. Bug reports, DAC/WASAPI feedback, and feature suggestions are still welcome in GitHub Issues — active development and a full launch demo will resume right after.
+
 ---
 
 **Basalt Music** brings the Obsidian Music listening experience to the desktop with a lightweight Tauri v2 shell, a multi-crate Rust backend for lossless decoding and real-time audio processing, and a liquid-glass React interface designed for smooth playback, synced lyrics, and seamless transitions.
+
+## <a id="screenshots"></a>Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/shot-home.png" alt="Home &amp; Liquid Glass Dock" width="100%" />
+  <br />
+  <sub><b>Home &amp; Liquid Glass Dock</b></sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/shot-lyrics.png" alt="Now Playing &amp; Syllable-Synced Lyrics" width="100%" />
+      <br />
+      <sub><b>Now Playing &amp; Syllable-Synced Lyrics</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/shot-pipeline.png" alt="Hi-Res Audio Pipeline (96 kHz / 32-bit Float PCM)" width="100%" />
+      <br />
+      <sub><b>Hi-Res Audio Pipeline (96 kHz / 32-bit Float PCM)</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/shot-browse.png" alt="Search &amp; Browse Categories" width="100%" />
+      <br />
+      <sub><b>Search &amp; Browse Categories</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/shot-dsp.png" alt="Equalizer &amp; JadOO DSP" width="100%" />
+      <br />
+      <sub><b>Equalizer &amp; JadOO DSP</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## <a id="features"></a>Features
 
