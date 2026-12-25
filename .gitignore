@@ -3,3 +3,6 @@ dist/
 target/
 src-tauri/gen/
 *.log
+*.tsbuildinfo
+Microsoft/
+*.zip

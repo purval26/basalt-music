@@ -264,6 +264,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "basalt-music"
+version = "0.1.0"
+dependencies = [
+ "obsidian-audio",
+ "obsidian-db",
+ "obsidian-lyrics",
+ "obsidian-providers",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "smtc-tokio",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2854,6 +2873,7 @@ dependencies = [
  "ringbuf",
  "rubato",
  "serde",
+ "serde_json",
  "symphonia",
  "url",
  "windows 0.62.2",
@@ -2872,28 +2892,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsidian-desktop"
-version = "0.1.0"
-dependencies = [
- "obsidian-audio",
- "obsidian-db",
- "obsidian-lyrics",
- "obsidian-providers",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "smtc-tokio",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "obsidian-lyrics"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "quick-xml",
  "regex",

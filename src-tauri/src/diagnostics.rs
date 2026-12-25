@@ -372,7 +372,7 @@ pub fn build_diagnostic_report(ctx: &DiagnosticContext<'_>) -> (String, usize, b
     sb.push('\n');
 
     sb.push_str("── [2. APPLICATION BUILD & STORAGE] ────────────────────────────────────────────\n");
-    sb.push_str("Package ID       : netlify.purvaldev.basalt-music\n");
+    sb.push_str("Package ID       : purval.basalt_music\n");
     sb.push_str(&format!("App Version      : v{}\n", ctx.app_version));
     sb.push_str("Android Baseline : Obsidian-Music v3.5.3 (versionCode 17, commit 106237b)\n");
     sb.push_str(&format!(
