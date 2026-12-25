@@ -171,7 +171,7 @@ mod media_controls {
                                             published_duration = track.duration_ms;
                                             published_key = Some(key);
                                             let artists = if meta.artist.trim().is_empty() {
-                                                vec!["Obsidian Music".to_string()]
+                                                vec!["Basalt Music".to_string()]
                                             } else {
                                                 vec![meta.artist.clone()]
                                             };
@@ -1821,7 +1821,7 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
     media.loaded_meta(
         &entry.title,
         if entry.artist.is_empty() { "Unknown Artist" } else { &entry.artist },
-        entry.album.as_deref().unwrap_or("Obsidian Music"),
+        entry.album.as_deref().unwrap_or("Basalt Music"),
         (!entry.art.is_empty()).then(|| entry.art.clone()),
     );
 
@@ -2318,7 +2318,7 @@ async fn navigate_next(app: &AppHandle, auto_transition: bool) -> Result<Option<
                         app.state::<MediaControls>().loaded_meta(
                             &entry.title,
                             if entry.artist.is_empty() { "Unknown Artist" } else { &entry.artist },
-                            entry.album.as_deref().unwrap_or("Obsidian Music"),
+                            entry.album.as_deref().unwrap_or("Basalt Music"),
                             (!entry.art.is_empty()).then(|| entry.art.clone()),
                         );
                         let db = app.state::<Database>();
@@ -3905,7 +3905,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
                 app.state::<MediaControls>().loaded_meta(
                     &next.title,
                     if next.artist.is_empty() { "Unknown Artist" } else { &next.artist },
-                    next.album.as_deref().unwrap_or("Obsidian Music"),
+                    next.album.as_deref().unwrap_or("Basalt Music"),
                     (!next.art.is_empty()).then(|| next.art.clone()),
                 );
                 let _ = db.record_play(
@@ -4120,7 +4120,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
             media.loaded_meta(
                 &next.title,
                 if next.artist.is_empty() { "Unknown Artist" } else { &next.artist },
-                next.album.as_deref().unwrap_or("Obsidian Music"),
+                next.album.as_deref().unwrap_or("Basalt Music"),
                 (!next.art.is_empty()).then(|| next.art.clone()),
             );
             let _ = db.record_play(
@@ -5158,7 +5158,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
 
     let window = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
-        .title("Obsidian Music")
+        .title("Basalt Music")
         .inner_size(1120.0, 720.0)
         .min_inner_size(760.0, 520.0)
         .background_color(tauri::webview::Color(5, 5, 7, 255))
@@ -7554,7 +7554,7 @@ pub fn run() {
 
             TrayIconBuilder::new()
                 .icon(icon)
-                .tooltip("Obsidian Music")
+                .tooltip("Basalt Music")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -7593,7 +7593,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Obsidian Music");
+        .expect("error while building Basalt Music");
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { api, .. } = event {

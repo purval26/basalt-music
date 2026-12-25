@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="src/assets/logo_animated.webp" alt="Obsidian Music Desktop Logo" width="120" />
+  <img src="src/assets/logo_animated.webp" alt="Basalt Music Logo" width="120" />
 
-  # Obsidian Music Desktop
+  # Basalt Music
 
   <p align="center">
     <strong>A native desktop music player powered by Rust, Tauri v2, React 19, and a custom real-time audio DSP engine.</strong>
@@ -19,11 +19,11 @@
 </div>
 
 > [!IMPORTANT]
-> Obsidian Music Desktop is a standalone open-source desktop client and local audio player. It has no affiliation with, sponsorship from, or endorsement by YouTube, Google, Spotify, or any external streaming service.
+> Basalt Music is a standalone open-source desktop client and local audio player. It has no affiliation with, sponsorship from, or endorsement by YouTube, Google, Spotify, or any external streaming service.
 
 ---
 
-**Obsidian Music Desktop** brings the Obsidian Music listening experience to the desktop with a lightweight Tauri v2 shell, a multi-crate Rust backend for lossless decoding and real-time audio processing, and a liquid-glass React interface designed for smooth playback, synced lyrics, and seamless transitions.
+**Basalt Music** brings the Obsidian Music listening experience to the desktop with a lightweight Tauri v2 shell, a multi-crate Rust backend for lossless decoding and real-time audio processing, and a liquid-glass React interface designed for smooth playback, synced lyrics, and seamless transitions.
 
 ## <a id="features"></a>Features
 
@@ -78,7 +78,7 @@ The repository is organized as a Cargo workspace paired with a Vite/React fronte
 - **Node.js:** 20+ (with `npm`)
 - **Rust Toolchain:** Stable `rustc` and `cargo` via `rustup`
 - **Windows Build Tools:** Visual Studio Build Tools (C++ workload) and Microsoft Edge WebView2 Runtime
-- **FFmpeg (Runtime, recommended):** Used for Opus stream decoding and FLAC transcoding. Auto-detected when placed next to `obsidian-desktop.exe`, on `PATH`, installed via WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe`), or at `C:\ffmpeg\bin\ffmpeg.exe`.
+- **FFmpeg (Runtime, recommended):** Used for Opus stream decoding and FLAC transcoding. Auto-detected when placed next to `basalt-music.exe`, on `PATH`, installed via WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe`), or at `C:\ffmpeg\bin\ffmpeg.exe`.
 
 ### Development
 

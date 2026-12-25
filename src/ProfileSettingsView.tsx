@@ -2094,7 +2094,7 @@ export function ProfileSettingsView({
                       ? "Live WASAPI endpoint, bit-perfect status, and detected Windows output devices."
                       : openModal === "diagnostics"
                         ? "Live engine, provider, auth, and storage snapshot."
-                        : "Obsidian Music Desktop v0.1.0 (Tauri v2 + Rust Float32 engine)."}
+                        : "Basalt Music v0.1.0 (Tauri v2 + Rust Float32 engine)."}
           </GlassDialogDescription>
 
           {openModal === "audio_pipeline" && (

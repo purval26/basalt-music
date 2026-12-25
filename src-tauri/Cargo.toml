@@ -1,12 +1,12 @@
 [package]
-name = "obsidian-desktop"
+name = "basalt-music"
 version = "0.1.0"
-description = "Obsidian Music desktop shell"
-authors = ["Obsidian Music"]
+description = "Basalt Music desktop shell"
+authors = ["Basalt Music"]
 edition = "2021"
 
 [lib]
-name = "obsidian_desktop_lib"
+name = "basalt_music_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
