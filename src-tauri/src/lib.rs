@@ -1420,24 +1420,25 @@ fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
 
 fn record_nerd_stats_local(app: &AppHandle, path: &Path, source_name: &str, label: &str) {
     let (_, mime, codec) = infer_local_stream_meta(path);
+    let path_str = path.to_string_lossy().into_owned();
     let container = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
-    let mime_lower = mime.to_ascii_lowercase();
-    let is_lossless = mime_lower.contains("flac")
-        || mime_lower.contains("alac")
-        || mime_lower.contains("wav")
-        || mime_lower.contains("pcm");
+    let inferred_lossless_codec = obsidian_providers::lossless_codec_from_uri(&path_str);
+    let is_lossless = obsidian_providers::is_lossless_mime(mime) || inferred_lossless_codec.is_some();
+    let effective_codec = inferred_lossless_codec.unwrap_or(codec);
     let stats = app.state::<obsidian_providers::NerdStatsState>();
+    stats.set_active_media_id(Some(&path_str));
+    stats.record_playback_state(label);
     stats.record(obsidian_providers::NerdStatsSnapshot {
-        media_id: Some(path.to_string_lossy().into_owned()),
+        media_id: Some(path_str),
         source_name: Some(source_name.to_owned()),
         mime_type: Some(mime.to_owned()),
         container,
-        codec: Some(codec.to_owned()),
+        codec: Some(effective_codec.to_owned()),
         claimed: Some(obsidian_providers::ClaimedStreamFormat {
-            codec: Some(codec.to_owned()),
+            codec: Some(effective_codec.to_owned()),
             is_lossless,
             ..Default::default()
         }),
@@ -1886,6 +1887,10 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
         })
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
     let cache_key = SourceResolver::cache_key_for(&candidate);
+    if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+        stats.set_active_media_id(Some(&cache_key));
+        stats.record_playback_state("Resolving");
+    }
     upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
     if let Some(active_state) = app.try_state::<ActiveStreamState>() {
         if let Ok(mut retry) = active_state.retry_state.lock() {
@@ -3164,6 +3169,10 @@ async fn resolve_and_play(
             (q, Arc::clone(&qs.upgrade))
         })
         .unwrap_or_else(|| (AudioQuality::MonochromeLossless, Arc::new(QualityUpgrade::new())));
+    if let Some(stats) = app.try_state::<obsidian_providers::NerdStatsState>() {
+        stats.set_active_media_id(Some(&cache_key));
+        stats.record_playback_state("Resolving");
+    }
     upgrade_mgr.prepare_fresh_playback_attempt(&cache_key);
 
     let (stream, started_fast) = resolve_stream_with_upgrade_plan(

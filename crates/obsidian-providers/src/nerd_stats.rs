@@ -143,23 +143,38 @@ impl NerdStatsSnapshot {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 struct DecodedAudioMeta {
     sample_rate_hz: u32,
     channels: u16,
     bit_depth: u16,
 }
 
-#[derive(Default)]
 struct NerdStatsInner {
     active_media_id: Option<String>,
     current: NerdStatsSnapshot,
     last_known: Option<NerdStatsSnapshot>,
+    playback_state_label: String,
     recorded_sources: HashMap<String, String>,
     declared_formats: HashMap<String, ClaimedStreamFormat>,
     recorded_decoders: HashMap<String, String>,
     recorded_audio_meta: HashMap<String, DecodedAudioMeta>,
     racing_lossless: HashSet<String>,
+}
+
+impl Default for NerdStatsInner {
+    fn default() -> Self {
+        Self {
+            active_media_id: None,
+            current: NerdStatsSnapshot::default(),
+            last_known: None,
+            playback_state_label: "Idle / No track active".to_owned(),
+            recorded_sources: HashMap::new(),
+            declared_formats: HashMap::new(),
+            recorded_decoders: HashMap::new(),
+            recorded_audio_meta: HashMap::new(),
+            racing_lossless: HashSet::new(),
+        }
+    }
 }
 
 /// Thread-safe holder for active & per-track NerdStats (mirrors Android `NerdStats` object).
@@ -169,6 +184,92 @@ pub struct NerdStatsState {
 }
 
 impl NerdStatsState {
+    pub fn record_playback_state(&self, state: &str) {
+        let trimmed = state.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.write() {
+            g.playback_state_label = trimmed.to_owned();
+        }
+    }
+
+    pub fn current_playback_state(&self) -> String {
+        self.inner
+            .read()
+            .map(|g| g.playback_state_label.clone())
+            .unwrap_or_else(|_| "Idle / No track active".to_owned())
+    }
+
+    pub fn active_media_id(&self) -> Option<String> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.active_media_id.clone())
+    }
+
+    /// Sets the currently active playing track ID. Switching tracks restores
+    /// previously recorded metadata for `media_id` without letting standby or
+    /// prewarmed tracks pollute the active snapshot.
+    pub fn set_active_media_id(&self, media_id: Option<&str>) {
+        let normalized = media_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Ok(mut g) = self.inner.write() {
+            let previous = g.active_media_id.clone();
+            g.active_media_id = normalized.clone();
+            match normalized {
+                None => {
+                    g.current = NerdStatsSnapshot::default().classify();
+                }
+                Some(ref id) if previous.as_deref() != Some(id.as_str()) => {
+                    if let Some(declared) = g.declared_formats.get(id).cloned() {
+                        let source = g
+                            .recorded_sources
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| "Stream".to_owned());
+                        let decoder = g.recorded_decoders.get(id).cloned();
+                        let decoded_meta = g.recorded_audio_meta.get(id).copied();
+                        let snap = NerdStatsSnapshot {
+                            media_id: Some(id.clone()),
+                            source_name: Some(source),
+                            mime_type: declared.codec.clone(),
+                            container: declared.codec.clone(),
+                            codec: declared.codec.clone(),
+                            bitrate_kbps: declared.kbps,
+                            sample_rate_hz: declared
+                                .sample_rate_hz
+                                .or_else(|| decoded_meta.map(|m| m.sample_rate_hz)),
+                            channels: declared
+                                .channels
+                                .or_else(|| decoded_meta.map(|m| m.channels)),
+                            bit_depth: declared
+                                .bit_depth
+                                .or_else(|| decoded_meta.filter(|m| m.bit_depth > 0).map(|m| m.bit_depth)),
+                            decoder_name: decoder,
+                            racing_lossless: g.racing_lossless.contains(id),
+                            claimed: Some(declared),
+                            ..Default::default()
+                        }
+                        .classify();
+                        g.last_known = Some(snap.clone());
+                        g.current = snap;
+                    } else {
+                        g.current = NerdStatsSnapshot {
+                            media_id: Some(id.clone()),
+                            racing_lossless: g.racing_lossless.contains(id),
+                            ..Default::default()
+                        }
+                        .classify();
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
     pub fn record(&self, mut snap: NerdStatsSnapshot) {
         if let Ok(mut g) = self.inner.write() {
             if let Some(id) = snap.media_id.clone() {
@@ -181,12 +282,44 @@ impl NerdStatsState {
                 if let Some(claimed) = snap.claimed.clone() {
                     g.declared_formats.insert(id.clone(), claimed);
                 }
+                // Standby isolation: if another track is currently active, store
+                // metadata per-track above without polluting the active snapshot.
+                if let Some(ref active) = g.active_media_id {
+                    if active != &id {
+                        return;
+                    }
+                } else {
+                    g.active_media_id = Some(id.clone());
+                }
+                let same_format = snap.claimed.is_some() && g.current.claimed == snap.claimed;
+                if same_format {
+                    if snap.mime_type.is_none() {
+                        snap.mime_type = g.current.mime_type.clone();
+                    }
+                    if snap.bitrate_kbps.is_none() {
+                        snap.bitrate_kbps = g.current.bitrate_kbps;
+                    }
+                    if snap.sample_rate_hz.is_none() {
+                        snap.sample_rate_hz = g.current.sample_rate_hz;
+                    }
+                    if snap.channels.is_none() {
+                        snap.channels = g.current.channels;
+                    }
+                    if snap.bit_depth.is_none() {
+                        snap.bit_depth = g.current.bit_depth;
+                    }
+                    if snap.decoder_name.is_none() {
+                        snap.decoder_name = g.current.decoder_name.clone();
+                    }
+                }
                 snap.racing_lossless = g.racing_lossless.contains(&id);
-                g.active_media_id = Some(id);
             } else if let Some(ref active) = g.active_media_id {
                 snap.racing_lossless = g.racing_lossless.contains(active);
             }
             let classified = snap.classify();
+            if let (Some(ref id), Some(ref reconciled)) = (&classified.media_id, &classified.claimed) {
+                g.declared_formats.insert(id.clone(), reconciled.clone());
+            }
             g.last_known = Some(classified.clone());
             g.current = classified;
         }
@@ -213,7 +346,8 @@ impl NerdStatsState {
             if !decoder_name.is_empty() {
                 next.decoder_name = Some(decoder_name.to_owned());
             }
-            if let Some(ref id) = g.active_media_id.clone() {
+            let active_id = g.active_media_id.clone();
+            if let Some(ref id) = active_id {
                 if !decoder_name.is_empty() {
                     g.recorded_decoders
                         .insert(id.clone(), decoder_name.to_owned());
@@ -231,6 +365,9 @@ impl NerdStatsState {
                 next.racing_lossless = g.racing_lossless.contains(id);
             }
             let classified = next.classify();
+            if let (Some(ref id), Some(ref reconciled)) = (&active_id, &classified.claimed) {
+                g.declared_formats.insert(id.clone(), reconciled.clone());
+            }
             g.last_known = Some(classified.clone());
             g.current = classified;
         }
@@ -260,6 +397,32 @@ impl NerdStatsState {
         }
     }
 
+    pub fn clear(&self, media_id: Option<&str>, clear_history: bool) {
+        if let Ok(mut g) = self.inner.write() {
+            if let Some(id) = media_id {
+                g.recorded_sources.remove(id);
+                g.declared_formats.remove(id);
+                g.recorded_decoders.remove(id);
+                g.recorded_audio_meta.remove(id);
+                g.racing_lossless.remove(id);
+                if g.active_media_id.as_deref() == Some(id) {
+                    g.current = NerdStatsSnapshot::default().classify();
+                }
+            } else {
+                g.recorded_decoders.clear();
+                g.recorded_audio_meta.clear();
+                g.current = NerdStatsSnapshot::default().classify();
+                g.active_media_id = None;
+                if clear_history {
+                    g.recorded_sources.clear();
+                    g.declared_formats.clear();
+                    g.last_known = None;
+                    g.playback_state_label = "Idle / No track active".to_owned();
+                }
+            }
+        }
+    }
+
     pub fn current(&self) -> NerdStatsSnapshot {
         self.inner
             .read()
@@ -278,12 +441,75 @@ impl NerdStatsState {
     }
 }
 
+/// Word-boundary lossless MIME/codec matcher mirroring Android `NerdStats.LOSSLESS_TOKEN`.
 pub fn is_lossless_mime(mime: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "flac",
+        "x-flac",
+        "alac",
+        "wav",
+        "x-wav",
+        "wave",
+        "aiff",
+        "x-aiff",
+        "aif",
+        "pcm",
+        "lpcm",
+        "ape",
+        "x-ape",
+        "monkey",
+        "monkeys",
+        "wavpack",
+        "x-wavpack",
+        "wv",
+        "dsd",
+        "dsf",
+        "dff",
+        "mqa",
+        "lossless",
+    ];
     let lower = mime.to_ascii_lowercase();
-    lower.contains("flac")
-        || lower.contains("alac")
-        || lower.contains("wav")
-        || lower.contains("pcm")
+    let bytes = lower.as_bytes();
+    for token in TOKENS {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(token) {
+            let start = search_from + rel;
+            let end = start + token.len();
+            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                return true;
+            }
+            search_from = start + 1;
+        }
+    }
+    false
+}
+
+pub fn lossless_codec_from_extension(ext: &str) -> Option<&'static str> {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match clean.as_str() {
+        "flac" => Some("flac"),
+        "alac" => Some("alac"),
+        "wav" => Some("wav"),
+        "aiff" | "aif" => Some("aiff"),
+        "ape" => Some("ape"),
+        "wv" => Some("wv"),
+        "dsf" => Some("dsf"),
+        "dff" => Some("dff"),
+        _ => None,
+    }
+}
+
+pub fn lossless_codec_from_uri(uri: &str) -> Option<&'static str> {
+    let path = uri.split('?').next().unwrap_or(uri);
+    let path = path.split('#').next().unwrap_or(path);
+    let (_, ext) = path.rsplit_once('.')?;
+    lossless_codec_from_extension(ext)
+}
+
+pub fn is_lossless_file_uri(uri: &str) -> bool {
+    lossless_codec_from_uri(uri).is_some()
 }
 
 pub fn is_known_lossy_mime(mime: &str) -> bool {
@@ -310,6 +536,62 @@ pub fn is_dolby_atmos_mime(mime: &str) -> bool {
         || lower.contains("true-hd")
         || lower.contains("truehd")
         || lower.contains("atmos")
+}
+
+pub fn codec_label(mime: &str) -> Option<String> {
+    let trimmed = mime.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let label = if lower.contains("flac") {
+        "FLAC"
+    } else if lower.contains("alac") {
+        "ALAC"
+    } else if lower.contains("aiff") || lower == "aif" {
+        "AIFF"
+    } else if lower.contains("wavpack") || lower == "wv" {
+        "WavPack"
+    } else if lower.contains("x-ape") || lower == "ape" || lower.contains("monkey") {
+        "APE"
+    } else if lower.contains("dsf") || lower.contains("dff") || lower.contains("dsd") {
+        "DSD"
+    } else if lower.contains("mqa") {
+        "MQA"
+    } else if lower.contains("lpcm") || lower.contains("pcm") {
+        "PCM"
+    } else if lower.contains("wav") || lower.contains("wave") {
+        "WAV"
+    } else if lower.contains("opus") {
+        "Opus"
+    } else if lower.contains("mp4a") || lower.contains("aac") {
+        "AAC"
+    } else if lower.contains("ac4") || lower.contains("ac-4") {
+        "Dolby AC-4 (Atmos)"
+    } else if lower.contains("true-hd") || lower.contains("truehd") {
+        "Dolby TrueHD"
+    } else if lower.contains("eac3-joc") {
+        "E-AC-3 JOC (Atmos)"
+    } else if lower.contains("eac3") {
+        "E-AC-3"
+    } else if lower.contains("ac3") || lower.contains("ac-3") {
+        "Dolby Digital (AC-3)"
+    } else if lower.contains("dts") {
+        "DTS"
+    } else if lower.contains("mp3") || lower.contains("mpeg") {
+        "MP3"
+    } else if lower.contains("vorbis") {
+        "Vorbis"
+    } else {
+        return Some(
+            trimmed
+                .rsplit('/')
+                .next()
+                .unwrap_or(trimmed)
+                .to_ascii_uppercase(),
+        );
+    };
+    Some(label.to_owned())
 }
 
 #[cfg(test)]
@@ -456,5 +738,97 @@ mod tests {
         let c2 = upgraded.claimed.as_ref().expect("claimed present");
         assert!(c2.is_lossless);
         assert_eq!(c2.bit_depth, Some(24));
+    }
+
+    #[test]
+    fn standby_isolation_prevents_prewarm_polluting_active_stats_and_restores_on_switch() {
+        let state = NerdStatsState::default();
+        state.set_active_media_id(Some("active-1"));
+        state.record(NerdStatsSnapshot {
+            media_id: Some("active-1".to_owned()),
+            source_name: Some("YouTube Music".to_owned()),
+            mime_type: Some("audio/webm".to_owned()),
+            codec: Some("opus".to_owned()),
+            bitrate_kbps: Some(160),
+            ..Default::default()
+        });
+        assert_eq!(state.current().media_id.as_deref(), Some("active-1"));
+        assert_eq!(state.current().quality_badge, "Medium Quality");
+
+        // Standby/prewarmed track records metadata without polluting active current snapshot
+        state.record(NerdStatsSnapshot {
+            media_id: Some("standby-2".to_owned()),
+            source_name: Some("Monochrome".to_owned()),
+            mime_type: Some("audio/flac".to_owned()),
+            codec: Some("flac".to_owned()),
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            channels: Some(2),
+            claimed: Some(ClaimedStreamFormat {
+                codec: Some("flac".to_owned()),
+                sample_rate_hz: Some(96_000),
+                bit_depth: Some(24),
+                channels: Some(2),
+                is_lossless: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(state.current().media_id.as_deref(), Some("active-1"));
+        assert_eq!(state.current().quality_badge, "Medium Quality");
+
+        // Switching active_media_id to standby-2 immediately restores its recorded metadata
+        state.set_active_media_id(Some("standby-2"));
+        let switched = state.current();
+        assert_eq!(switched.media_id.as_deref(), Some("standby-2"));
+        assert_eq!(switched.source_name.as_deref(), Some("Monochrome"));
+        assert_eq!(switched.quality_badge, "Hi-Res Lossless");
+
+        // Playback state tracking & clear
+        state.record_playback_state("Playing");
+        assert_eq!(state.current_playback_state(), "Playing");
+        state.clear(Some("standby-2"), false);
+        assert_eq!(state.current().quality_badge, "Idle");
+        state.clear(None, true);
+        assert!(state.last_known().is_none());
+        assert_eq!(state.current_playback_state(), "Idle / No track active");
+    }
+
+    #[test]
+    fn lossless_mime_word_boundaries_and_file_uri_helpers() {
+        for mime in [
+            "audio/flac",
+            "audio/x-flac",
+            "audio/alac",
+            "audio/wav",
+            "audio/x-aiff",
+            "audio/aiff",
+            "audio/aif",
+            "audio/x-ape",
+            "audio/ape",
+            "audio/wavpack",
+            "audio/x-wavpack",
+            "wv",
+            "audio/dsd",
+            "audio/dsf",
+            "audio/dff",
+            "audio/mqa",
+            "lossless",
+        ] {
+            assert!(is_lossless_mime(mime), "expected lossless: {mime}");
+        }
+        // Word-boundary check: must NOT match substrings inside unrelated words
+        assert!(!is_lossless_mime("audio/escape"));
+        assert!(!is_lossless_mime("audio/waver"));
+        assert!(!is_lossless_mime("audio/aac"));
+
+        assert!(is_lossless_file_uri("file:///music/song.aiff"));
+        assert!(is_lossless_file_uri("file:///music/song.wv?v=1"));
+        assert!(is_lossless_file_uri("file:///music/song.dsf"));
+        assert!(!is_lossless_file_uri("file:///music/song.mp3"));
+        assert_eq!(lossless_codec_from_extension(".aif"), Some("aiff"));
+        assert_eq!(lossless_codec_from_uri("file:///music/track.ape#frag"), Some("ape"));
+        assert_eq!(codec_label("audio/wavpack").as_deref(), Some("WavPack"));
+        assert_eq!(codec_label("audio/dsf").as_deref(), Some("DSD"));
     }
 }

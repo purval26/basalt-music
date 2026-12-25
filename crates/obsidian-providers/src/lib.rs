@@ -13,8 +13,9 @@ pub use spotify::{
     ImportReconciliation, ScrapedSpotifyResult, ScrapedTrack, SpotifyTarget, SpotifyTargetKind,
 };
 pub use nerd_stats::{
-    is_dolby_atmos_mime, is_known_lossy_mime, is_lossless_mime, ClaimedStreamFormat,
-    NerdStatsSnapshot, NerdStatsState,
+    codec_label, is_dolby_atmos_mime, is_known_lossy_mime, is_lossless_file_uri, is_lossless_mime,
+    lossless_codec_from_extension, lossless_codec_from_uri, ClaimedStreamFormat, NerdStatsSnapshot,
+    NerdStatsState,
 };
 use std::{
     collections::{HashMap, VecDeque},
