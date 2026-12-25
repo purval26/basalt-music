@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Basalt Music",
   "version": "0.1.0",
-  "identifier": "purval.basalt_music",
+  "identifier": "purval.basalt-music",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
