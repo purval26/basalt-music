@@ -15,7 +15,7 @@
     <code>Windows</code> · <code>Tauri v2</code> · <code>Rust 2021</code> · <code>React 19</code> · <code>TypeScript</code>
   </p>
 
-  [**Features**](#features) · [**Progress**](#progress) · [**Tech Stack**](#tech-stack) · [**Architecture**](#architecture) · [**Building**](#building-from-source) · [**Contributing**](#contributing) · [**Credits**](#credits) · [**Disclaimer**](#disclaimer) · [**License**](#license)
+  [**Installation**](#installation) · [**Features**](#features) · [**Progress**](#progress) · [**Tech Stack**](#tech-stack) · [**Architecture**](#architecture) · [**Building**](#building-from-source) · [**Contributing**](#contributing) · [**Credits**](#credits) · [**Disclaimer**](#disclaimer) · [**License**](#license)
 </div>
 
 > [!IMPORTANT]
@@ -70,6 +70,29 @@ The repository is organized as a Cargo workspace paired with a Vite/React fronte
 - `crates/obsidian-providers/` — Search, catalog, and stream resolution providers
 - `crates/obsidian-lyrics/` — Synced lyrics fetching, parsing, and timing utilities
 - `crates/obsidian-db/` — Local SQLite schema, library persistence, and playlist storage
+
+## <a id="installation"></a>Installation (Windows x64)
+
+### 1. Download & Run the Installer
+
+1. Go to the **Releases** section of the [Basalt Music repository](https://github.com/purval26/basalt-music) and download the latest Windows x64 installer:
+   - **`Basalt Music_<version>_x64-setup.exe`** (NSIS installer — recommended)
+   - **`Basalt Music_<version>_x64_en-US.msi`** (MSI installer)
+2. Run the downloaded installer and follow the setup wizard.
+   - **Windows SmartScreen:** Because the binary is currently unsigned, Windows Defender SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
+3. Launch **Basalt Music** from the Start Menu or Desktop shortcut.
+
+### 2. Optional: Install FFmpeg (Recommended)
+
+FFmpeg unlocks Opus stream decoding and local FLAC transcoding. Basalt Music auto-detects it from `PATH`, WinGet, `C:\ffmpeg\bin\ffmpeg.exe`, or next to `basalt-music.exe`.
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+### 3. Updating
+
+Open **Settings → About → Check for Updates** inside Basalt Music to check GitHub Releases for newer builds, then run the new installer over your existing installation (your playlists, library, and settings in `%APPDATA%\purval.basalt-music\` are preserved).
 
 ## <a id="building-from-source"></a>Building from Source
 
