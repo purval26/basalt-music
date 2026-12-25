@@ -1,6 +1,6 @@
 [package]
 name = "basalt-music"
-version = "0.1.0"
+version = "0.1.1"
 description = "Basalt Music desktop shell"
 authors = ["Basalt Music"]
 edition = "2021"
