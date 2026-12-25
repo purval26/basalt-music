@@ -1597,6 +1597,11 @@ impl AddonProvider {
         url: &str,
         headers: &HashMap<String, String>,
     ) -> Result<(AudioQualityTier, &'static str, &'static str), ProviderError> {
+        if let Some(mime) = crate::StreamContainer::manifest_mime_of(url) {
+            return Err(ProviderError::Response(format!(
+                "addon stream is an unsupported manifest ({mime})"
+            )));
+        }
         let mut req = self
             .client
             .get(url)
@@ -1635,6 +1640,17 @@ impl AddonProvider {
                         .and_then(|v| v.trim().parse::<u64>().ok())
                 }
             });
+        if let Some(mime) = crate::StreamContainer::is_manifest_content_type(&content_type) {
+            let transport = if mime == crate::StreamContainer::MIME_MPD {
+                "dash"
+            } else {
+                "hls"
+            };
+            crate::StreamContainer::declare(url, transport);
+            return Err(ProviderError::Response(format!(
+                "addon stream returned manifest {content_type} ({mime})"
+            )));
+        }
         if content_type.contains("text/html") || content_type.contains("application/json") {
             return Err(ProviderError::Response(format!(
                 "addon stream returned {content_type} instead of audio"
@@ -1944,6 +1960,11 @@ impl MusicProvider for AddonProvider {
                         "addon stream response had no playable URL".into(),
                     ));
                 };
+                for key in ["transport", "container", "format"] {
+                    if let Some(transport) = json.get(key).and_then(Value::as_str) {
+                        crate::StreamContainer::declare(&resolved_url, transport);
+                    }
+                }
                 let merged = merge_origin_headers(&resolved_url, extra_headers);
                 (resolved_url, merged)
             } else if content_type.starts_with("audio/") || content_type.contains("octet-stream") {

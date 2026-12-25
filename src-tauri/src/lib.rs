@@ -34,7 +34,7 @@ use obsidian_providers::{
 use obsidian_providers::{
     shared_http_client, AudioQuality, AudioQualityTier, Cooldowns, DownloadQuality,
     GlobalBotBreaker, MusicProvider, ProviderConfig, QualityUpgrade, ResolvedStream, SearchPage,
-    SourceKind, SourceResolver, TrackCandidate,
+    SourceKind, SourceResolver, StreamContainer, TrackCandidate,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -1015,6 +1015,7 @@ fn trigger_stream_fallback_inner(
         }
     };
     if !decision.should_retry {
+        StreamContainer::clear(&snapshot.cache_key);
         let user_message = format_terminal_playback_error(&err_msg, http_status, false);
         dev_log!(
             "StreamFallback exhausted: key={} attempt={} http={http_status:?} confirmed_unavailable={confirmed_unavailable} retry_after_ms={retry_after_ms} err={err_msg}",
@@ -1396,6 +1397,10 @@ fn record_nerd_stats_remote(app: &AppHandle, stream: &ResolvedStream) {
     let media_id = app
         .try_state::<ActiveStreamState>()
         .and_then(|st| st.active.lock().ok().and_then(|g| g.as_ref().map(|a| a.cache_key.clone())));
+    if let Some(ref id) = media_id {
+        StreamContainer::served(id, &stream.url);
+        StreamContainer::record_alternative(id, stream.source_kind != SourceKind::YouTube);
+    }
     stats.record(obsidian_providers::NerdStatsSnapshot {
         media_id,
         source_name: Some(source_kind_label(stream.source_kind).to_owned()),
@@ -1483,14 +1488,16 @@ async fn resolve_stream_with_upgrade_plan(
     target_quality: AudioQuality,
     upgrade_mgr: &Arc<QualityUpgrade>,
 ) -> Result<(ResolvedStream, bool), String> {
-    let cached_upgrade = upgrade_mgr.forced_stream(cache_key);
+    let cached_upgrade = upgrade_mgr
+        .forced_stream(cache_key)
+        .filter(|s| !StreamContainer::is_manifest(&s.url));
     let plan = select_initial_stream_plan(
         cached_upgrade.as_ref(),
         candidate.source_kind,
         target_quality,
     );
     let work = async move {
-        match plan {
+        let result: Result<(ResolvedStream, bool), String> = match plan {
             InitialStreamPlan::UsePrewarmed => {
                 let upgraded = cached_upgrade.expect("UsePrewarmed requires cached_upgrade");
                 dev_log!(
@@ -1529,6 +1536,26 @@ async fn resolve_stream_with_upgrade_plan(
                 handle_monochrome_session_required(app, resolver);
                 Ok((resolved.map_err(|e| e.to_string())?, false))
             }
+        };
+        match result {
+            Ok((stream, should_upgrade)) => {
+                if let Some(mime) = StreamContainer::manifest_mime_of(&stream.url) {
+                    let reopened = StreamContainer::marked_for_manifest_reopen(&stream.url, mime);
+                    dev_log!(
+                        "StreamContainer blocked manifest before progressive AudioEngine: key={cache_key} mime={mime} marked={reopened}"
+                    );
+                    return Err(format!(
+                        "Unsupported HLS/DASH manifest stream ({mime}) for progressive desktop playback"
+                    ));
+                }
+                StreamContainer::served(cache_key, &stream.url);
+                StreamContainer::record_alternative(
+                    cache_key,
+                    stream.source_kind != SourceKind::YouTube,
+                );
+                Ok((stream, should_upgrade))
+            }
+            Err(e) => Err(e),
         }
     };
     tokio::time::timeout(

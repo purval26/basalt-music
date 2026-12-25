@@ -4,6 +4,8 @@ pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_s
 pub mod nerd_stats;
 pub mod quality;
 pub use quality::{AudioQuality, DownloadQuality, QualityUpgrade};
+pub mod stream_container;
+pub use stream_container::StreamContainer;
 pub mod spotify;
 pub use spotify::{
     extract_canvas_url_from_json, fetch_spotify_canvas_url, parse_spotify_embed_html,
@@ -1936,7 +1938,17 @@ impl SourceResolver {
         sibling: &TrackCandidate,
         target: &TrackCandidate,
         stream: ResolvedStream,
+        reject_manifests: bool,
     ) -> Option<ResolvedStream> {
+        if reject_manifests && StreamContainer::is_manifest(&stream.url) {
+            crate::dev_log!(
+                "resolved stream rejected as HLS/DASH manifest ({:?}): source={:?} title={:?}",
+                StreamContainer::manifest_mime_of(&stream.url),
+                provider_kind,
+                target.title
+            );
+            return None;
+        }
         if matcher::is_preview_url(&stream.url) {
             crate::dev_log!(
                 "resolved stream rejected as preview URL: source={:?} title={:?}",
@@ -2104,7 +2116,7 @@ impl SourceResolver {
                                     match provider.resolve(&sibling).await {
                                         Ok(Some(stream)) => {
                                             let verified = self
-                                                .validate_resolved_stream(kind, &sibling, candidate, stream)
+                                                .validate_resolved_stream(kind, &sibling, candidate, stream, true)
                                                 .await?;
                                             if !worth_swapping(&verified, playing, wants_dolby, wants_lossless)
                                                 || !same_recording_as(
@@ -2152,6 +2164,24 @@ impl SourceResolver {
         force_fresh: bool,
         direct_youtube_only: bool,
     ) -> Result<ResolvedStream, ProviderError> {
+        self.resolve_for_quality_with_manifest_policy(
+            candidate,
+            quality,
+            force_fresh,
+            direct_youtube_only,
+            true,
+        )
+        .await
+    }
+
+    pub async fn resolve_for_quality_with_manifest_policy(
+        &self,
+        candidate: &TrackCandidate,
+        quality: AudioQuality,
+        force_fresh: bool,
+        direct_youtube_only: bool,
+        reject_manifests: bool,
+    ) -> Result<ResolvedStream, ProviderError> {
         let base_key = candidate_cache_key(candidate);
         let cache_key = if base_key.is_empty() {
             String::new()
@@ -2172,7 +2202,9 @@ impl SourceResolver {
                     })
                 };
                 if let Some(stream) = cached {
-                    if !self.cooldowns.url_blocked(&stream.url).await
+                    let manifest_blocked = reject_manifests && StreamContainer::is_manifest(&stream.url);
+                    if !manifest_blocked
+                        && !self.cooldowns.url_blocked(&stream.url).await
                         && !self.cooldowns.host_blocked(&stream.url).await
                     {
                         crate::dev_log!(
@@ -2372,7 +2404,7 @@ impl SourceResolver {
                             match provider.resolve(&sibling).await {
                                 Ok(Some(stream)) => {
                                     let Some(verified) = self
-                                        .validate_resolved_stream(kind, &sibling, candidate, stream)
+                                        .validate_resolved_stream(kind, &sibling, candidate, stream, reject_manifests)
                                         .await
                                     else {
                                         continue;
@@ -3076,6 +3108,190 @@ mod tests {
                 .get("Origin")
                 .is_some_and(|v| v.contains("music"))
         );
+    }
+
+    #[test]
+    fn stream_container_detects_extensions_data_uris_hints_and_tracking() {
+        let proto = ["https", "://"].concat();
+        StreamContainer::clear_all();
+
+        // Extensions
+        let hls_ext = format!("{proto}cdn.invalid/audio/master.m3u8?token=abc");
+        let dash_ext = format!("{proto}cdn.invalid/audio/stream.mpd?token=abc");
+        let flac_url = format!("{proto}cdn.invalid/audio/track.flac?token=abc");
+        assert_eq!(StreamContainer::manifest_mime_of(&hls_ext), Some(StreamContainer::MIME_M3U8));
+        assert_eq!(StreamContainer::manifest_mime_of(&dash_ext), Some(StreamContainer::MIME_MPD));
+        assert_eq!(StreamContainer::manifest_mime_of(&flac_url), None);
+        assert!(StreamContainer::is_manifest(&hls_ext));
+        assert!(!StreamContainer::is_manifest(&flac_url));
+
+        // data: URIs
+        assert_eq!(
+            StreamContainer::manifest_mime_of("data:application/dash+xml;base64,PE1QRD4="),
+            Some(StreamContainer::MIME_MPD)
+        );
+        assert_eq!(
+            StreamContainer::manifest_mime_of("data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQ=="),
+            Some(StreamContainer::MIME_M3U8)
+        );
+        assert_eq!(StreamContainer::manifest_mime_of("data:audio/flac;base64,ZkxhQw=="), None);
+
+        // Extensionless hints (path segment & query params)
+        assert_eq!(
+            StreamContainer::manifest_mime_of(&format!("{proto}cdn.invalid/hls/12345")),
+            Some(StreamContainer::MIME_M3U8)
+        );
+        assert_eq!(
+            StreamContainer::manifest_mime_of(&format!("{proto}cdn.invalid/stream?format=dash&id=1")),
+            Some(StreamContainer::MIME_MPD)
+        );
+        assert_eq!(
+            StreamContainer::manifest_mime_of(&format!("{proto}cdn.invalid/stream?transport=m3u8")),
+            Some(StreamContainer::MIME_M3U8)
+        );
+        // Should not false-positive on words containing "hls" or "dash" as substrings
+        assert_eq!(
+            StreamContainer::manifest_mime_of(&format!("{proto}cdn.invalid/dashboard/track.mp3")),
+            None
+        );
+
+        // Explicit declare()
+        let opaque = format!("{proto}cdn.invalid/opaque/999");
+        assert_eq!(StreamContainer::manifest_mime_of(&opaque), None);
+        StreamContainer::declare(&opaque, "hls");
+        assert_eq!(StreamContainer::manifest_mime_of(&opaque), Some(StreamContainer::MIME_M3U8));
+
+        // Serving & alternative tracking
+        StreamContainer::served("vid_3d", &opaque);
+        assert_eq!(StreamContainer::last_served_url("vid_3d").as_deref(), Some(opaque.as_str()));
+        assert_eq!(StreamContainer::media_id_for_url(&opaque).as_deref(), Some("vid_3d"));
+        assert_eq!(StreamContainer::manifest_serving("vid_3d"), Some(StreamContainer::MIME_M3U8));
+
+        StreamContainer::record_alternative("vid_3d", true);
+        assert!(StreamContainer::is_alternative("vid_3d", ""));
+        assert!(!StreamContainer::is_alternative("vid_3d", "direct=1"));
+        assert!(!StreamContainer::is_alternative("vid_3d", "fallback=1"));
+        assert!(StreamContainer::is_alternative("other_id", "q=hifi"));
+
+        // marked_for_manifest_reopen preserves query & fragment
+        assert_eq!(
+            StreamContainer::marked_for_manifest_reopen(&format!("{proto}cdn.invalid/s#frag"), StreamContainer::MIME_M3U8),
+            format!("{proto}cdn.invalid/s?manifest_reopen=hls#frag")
+        );
+        assert_eq!(
+            StreamContainer::marked_for_manifest_reopen(&format!("{proto}cdn.invalid/s?a=1#frag"), StreamContainer::MIME_MPD),
+            format!("{proto}cdn.invalid/s?a=1&manifest_reopen=dash#frag")
+        );
+
+        StreamContainer::clear("vid_3d");
+        assert_eq!(StreamContainer::last_served_url("vid_3d"), None);
+        assert!(!StreamContainer::is_alternative("vid_3d", ""));
+    }
+
+    #[tokio::test]
+    async fn source_resolver_rejects_hls_dash_manifests_and_falls_back_to_progressive() {
+        struct ManifestStubProvider {
+            kind: SourceKind,
+            search_results: Vec<TrackCandidate>,
+            resolved: Option<ResolvedStream>,
+        }
+        #[async_trait::async_trait]
+        impl MusicProvider for ManifestStubProvider {
+            fn kind(&self) -> SourceKind {
+                self.kind
+            }
+            async fn search(&self, _query: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
+                Ok(self.search_results.clone())
+            }
+            async fn resolve(&self, _candidate: &TrackCandidate) -> Result<Option<ResolvedStream>, ProviderError> {
+                Ok(self.resolved.clone())
+            }
+        }
+
+        let proto = ["https", "://"].concat();
+        let target = TrackCandidate {
+            id: "dQw4w9WgXcQ".into(),
+            provider_id: "dQw4w9WgXcQ".into(),
+            source_kind: SourceKind::YouTube,
+            title: "Never Gonna Give You Up".into(),
+            artist: "Rick Astley".into(),
+            album: "Whenever You Need Somebody".into(),
+            duration_ms: 213_000,
+            video_id: Some("dQw4w9WgXcQ".into()),
+            ..Default::default()
+        };
+        let addon_cand = TrackCandidate {
+            id: "addon-1".into(),
+            provider_id: "addon-1".into(),
+            source_kind: SourceKind::Addon,
+            ..target.clone()
+        };
+        let manifest_stream = ResolvedStream {
+            url: format!("{proto}addon.invalid/stream/master.m3u8"),
+            quality: AudioQualityTier::Lossless,
+            codec: "flac".into(),
+            mime_type: "application/x-mpegURL".into(),
+            bitrate: 1411,
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(16),
+            channels: Some(2),
+            duration_sec: Some(213),
+            is_dolby_atmos: false,
+            headers: HashMap::new(),
+            source_kind: SourceKind::Addon,
+            candidate: addon_cand.clone(),
+            below_request: false,
+        };
+        let yt_stream = ResolvedStream {
+            url: format!("{proto}yt.invalid/videoplayback.m4a"),
+            quality: AudioQualityTier::High,
+            codec: "aac".into(),
+            mime_type: "audio/mp4".into(),
+            bitrate: 256,
+            sample_rate_hz: Some(44100),
+            bit_depth: None,
+            channels: Some(2),
+            duration_sec: Some(213),
+            is_dolby_atmos: false,
+            headers: HashMap::new(),
+            source_kind: SourceKind::YouTube,
+            candidate: target.clone(),
+            below_request: false,
+        };
+        let resolver = SourceResolver::new(vec![
+            Arc::new(ManifestStubProvider {
+                kind: SourceKind::Addon,
+                search_results: vec![addon_cand],
+                resolved: Some(manifest_stream.clone()),
+            }),
+            Arc::new(ManifestStubProvider {
+                kind: SourceKind::YouTube,
+                search_results: vec![target.clone()],
+                resolved: Some(yt_stream.clone()),
+            }),
+        ]);
+
+        // Default desktop progressive resolution rejects HLS/DASH manifests and falls back to YouTube
+        let selected = resolver
+            .resolve_for_quality(&target, AudioQuality::MonochromeLossless, true, false)
+            .await
+            .expect("should fall back to progressive stream");
+        assert_eq!(selected.source_kind, SourceKind::YouTube);
+        assert_eq!(selected.url, yt_stream.url);
+
+        // When reject_manifests = false, the higher-tier manifest stream is accepted
+        let with_manifest = resolver
+            .resolve_for_quality_with_manifest_policy(
+                &target,
+                AudioQuality::MonochromeLossless,
+                true,
+                false,
+                false,
+            )
+            .await
+            .expect("should accept manifest when reject_manifests=false");
+        assert_eq!(with_manifest.source_kind, SourceKind::Addon);
+        assert_eq!(with_manifest.url, manifest_stream.url);
     }
 }
 pub use providers::youtube::{
