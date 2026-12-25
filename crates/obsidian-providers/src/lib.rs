@@ -4,6 +4,10 @@ pub use remote_tester::{normalize_smb_target, normalize_webdav_url, test_addon_s
 pub mod nerd_stats;
 pub mod quality;
 pub use quality::{AudioQuality, DownloadQuality, QualityUpgrade};
+pub mod source_registry;
+pub use source_registry::{
+    SourceCapabilities, SourceConfig, SourceHealth, SourceRegistry, StreamRequest,
+};
 pub mod stream_container;
 pub use stream_container::StreamContainer;
 pub mod spotify;
@@ -92,6 +96,56 @@ pub enum SourceKind {
     Monochrome,
     JioSaavn,
     YouTube,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Addon => "Addon",
+            Self::Monochrome => "Native Lossless",
+            Self::JioSaavn => "JioSaavn",
+            Self::YouTube => "YouTube Music",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Addon => "An addon server you host or were given a link to. Searched and streamed over plain HTTP.",
+            Self::Monochrome => "Native Hi-Res & Lossless FLAC streams with automatic best-available fallback.",
+            Self::JioSaavn => "Optional JioSaavn streams up to 320kbps AAC/MP4. Catalogue matching can select the wrong song.",
+            Self::YouTube => "The full catalogue, at Opus up to about 171 kbps.",
+        }
+    }
+
+    pub fn labels(self) -> &'static [&'static str] {
+        match self {
+            Self::Addon => &["FLAC", "Lossless", "Hi-Res"],
+            Self::Monochrome => &["Hi-Res", "FLAC", "Atmos"],
+            Self::JioSaavn => &["High Quality", "320kbps"],
+            Self::YouTube => &["Lossy", "Full catalogue"],
+        }
+    }
+
+    pub fn needs_server(self) -> bool {
+        matches!(self, Self::Addon)
+    }
+
+    pub fn can_serve_lossless(self) -> bool {
+        matches!(self, Self::Addon | Self::Monochrome)
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Addon => 0,
+            Self::Monochrome => 1,
+            Self::JioSaavn => 2,
+            Self::YouTube => 3,
+        }
+    }
+
+    pub fn is_user_added(self) -> bool {
+        self.rank() == 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -437,7 +491,7 @@ pub fn same_recording_as(candidate_sec: Option<u64>, expected_sec: Option<u64>) 
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AddonAuth {
     Basic {
@@ -467,6 +521,8 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub addon_auth: Option<AddonAuth>,
     pub monochrome_session: Option<String>,
+    #[serde(default)]
+    pub addons: Vec<SourceConfig>,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -477,6 +533,7 @@ impl Default for ProviderConfig {
             addon_url: None,
             addon_auth: None,
             monochrome_session: None,
+            addons: Vec::new(),
         }
     }
 }
@@ -499,6 +556,22 @@ impl From<reqwest::Error> for ProviderError {
 #[async_trait]
 pub trait MusicProvider: Send + Sync {
     fn kind(&self) -> SourceKind;
+    fn config_id(&self) -> &str {
+        match self.kind() {
+            SourceKind::Addon => "addon",
+            SourceKind::Monochrome => "monochrome",
+            SourceKind::JioSaavn => "jiosaavn",
+            SourceKind::YouTube => "youtube",
+        }
+    }
+    fn display_name(&self) -> &str {
+        self.kind().label()
+    }
+    async fn health(&self) -> SourceHealth {
+        SourceHealth::Ok {
+            detail: Some(self.kind().label().to_owned()),
+        }
+    }
     async fn search(&self, query: &str) -> Result<Vec<TrackCandidate>, ProviderError>;
     async fn search_page(
         &self,
@@ -3293,6 +3366,171 @@ mod tests {
             .expect("should accept manifest when reject_manifests=false");
         assert_eq!(with_manifest.source_kind, SourceKind::Addon);
         assert_eq!(with_manifest.url, manifest_stream.url);
+    }
+
+    #[test]
+    fn source_kind_metadata_and_source_config_display_name_and_stream_request() {
+        // P1 (A732): SourceKind metadata parity
+        assert_eq!(SourceKind::Addon.label(), "Addon");
+        assert!(SourceKind::Addon.needs_server());
+        assert!(SourceKind::Addon.can_serve_lossless());
+        assert!(SourceKind::Addon.is_user_added());
+        assert_eq!(SourceKind::Addon.rank(), 0);
+        assert_eq!(SourceKind::Monochrome.label(), "Native Lossless");
+        assert!(!SourceKind::Monochrome.needs_server());
+        assert!(SourceKind::Monochrome.can_serve_lossless());
+        assert!(!SourceKind::Monochrome.is_user_added());
+        assert_eq!(SourceKind::JioSaavn.rank(), 2);
+        assert!(!SourceKind::JioSaavn.can_serve_lossless());
+        assert_eq!(SourceKind::YouTube.label(), "YouTube Music");
+        assert_eq!(SourceKind::YouTube.rank(), 3);
+        assert!(!SourceKind::YouTube.labels().is_empty());
+        assert!(!SourceKind::YouTube.detail().is_empty());
+
+        // P2 (A733): SourceConfig displayName & isComplete
+        let proto = ["https", "://"].concat();
+        let host_cfg = SourceConfig {
+            kind: SourceKind::Addon,
+            label: "".into(),
+            base_url: format!("{proto}www.lossless.invalid/manifest.json"),
+            ..SourceConfig::new(SourceKind::Addon)
+        };
+        assert_eq!(host_cfg.display_name(), "Lossless.invalid");
+        assert!(host_cfg.is_complete());
+
+        let ip_cfg = SourceConfig {
+            kind: SourceKind::Addon,
+            label: format!("{proto}127.0.0.1:8080"),
+            base_url: format!("{proto}127.0.0.1:8080"),
+            ..SourceConfig::new(SourceKind::Addon)
+        };
+        assert_eq!(ip_cfg.display_name(), "Addon");
+
+        let incomplete_addon = SourceConfig::new(SourceKind::Addon);
+        assert!(!incomplete_addon.is_complete());
+        assert!(SourceConfig::new(SourceKind::YouTube).is_complete());
+        assert!(!SourceConfig::new(SourceKind::JioSaavn).enabled);
+
+        // P4 (A735): StreamRequest tiers & SourceHealth
+        assert_eq!(StreamRequest::Lossless { wants_dolby_atmos: true }.tier(), "lossless");
+        assert!(StreamRequest::Lossless { wants_dolby_atmos: true }.wants_dolby_atmos());
+        assert_eq!(StreamRequest::Best { wants_dolby_atmos: false }.tier(), "high");
+        assert_eq!(StreamRequest::Capped { max_kbps: 128, wants_dolby_atmos: false }.tier(), "low");
+        assert_eq!(StreamRequest::Capped { max_kbps: 192, wants_dolby_atmos: false }.tier(), "medium");
+        assert!(SourceHealth::Ok { detail: Some("Ready".into()) }.is_ok());
+        assert!(!SourceHealth::Rejected { reason: "HTTP 401".into() }.is_ok());
+        assert!(!SourceHealth::Unreachable { reason: "timeout".into() }.is_ok());
+    }
+
+    #[test]
+    fn source_registry_multi_addon_crud_capabilities_downloads_and_youtube_guarantee() {
+        let proto = ["https", "://"].concat();
+        let url_a = format!("{proto}alpha.invalid:443/manifest.json/");
+        let url_b = format!("{proto}beta.invalid/api/");
+
+        // P29: canonicalUrl normalization
+        assert_eq!(
+            SourceRegistry::canonical_url(&url_a),
+            format!("{proto}alpha.invalid")
+        );
+
+        let reg = SourceRegistry::new();
+        let mut hdrs = HashMap::new();
+        hdrs.insert("X-Api-Key".into(), "secret-123".into());
+
+        let mut addon_a = SourceConfig::new(SourceKind::Addon);
+        addon_a.id = "addon-a".into();
+        addon_a.base_url = url_a.clone();
+        addon_a.label = "Alpha".into();
+        addon_a.allow_downloads = false;
+        addon_a.supports_lossless = true;
+        addon_a.supports_hi_res = true;
+        addon_a.custom_headers = hdrs.clone();
+
+        let mut addon_b = SourceConfig::new(SourceKind::Addon);
+        addon_b.id = "addon-b".into();
+        addon_b.base_url = url_b.clone();
+        addon_b.label = "Beta".into();
+        addon_b.allow_downloads = true;
+        addon_b.check_valid_lossless = true;
+
+        assert!(reg.add(addon_a.clone()));
+        // Duplicate canonical URL is rejected
+        assert!(!reg.add(SourceConfig {
+            id: "dup-a".into(),
+            base_url: format!("{proto}ALPHA.invalid"),
+            ..SourceConfig::new(SourceKind::Addon)
+        }));
+        assert!(reg.duplicate_of(&format!("{proto}alpha.invalid/"), None).is_some());
+        assert!(reg.duplicate_of(&format!("{proto}alpha.invalid/"), Some("addon-a")).is_none());
+
+        assert!(reg.add(addon_b.clone()));
+        // Prepend order: addon-b then addon-a
+        let addon_ids: Vec<String> = reg
+            .configs()
+            .into_iter()
+            .filter(|c| c.kind == SourceKind::Addon)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(addon_ids, vec!["addon-b", "addon-a"]);
+
+        // Reorder addons
+        reg.reorder_addons(&["addon-a".into(), "addon-b".into()]);
+        let reordered_ids: Vec<String> = reg
+            .configs()
+            .into_iter()
+            .filter(|c| c.kind == SourceKind::Addon)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(reordered_ids, vec!["addon-a", "addon-b"]);
+
+        // YouTube cannot be disabled
+        reg.toggle_source("youtube", false);
+        assert!(reg.config("youtube").unwrap().enabled);
+
+        // Capabilities
+        let caps_a = reg.capabilities_for(&addon_a, None, false);
+        assert!(caps_a.lossless && caps_a.hi_res && !caps_a.downloads && !caps_a.verified);
+        let caps_b = reg.capabilities_for(&addon_b, Some(&SourceHealth::Ok { detail: None }), false);
+        assert!(caps_b.lossless && caps_b.downloads && caps_b.verified);
+        let caps_mono = reg.capabilities_for(&reg.config("monochrome").unwrap(), None, true);
+        assert!(caps_mono.lossless && caps_mono.hi_res && caps_mono.dolby_atmos && caps_mono.verified);
+
+        // Active sources: playback includes both addons + YouTube; downloads excludes addon-a (allow_downloads=false)
+        let breaker = Arc::new(GlobalBotBreaker::default());
+        let playback_providers = reg.active_for_playback(Arc::clone(&breaker), None);
+        let playback_addon_count = playback_providers.iter().filter(|p| p.kind() == SourceKind::Addon).count();
+        assert_eq!(playback_addon_count, 2);
+        assert!(playback_providers.iter().any(|p| p.kind() == SourceKind::YouTube));
+
+        let dl_providers = reg.active_for_downloads(Arc::clone(&breaker), None, false);
+        let dl_addon_count = dl_providers.iter().filter(|p| p.kind() == SourceKind::Addon).count();
+        assert_eq!(dl_addon_count, 1);
+        assert!(dl_providers.iter().any(|p| p.kind() == SourceKind::YouTube));
+
+        // JSON persistence round-trip
+        let json = reg.save_addons_json();
+        let reloaded = SourceRegistry::load_addons_json(&json);
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[0].custom_headers.get("X-Api-Key").map(String::as_str), Some("secret-123"));
+        assert!(!reloaded[0].allow_downloads);
+
+        // Track URI & key helpers
+        assert_eq!(
+            SourceRegistry::track_uri("addon-a", "trk42"),
+            "obsidian://source?s=addon-a&t=trk42"
+        );
+        let key = SourceRegistry::track_key("addon-a", "trk42");
+        assert_eq!(key, "addon-a:trk42");
+        assert_eq!(
+            SourceRegistry::parse_track_key(&key),
+            Some(("addon-a".to_owned(), "trk42".to_owned()))
+        );
+        assert_eq!(SourceRegistry::parse_track_key(":bad"), None);
+
+        // Remove addon
+        assert!(reg.remove_addon("addon-b"));
+        assert!(reg.config("addon-b").is_none());
     }
 }
 pub use providers::youtube::{

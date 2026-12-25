@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use reqwest::Method;
 
-use crate::providers::addon::AddonProvider;
-
 /// Normalize a user-provided WebDAV URL (mirrors Android `RemoteLibraryTester.testWebDav`).
 pub fn normalize_webdav_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -97,15 +95,19 @@ pub fn test_smb(host: &str, share: &str) -> Result<String, String> {
     }
 }
 
-/// Probe a custom Addon server URL using `AddonProvider::detect()`.
+/// Probe a custom Addon server URL via `SourceRegistry::probe_candidate_url`.
 pub async fn test_addon_server(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("Addon URL cannot be empty".to_owned());
     }
-    let provider = AddonProvider::new(trimmed.to_owned());
-    let kind = provider.detect().await.map_err(|e| e.to_string())?;
-    Ok(format!("Detected {kind} addon at {trimmed}"))
+    let registry = crate::SourceRegistry::new();
+    let (ok, message) = registry.probe_candidate_url(trimmed, false).await;
+    if ok {
+        Ok(message)
+    } else {
+        Err(message)
+    }
 }
 
 #[cfg(test)]

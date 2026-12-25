@@ -23,9 +23,7 @@ use obsidian_db::{
     SearchHistoryEntry, TrackInput,
 };
 use obsidian_providers::providers::addon::classify_container_magic;
-use obsidian_providers::providers::{
-    AddonProvider, JioSaavnProvider, MonochromeProvider, YouTubeProvider,
-};
+use obsidian_providers::providers::MonochromeProvider;
 use obsidian_providers::{
     fetch_spotify_canvas_url, parse_spotify_target, parse_youtube_playlist_id, scrape_spotify,
     select_best_youtube_match,
@@ -33,8 +31,9 @@ use obsidian_providers::{
 };
 use obsidian_providers::{
     shared_http_client, AudioQuality, AudioQualityTier, Cooldowns, DownloadQuality,
-    GlobalBotBreaker, MusicProvider, ProviderConfig, QualityUpgrade, ResolvedStream, SearchPage,
-    SourceKind, SourceResolver, StreamContainer, TrackCandidate,
+    GlobalBotBreaker, ProviderConfig, QualityUpgrade, ResolvedStream, SearchPage,
+    SourceCapabilities, SourceConfig, SourceHealth, SourceKind, SourceRegistry, SourceResolver,
+    StreamContainer, TrackCandidate,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -505,6 +504,7 @@ fn apply_app_settings_to_runtime(
 struct ActiveDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
 
 struct ProviderState {
+    registry: Arc<SourceRegistry>,
     resolver: RwLock<Arc<SourceResolver>>,
     config: RwLock<ProviderConfig>,
     breaker: Arc<GlobalBotBreaker>,
@@ -2452,28 +2452,28 @@ fn make_saved_entry(
 }
 
 fn make_resolver(
+    registry: &SourceRegistry,
     config: &ProviderConfig,
     breaker: Arc<GlobalBotBreaker>,
     cooldowns: Arc<Cooldowns>,
 ) -> Arc<SourceResolver> {
-    let mut providers: Vec<Arc<dyn MusicProvider>> = Vec::new();
-    if let Some(url) = &config.addon_url {
-        providers.push(Arc::new(AddonProvider::with_auth(
-            url.clone(),
-            config.addon_auth.clone(),
-        )));
-    }
-    if config.enable_monochrome {
-        providers.push(Arc::new(MonochromeProvider::new(
-            config.monochrome_session.clone(),
-        )));
-    }
-    if config.enable_jiosaavn {
-        providers.push(Arc::new(JioSaavnProvider::default()));
-    }
-    if config.enable_youtube {
-        providers.push(Arc::new(YouTubeProvider::new(Arc::clone(&breaker))));
-    }
+    let providers = registry.active_for_playback(Arc::clone(&breaker), config.monochrome_session.clone());
+    Arc::new(SourceResolver::with_state(providers, breaker, cooldowns))
+}
+
+fn make_download_resolver(
+    registry: &SourceRegistry,
+    config: &ProviderConfig,
+    breaker: Arc<GlobalBotBreaker>,
+    cooldowns: Arc<Cooldowns>,
+    dl_quality: DownloadQuality,
+) -> Arc<SourceResolver> {
+    let allow_monochrome_downloads = dl_quality == DownloadQuality::MonochromeLossless;
+    let providers = registry.active_for_downloads(
+        Arc::clone(&breaker),
+        config.monochrome_session.clone(),
+        allow_monochrome_downloads,
+    );
     Arc::new(SourceResolver::with_state(providers, breaker, cooldowns))
 }
 
@@ -2498,6 +2498,7 @@ fn handle_monochrome_session_required(app: &AppHandle, resolver: &SourceResolver
         if let Some(config) = updated_config {
             if let Ok(mut res_guard) = providers.resolver.write() {
                 *res_guard = make_resolver(
+                    &providers.registry,
                     &config,
                     Arc::clone(&providers.breaker),
                     Arc::clone(&providers.cooldowns),
@@ -4529,11 +4530,17 @@ async fn start_download(
         map.insert(video_id.clone(), Arc::clone(&cancel_flag));
     }
 
-    let resolver = Arc::clone(
-        &*providers
-            .resolver
-            .read()
-            .map_err(|_| "provider state unavailable")?,
+    let cfg_snapshot = providers
+        .config
+        .read()
+        .map_err(|_| "provider config unavailable")?
+        .clone();
+    let resolver = make_download_resolver(
+        &providers.registry,
+        &cfg_snapshot,
+        Arc::clone(&providers.breaker),
+        Arc::clone(&providers.cooldowns),
+        dl_quality,
     );
     let db = db.inner().clone();
     let thumb = candidate.thumbnail_url.clone().unwrap_or_default();
@@ -4871,9 +4878,166 @@ async fn test_smb_library(host: String, share: String) -> Result<String, String>
         .map_err(|e| format!("SMB probe worker failed: {e}"))?
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceEntryView {
+    config: SourceConfig,
+    display_name: String,
+    capabilities: SourceCapabilities,
+    health: Option<SourceHealth>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceProbeResult {
+    health: SourceHealth,
+    capabilities: SourceCapabilities,
+}
+
+fn rebuild_resolver_from_registry(providers: &ProviderState) -> Result<(), String> {
+    let mono_session = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone());
+    let synced = providers.registry.to_provider_config(mono_session);
+    *providers
+        .config
+        .write()
+        .map_err(|_| "provider config unavailable")? = synced.clone();
+    *providers
+        .resolver
+        .write()
+        .map_err(|_| "provider state unavailable")? = make_resolver(
+        &providers.registry,
+        &synced,
+        Arc::clone(&providers.breaker),
+        Arc::clone(&providers.cooldowns),
+    );
+    Ok(())
+}
+
 #[tauri::command]
 async fn test_addon_server_cmd(url: String) -> Result<String, String> {
     obsidian_providers::test_addon_server(&url).await
+}
+
+#[tauri::command]
+fn list_sources(providers: State<'_, ProviderState>) -> Result<Vec<SourceEntryView>, String> {
+    let has_mono_session = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    let out = providers
+        .registry
+        .configs()
+        .into_iter()
+        .map(|cfg| {
+            let health = providers.registry.current_runtime_health(&cfg);
+            let capabilities =
+                providers
+                    .registry
+                    .capabilities_for(&cfg, health.as_ref(), has_mono_session);
+            let display_name = cfg.display_name();
+            SourceEntryView {
+                config: cfg,
+                display_name,
+                capabilities,
+                health,
+            }
+        })
+        .collect();
+    Ok(out)
+}
+
+#[tauri::command]
+async fn add_addon_source(
+    url: String,
+    label: Option<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<SourceConfig, String> {
+    if let Some(dup) = providers.registry.duplicate_of(&url, None) {
+        return Err(format!("Addon already configured as '{}'", dup.display_name()));
+    }
+    let mut cfg = SourceRegistry::identify(&url, None).await?;
+    if let Some(custom_label) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cfg.label = custom_label.to_owned();
+    }
+    if !providers.registry.add(cfg.clone()) {
+        return Err("Failed to add addon source".to_owned());
+    }
+    rebuild_resolver_from_registry(&providers)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn update_addon_source(
+    config: SourceConfig,
+    providers: State<'_, ProviderState>,
+) -> Result<(), String> {
+    if !providers.registry.update(config) {
+        return Err("Source not found".to_owned());
+    }
+    rebuild_resolver_from_registry(&providers)
+}
+
+#[tauri::command]
+fn remove_addon_source(
+    id: String,
+    providers: State<'_, ProviderState>,
+) -> Result<(), String> {
+    if !providers.registry.remove_addon(&id) {
+        return Err("Addon source not found".to_owned());
+    }
+    rebuild_resolver_from_registry(&providers)
+}
+
+#[tauri::command]
+fn reorder_addon_sources(
+    ordered_ids: Vec<String>,
+    providers: State<'_, ProviderState>,
+) -> Result<(), String> {
+    providers.registry.reorder_addons(&ordered_ids);
+    rebuild_resolver_from_registry(&providers)
+}
+
+#[tauri::command]
+fn toggle_source_enabled(
+    id: String,
+    enabled: bool,
+    providers: State<'_, ProviderState>,
+) -> Result<(), String> {
+    providers.registry.toggle_source(&id, enabled);
+    rebuild_resolver_from_registry(&providers)
+}
+
+#[tauri::command]
+async fn probe_source_candidate(
+    config: SourceConfig,
+    deep_verify_stream: Option<bool>,
+    providers: State<'_, ProviderState>,
+) -> Result<SourceProbeResult, String> {
+    let has_mono_session = providers
+        .config
+        .read()
+        .ok()
+        .and_then(|c| c.monochrome_session.clone())
+        .is_some_and(|s| !s.trim().is_empty());
+    let (health, capabilities) = providers
+        .registry
+        .probe_candidate_with_capabilities(
+            &config,
+            deep_verify_stream.unwrap_or(false),
+            has_mono_session,
+        )
+        .await;
+    let _ = rebuild_resolver_from_registry(&providers);
+    Ok(SourceProbeResult {
+        health,
+        capabilities,
+    })
 }
 
 #[tauri::command]
@@ -4897,34 +5061,44 @@ fn set_provider_config(
     } else {
         config.monochrome_session = incoming_session;
     }
+    // Mirrors SourceRegistry.kt: YouTube fallback is always guaranteed enabled.
+    config.enable_youtube = true;
+    providers.registry.sync_from_provider_config(&config);
+    let synced = providers
+        .registry
+        .to_provider_config(config.monochrome_session.clone());
     dev_log!(
-        "IPC provider config: monochrome={} jiosaavn={} youtube={} addon_configured={} monochrome_session={}",
-        config.enable_monochrome,
-        config.enable_jiosaavn,
-        config.enable_youtube,
-        config.addon_url.is_some(),
-        config.monochrome_session.is_some()
+        "IPC provider config: monochrome={} jiosaavn={} youtube={} addons={} monochrome_session={}",
+        synced.enable_monochrome,
+        synced.enable_jiosaavn,
+        synced.enable_youtube,
+        synced.addons.len(),
+        synced.monochrome_session.is_some()
     );
-    if let Some(addon_host) = config
-        .addon_url
-        .as_deref()
-        .and_then(|u| url::Url::parse(u).ok())
-        .and_then(|u| u.host_str().map(str::to_owned))
-    {
+    let addon_hosts: Vec<String> = synced
+        .addons
+        .iter()
+        .filter_map(|a| url::Url::parse(&a.base_url).ok())
+        .filter_map(|u| u.host_str().map(str::to_owned))
+        .collect();
+    if !addon_hosts.is_empty() {
         let cooldowns = Arc::clone(&providers.cooldowns);
         tauri::async_runtime::spawn(async move {
-            cooldowns.clear_host_cooldown(&addon_host).await;
+            for host in addon_hosts {
+                cooldowns.clear_host_cooldown(&host).await;
+            }
         });
     }
     *providers
         .config
         .write()
-        .map_err(|_| "provider config unavailable")? = config.clone();
+        .map_err(|_| "provider config unavailable")? = synced.clone();
     *providers
         .resolver
         .write()
         .map_err(|_| "provider state unavailable")? = make_resolver(
-        &config,
+        &providers.registry,
+        &synced,
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
     );
@@ -4958,6 +5132,7 @@ async fn refresh_monochrome_session(
         .resolver
         .write()
         .map_err(|_| "provider state unavailable")? = make_resolver(
+        &providers.registry,
         &config,
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
@@ -6785,6 +6960,7 @@ async fn exchange_and_store_monochrome_token(
         .resolver
         .write()
         .map_err(|_| "provider state unavailable")? = make_resolver(
+        &providers.registry,
         &config,
         Arc::clone(&providers.breaker),
         Arc::clone(&providers.cooldowns),
@@ -6966,6 +7142,7 @@ async fn clear_auth_bridges(
     if let Some(config) = updated_config {
         if let Ok(mut resolver) = providers.resolver.write() {
             *resolver = make_resolver(
+                &providers.registry,
                 &config,
                 Arc::clone(&providers.breaker),
                 Arc::clone(&providers.cooldowns),
@@ -7182,6 +7359,13 @@ pub fn run() {
             resolve_and_play,
             queue_remote_next,
             set_provider_config,
+            list_sources,
+            add_addon_source,
+            update_addon_source,
+            remove_addon_source,
+            reorder_addon_sources,
+            toggle_source_enabled,
+            probe_source_candidate,
             test_webdav_library,
             test_smb_library,
             test_addon_server_cmd,
@@ -7345,12 +7529,15 @@ pub fn run() {
             }
             let breaker = Arc::new(GlobalBotBreaker::default());
             let cooldowns = Arc::new(Cooldowns::default());
+            let registry = Arc::new(SourceRegistry::from_provider_config(&config));
             app.manage(ProviderState {
                 resolver: RwLock::new(make_resolver(
+                    &registry,
                     &config,
                     Arc::clone(&breaker),
                     Arc::clone(&cooldowns),
                 )),
+                registry,
                 config: RwLock::new(config),
                 breaker,
                 cooldowns,

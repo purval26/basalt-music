@@ -1,7 +1,8 @@
 use crate::{
     shared_http_client, AddonAuth, AudioQualityTier, MusicProvider, ProviderError, ResolvedStream,
-    SourceKind, TrackCandidate,
+    SourceCapabilities, SourceConfig, SourceHealth, SourceKind, SourceRegistry, TrackCandidate,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::Value;
@@ -1132,12 +1133,19 @@ fn no_redirect_client() -> reqwest::Client {
 
 #[derive(Clone)]
 pub struct AddonProvider {
+    config_id: String,
+    display_name: String,
     base: String,
     base_query: Vec<(String, String)>,
     auth: Option<AddonAuth>,
+    custom_headers: HashMap<String, String>,
+    allow_downloads: bool,
+    check_valid_lossless: bool,
     client: reqwest::Client,
     kind: std::sync::Arc<tokio::sync::Mutex<Option<&'static str>>>,
     manifest: std::sync::Arc<tokio::sync::Mutex<Option<AddonManifest>>>,
+    manifest_cached: std::sync::Arc<AtomicBool>,
+    runtime_health: std::sync::Arc<std::sync::Mutex<Option<SourceHealth>>>,
     cooldown: std::sync::Arc<std::sync::Mutex<AddonCooldownState>>,
     unavailable_tracks: std::sync::Arc<std::sync::Mutex<UnavailableTrackCache>>,
 }
@@ -1145,6 +1153,16 @@ pub struct AddonProvider {
 impl AddonProvider {
     pub fn new(base: String) -> Self {
         Self::with_auth(base, None)
+    }
+
+    pub fn with_config(cfg: &SourceConfig) -> Self {
+        let mut provider = Self::with_auth(cfg.base_url.clone(), cfg.auth.clone());
+        provider.config_id = cfg.id.clone();
+        provider.display_name = cfg.display_name();
+        provider.custom_headers = cfg.custom_headers.clone();
+        provider.allow_downloads = cfg.allow_downloads;
+        provider.check_valid_lossless = cfg.check_valid_lossless;
+        provider
     }
 
     pub fn with_auth(base: String, auth: Option<AddonAuth>) -> Self {
@@ -1169,12 +1187,19 @@ impl AddonProvider {
             Err(_) => (trimmed.trim_end_matches('/').to_owned(), Vec::new()),
         };
         Self {
+            config_id: "addon".to_owned(),
+            display_name: "Addon".to_owned(),
             base: clean_base,
             base_query,
             auth,
+            custom_headers: HashMap::new(),
+            allow_downloads: true,
+            check_valid_lossless: false,
             client: shared_http_client(),
             kind: Default::default(),
             manifest: Default::default(),
+            manifest_cached: std::sync::Arc::new(AtomicBool::new(false)),
+            runtime_health: Default::default(),
             cooldown: Default::default(),
             unavailable_tracks: Default::default(),
         }
@@ -1182,6 +1207,58 @@ impl AddonProvider {
 
     pub async fn latest_manifest(&self) -> Option<AddonManifest> {
         self.manifest.lock().await.clone()
+    }
+
+    pub fn has_cached_manifest(&self) -> bool {
+        self.manifest_cached.load(Ordering::Acquire)
+    }
+
+    pub fn current_runtime_health(&self) -> Option<SourceHealth> {
+        self.runtime_health.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn set_runtime_health(&self, health: SourceHealth) {
+        if let Ok(mut g) = self.runtime_health.lock() {
+            *g = Some(health);
+        }
+    }
+
+    pub fn capabilities(&self, health: Option<&SourceHealth>) -> SourceCapabilities {
+        let verified = health.is_some_and(SourceHealth::is_ok);
+        if let Ok(guard) = self.manifest.try_lock() {
+            if let Some(ref m) = *guard {
+                return SourceCapabilities {
+                    lossless: m.supports_lossless() || self.check_valid_lossless,
+                    hi_res: m.supports_hi_res(),
+                    dolby_atmos: m.supports_dolby_atmos(),
+                    downloads: self.allow_downloads && m.downloads_allowed,
+                    verified,
+                };
+            }
+        }
+        SourceCapabilities {
+            lossless: self.check_valid_lossless,
+            hi_res: false,
+            dolby_atmos: false,
+            downloads: self.allow_downloads,
+            verified,
+        }
+    }
+
+    pub async fn verify_deep(&self) -> SourceHealth {
+        let h = <Self as MusicProvider>::health(self).await;
+        if !h.is_ok() {
+            return h;
+        }
+        // Deep verification: confirm search endpoint responds cleanly
+        match self.search("a").await {
+            Ok(_) => h,
+            Err(err) => {
+                let diag = SourceRegistry::diagnose_connection_error(&err);
+                self.set_runtime_health(diag.clone());
+                diag
+            }
+        }
     }
 
     pub fn is_cooling_down(&self) -> bool {
@@ -1226,7 +1303,7 @@ impl AddonProvider {
     }
 
     fn auth_headers(&self) -> HashMap<String, String> {
-        let mut headers = HashMap::new();
+        let mut headers: HashMap<String, String> = HashMap::new();
         headers.insert("User-Agent".into(), ADDON_USER_AGENT.into());
         headers.insert("Accept".into(), "application/json".into());
         match &self.auth {
@@ -1239,6 +1316,20 @@ impl AddonProvider {
                 headers.insert("Authorization".into(), format!("Bearer {token}"));
             }
             _ => {}
+        }
+        for (k, v) in &self.custom_headers {
+            let tk = k.trim();
+            let tv = v.trim();
+            if !tk.is_empty() && !tv.is_empty() {
+                let existing_key = headers
+                    .keys()
+                    .find(|ek| ek.eq_ignore_ascii_case(tk))
+                    .cloned();
+                if let Some(old_k) = existing_key {
+                    headers.remove(&old_k);
+                }
+                headers.insert(tk.to_owned(), tv.to_owned());
+            }
         }
         headers
     }
@@ -1495,6 +1586,7 @@ impl AddonProvider {
             if let DetectedAddonFormat::Addon { manifest } = detect_manifest_body(&body) {
                 let detected_kind = manifest.protocol.as_kind_str();
                 *self.manifest.lock().await = Some(manifest);
+                self.manifest_cached.store(true, Ordering::Release);
                 *self.kind.lock().await = Some(detected_kind);
                 crate::dev_log!("addon protocol detected: protocol={detected_kind}");
                 return Ok(detected_kind);
@@ -1503,6 +1595,7 @@ impl AddonProvider {
         // Simple REST servers may not expose /manifest.json; match AddonClient.kt
         // by falling back to REST with a synthesised manifest instead of failing outright.
         *self.manifest.lock().await = Some(AddonManifest::synthesised(&self.base));
+        self.manifest_cached.store(true, Ordering::Release);
         *self.kind.lock().await = Some("rest");
         crate::dev_log!("addon protocol defaulting to REST (no manifest/ping matched)");
         Ok("rest")
@@ -1715,6 +1808,31 @@ impl AddonProvider {
 impl MusicProvider for AddonProvider {
     fn kind(&self) -> SourceKind {
         SourceKind::Addon
+    }
+    fn config_id(&self) -> &str {
+        &self.config_id
+    }
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+    async fn health(&self) -> SourceHealth {
+        match self.detect().await {
+            Ok(proto) => {
+                let detail = self
+                    .latest_manifest()
+                    .await
+                    .map(|m| format!("{} ({proto})", m.display_name()))
+                    .or_else(|| Some(proto.to_owned()));
+                let h = SourceHealth::Ok { detail };
+                self.set_runtime_health(h.clone());
+                h
+            }
+            Err(err) => {
+                let h = SourceRegistry::diagnose_connection_error(&err);
+                self.set_runtime_health(h.clone());
+                h
+            }
+        }
     }
     async fn search(&self, q: &str) -> Result<Vec<TrackCandidate>, ProviderError> {
         let trimmed = q.trim();
