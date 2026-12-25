@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Basalt Music Repository
+    url: https://github.com/purval26/basalt-music
+    about: Browse releases, source code, and documentation for Basalt Music
+  - name: Upstream Android App (Obsidian-Music)
+    url: https://github.com/Varun7009/Obsidian-Music
+    about: Visit the upstream Obsidian-Music Android repository

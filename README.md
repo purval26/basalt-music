@@ -99,7 +99,7 @@ Build the optimized frontend bundle, release binary, and native Windows installe
 npm run tauri build
 ```
 
-Release artifacts are written to `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
+Release artifacts are written to `target/release/` and `target/release/bundle/`.
 
 ### Running Tests
 
@@ -122,11 +122,11 @@ Bug reports, performance improvements, and pull requests are welcome. Before ope
 
 ## <a id="credits"></a>Credits
 
-Obsidian Music Desktop is a native desktop port built against the open-source [Obsidian-Music](https://github.com/Varun7009/Obsidian-Music) Android application (currently tracking up to **`v3.5.3`**, commit `106237b`).
+Basalt Music is a native desktop port built against the open-source [Obsidian-Music](https://github.com/Varun7009/Obsidian-Music) Android application (currently tracking up to **`v3.5.3`**, commit `106237b`).
 
 ## <a id="disclaimer"></a>Disclaimer & Legal Notice
 
-Obsidian Music Desktop is an independent, community-built audio player and client interface.
+Basalt Music is an independent, community-built audio player and client interface.
 
 - **No Content Hosting:** This project does not host, distribute, or mirror copyrighted audio or media files. All playback happens locally or through user-initiated requests to external public interfaces.
 - **Compliance:** You are solely responsible for ensuring your use of any external metadata or streaming sources complies with local laws and the terms of those services.
@@ -134,4 +134,4 @@ Obsidian Music Desktop is an independent, community-built audio player and clien
 
 ## <a id="license"></a>License
 
-Obsidian Music Desktop is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for the full text.
+Basalt Music is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for the full text.

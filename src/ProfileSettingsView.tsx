@@ -1931,7 +1931,7 @@ export function ProfileSettingsView({
                     <IconWaveform width={28} height={28} />
                   </div>
                   <div>
-                    <h2 className="ps-about-name">Obsidian Desktop</h2>
+                    <h2 className="ps-about-name">Basalt Music</h2>
                     <p className="ps-about-ver">
                       Version 0.1.0 · Windows Native (Rust Float32 DSP + Tauri v2)
                     </p>
@@ -1945,16 +1945,16 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
-                  title="Varun7009"
-                  subtitle="Upstream Obsidian-Music creator on GitHub"
+                  title="Basalt Music"
+                  subtitle="Native Windows Rust audio engine, WASAPI Exclusive, JadOO DSP & Liquid Glass UI"
                   actionLabel="GitHub"
-                  onClick={() => window.open("https://github.com/Varun7009", "_blank", "noopener,noreferrer")}
+                  onClick={() => window.open("https://github.com/purval26/basalt-music", "_blank", "noopener,noreferrer")}
                 />
                 <ActionRow
                   glassMode={glassMode}
-                  title="Obsidian Desktop Port"
-                  subtitle="Native Windows Rust audio engine, WASAPI Exclusive, Jadoo DSP & Liquid Glass UI"
-                  actionLabel="GitHub"
+                  title="Varun7009"
+                  subtitle="Upstream Obsidian-Music Android creator on GitHub"
+                  actionLabel="Upstream"
                   onClick={() => window.open("https://github.com/Varun7009/Obsidian-Music", "_blank", "noopener,noreferrer")}
                 />
               </SectionSurface>
@@ -1966,10 +1966,19 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="Star on GitHub"
-                  subtitle="Support upstream Obsidian-Music development"
+                  subtitle="Support Basalt Music development on GitHub"
                   actionLabel="Open"
                   onClick={() =>
-                    window.open("https://github.com/Varun7009/Obsidian-Music", "_blank", "noopener,noreferrer")
+                    window.open("https://github.com/purval26/basalt-music", "_blank", "noopener,noreferrer")
+                  }
+                />
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Report an Issue / Request Feature"
+                  subtitle="Open a bug report or feature request on GitHub Issues"
+                  actionLabel="Issues"
+                  onClick={() =>
+                    window.open("https://github.com/purval26/basalt-music" + "/issues/new/choose", "_blank", "noopener,noreferrer")
                   }
                 />
                 <ActionRow
@@ -1996,7 +2005,7 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="Check for Updates"
-                  subtitle="Compare against the latest upstream release notes"
+                  subtitle="Check GitHub Releases for the latest Basalt Music build"
                   actionLabel="Check"
                   onClick={() => setOpenModal("update")}
                 />
@@ -2502,8 +2511,12 @@ export function ProfileSettingsView({
                     <strong>v{updateResult.currentVersion}</strong>
                   </div>
                   <div className="obs-update-row">
-                    <span>Latest Upstream Release</span>
-                    <strong>v{updateResult.latestVersion} ({updateResult.releaseName})</strong>
+                    <span>Latest Release</span>
+                    <strong>
+                      {updateResult.updateAvailable
+                        ? `v${updateResult.latestVersion} (${updateResult.releaseName})`
+                        : `Up to date · ${updateResult.releaseName}`}
+                    </strong>
                   </div>
                   {updateResult.publishedAt && (
                     <div className="obs-update-row">

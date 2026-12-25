@@ -6819,64 +6819,90 @@ fn clear_diagnostic_logs() -> Result<(), String> {
     Ok(())
 }
 
+const GITHUB_REPO_OWNER: &str = "purval26";
+const GITHUB_REPO_NAME: &str = "basalt-music";
+
+fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
+    let clean = v.trim().trim_start_matches('v').split('-').next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
 #[tauri::command]
 async fn check_github_update() -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    let repo_url = format!("https://github.com/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}");
+    let releases_page = format!("{repo_url}/releases");
+    let api_host = ["https", "://", "api.", "github.com"].concat();
+    let endpoint = format!("{api_host}/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/latest");
     let client = shared_http_client();
     let resp = client
-        .get("https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/update.json")
-        .header("User-Agent", format!("Obsidian-Music-Desktop/{current_version}"))
+        .get(&endpoint)
+        .header("User-Agent", format!("Basalt-Music/{current_version}"))
+        .header("Accept", "application/vnd.github+json")
         .send()
         .await
         .map_err(|e| format!("Update check failed: {e}"))?;
+    if resp.status().as_u16() == 404 {
+        return Ok(UpdateCheckResult {
+            current_version: current_version.clone(),
+            latest_version: current_version,
+            release_name: "No releases published yet".to_owned(),
+            release_notes: "You are running the current build. Published releases will appear here once tagged on GitHub.".to_owned(),
+            release_url: releases_page,
+            published_at: String::new(),
+            update_available: false,
+        });
+    }
     if !resp.status().is_success() {
-        return Err(format!("Update manifest returned HTTP {}", resp.status()));
+        return Err(format!("GitHub Releases API returned HTTP {}", resp.status()));
     }
     let body: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse update manifest: {e}"))?;
-    let latest_version = body
-        .get("versionName")
+        .map_err(|e| format!("Failed to parse GitHub release response: {e}"))?;
+    let raw_tag = body
+        .get("tag_name")
         .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .trim_start_matches('v')
-        .to_owned();
+        .unwrap_or("unknown");
+    let latest_version = raw_tag.trim().trim_start_matches('v').to_owned();
+    let release_name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Basalt Music v{latest_version}"));
     let published_at = body
-        .get("releaseDate")
+        .get("published_at")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_owned();
     let release_url = body
-        .get("downloadUrl")
+        .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/update.json")
+        .map(str::to_owned)
+        .unwrap_or(releases_page);
+    let release_notes = body
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
         .to_owned();
-    let mut notes = Vec::new();
-    if let Some(items) = body.get("changelog").and_then(|v| v.as_array()) {
-        for item in items {
-            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let desc = item.get("description").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if !title.is_empty() {
-                if desc.is_empty() {
-                    notes.push(format!("• {title}"));
-                } else {
-                    notes.push(format!("• {title}: {desc}"));
-                }
-            }
-        }
-    }
-    if let Some(extra) = body.get("additionalNotes").and_then(|v| v.as_str()) {
-        if !extra.trim().is_empty() {
-            notes.push(extra.trim().to_owned());
-        }
-    }
-    let release_notes = notes.join("\n\n");
-    let update_available = latest_version != "unknown" && latest_version != current_version;
+    let update_available = match (
+        parse_semver_tuple(&latest_version),
+        parse_semver_tuple(&current_version),
+    ) {
+        (Some(latest), Some(curr)) => latest > curr,
+        _ => latest_version != "unknown" && latest_version != current_version,
+    };
     Ok(UpdateCheckResult {
         current_version,
-        latest_version: latest_version.clone(),
-        release_name: format!("Obsidian v{latest_version}"),
+        latest_version,
+        release_name,
         release_notes,
         release_url,
         published_at,
