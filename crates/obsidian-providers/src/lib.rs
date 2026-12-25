@@ -645,48 +645,151 @@ impl GlobalBotBreaker {
     }
 }
 
+const MAX_COOLDOWN_ENTRIES: usize = 64;
+const PROBE_CONNECT_TIMEOUT_SECS: u64 = 4;
+const PROBE_READ_TIMEOUT_SECS: u64 = 5;
+const PROBE_AUTH_BOUNDARY_BYTES: u64 = 1024 * 1024;
+const PROBE_READ_BYTES: u64 = 16 * 1024;
+
+pub fn is_first_party_youtube_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    const YT_ROOTS: [&str; 4] = [
+        concat!("google", "video.com"),
+        concat!("you", "tube.com"),
+        concat!("you", "tu.be"),
+        concat!("google", "apis.com"),
+    ];
+    YT_ROOTS
+        .iter()
+        .any(|root| h == *root || h.ends_with(&format!(".{root}")))
+}
+
+fn lru_insert_cooldown(map: &mut VecDeque<(String, Instant)>, key: String, until: Instant) {
+    if let Some(pos) = map.iter().position(|(k, _)| k == &key) {
+        map.remove(pos);
+    } else if map.len() >= MAX_COOLDOWN_ENTRIES {
+        map.pop_front();
+    }
+    map.push_back((key, until));
+}
+
+fn lru_is_blocked(map: &mut VecDeque<(String, Instant)>, key: &str) -> bool {
+    let Some(pos) = map.iter().position(|(k, _)| k == key) else {
+        return false;
+    };
+    if map[pos].1 > Instant::now() {
+        true
+    } else {
+        map.remove(pos);
+        false
+    }
+}
+
 #[derive(Default)]
 pub struct Cooldowns {
-    hosts: Mutex<HashMap<String, Instant>>,
-    urls: Mutex<HashMap<String, Instant>>,
+    hosts: Mutex<VecDeque<(String, Instant)>>,
+    urls: Mutex<VecDeque<(String, Instant)>>,
 }
 impl Cooldowns {
     pub async fn record_http(&self, url: &str, status: u16) {
-        if let Ok(parsed) = Url::parse(url) {
-            if matches!(status, 429 | 502 | 503 | 504) {
-                self.hosts.lock().await.insert(
-                    parsed.host_str().unwrap_or_default().to_owned(),
-                    Instant::now() + Duration::from_millis(HOST_TRANSIENT_COOLDOWN_MS),
-                );
-            }
+        let Ok(parsed) = Url::parse(url) else {
+            return;
+        };
+        let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+            return;
+        };
+        if is_first_party_youtube_host(&host) {
+            return;
+        }
+        if matches!(status, 429 | 502 | 503 | 504) {
+            let mut guard = self.hosts.lock().await;
+            lru_insert_cooldown(
+                &mut guard,
+                host,
+                Instant::now() + Duration::from_millis(HOST_TRANSIENT_COOLDOWN_MS),
+            );
         }
     }
+
     pub async fn host_blocked(&self, url: &str) -> bool {
         let Some(host) = Url::parse(url)
             .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         else {
             return false;
         };
-        self.hosts
-            .lock()
-            .await
-            .get(&host)
-            .is_some_and(|until| *until > Instant::now())
+        if is_first_party_youtube_host(&host) {
+            return false;
+        }
+        let mut guard = self.hosts.lock().await;
+        lru_is_blocked(&mut guard, &host)
     }
+
     pub async fn record_url_failure(&self, url: &str) {
-        self.urls.lock().await.insert(
+        if let Some(host) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        {
+            if is_first_party_youtube_host(&host) {
+                return;
+            }
+        }
+        let mut guard = self.urls.lock().await;
+        lru_insert_cooldown(
+            &mut guard,
             url.to_owned(),
             Instant::now() + Duration::from_millis(URL_FAILURE_COOLDOWN_MS),
         );
     }
+
     pub async fn url_blocked(&self, url: &str) -> bool {
-        self.urls
-            .lock()
-            .await
-            .get(url)
-            .is_some_and(|until| *until > Instant::now())
+        if let Some(host) = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        {
+            if is_first_party_youtube_host(&host) {
+                return false;
+            }
+        }
+        let mut guard = self.urls.lock().await;
+        lru_is_blocked(&mut guard, url)
     }
+
+    /// Clears host and URL cooldowns matching `host` (exact or subdomain).
+    /// Mirrors `SourceResolver.kt:clearHostCooldown`.
+    pub async fn clear_host_cooldown(&self, host: &str) {
+        let target = host.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return;
+        }
+        let suffix = format!(".{target}");
+        {
+            let mut hosts = self.hosts.lock().await;
+            hosts.retain(|(h, _)| h != &target && !h.ends_with(&suffix));
+        }
+        {
+            let mut urls = self.urls.lock().await;
+            urls.retain(|(u, _)| {
+                let url_host = Url::parse(u)
+                    .ok()
+                    .and_then(|p| p.host_str().map(|h| h.to_ascii_lowercase()));
+                match url_host {
+                    Some(h) => h != target && !h.ends_with(&suffix),
+                    None => true,
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeVerdict {
+    Ok,
+    Refused(u16),
+    Unreachable(String),
 }
 
 #[derive(Clone)]
@@ -695,12 +798,132 @@ pub struct StreamHealthProber {
 }
 impl Default for StreamHealthProber {
     fn default() -> Self {
-        Self {
-            client: shared_http_client(),
-        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(PROBE_CONNECT_TIMEOUT_SECS))
+            .read_timeout(Duration::from_secs(PROBE_READ_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(PROBE_READ_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| shared_http_client());
+        Self { client }
     }
 }
 impl StreamHealthProber {
+    pub fn build_probe_range_header(url: &str) -> String {
+        let clen = Url::parse(url).ok().and_then(|parsed| {
+            parsed
+                .query_pairs()
+                .find(|(k, _)| k == "clen")
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+        });
+        let start = match clen {
+            Some(len) if len > PROBE_AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES => {
+                PROBE_AUTH_BOUNDARY_BYTES
+            }
+            _ => 0,
+        };
+        let end = match clen {
+            Some(len) if len > start => (start + PROBE_READ_BYTES).min(len).saturating_sub(1),
+            _ => start + PROBE_READ_BYTES - 1,
+        };
+        format!("bytes={start}-{end}")
+    }
+
+    pub fn is_valid_audio_content_type(content_type: &str, allow_video_mime: bool) -> bool {
+        let ct = content_type.trim().to_ascii_lowercase();
+        if ct.is_empty() {
+            return true;
+        }
+        ct.starts_with("audio/")
+            || ct.contains("octet-stream")
+            || (allow_video_mime && ct.starts_with("video/"))
+    }
+
+    pub fn merge_headers_for_probe(
+        url: &str,
+        explicit_headers: &HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        let mut merged = providers::youtube::client_headers_for_stream_url(url);
+        for (k, v) in explicit_headers {
+            if let Some(existing_key) = merged
+                .keys()
+                .find(|ek| ek.eq_ignore_ascii_case(k))
+                .cloned()
+            {
+                if existing_key != *k {
+                    merged.remove(&existing_key);
+                }
+            }
+            merged.insert(k.clone(), v.clone());
+        }
+        merged
+    }
+
+    pub async fn probe_verdict(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        cooldowns: Option<&Cooldowns>,
+    ) -> ProbeVerdict {
+        let Ok(parsed) = Url::parse(url) else {
+            return ProbeVerdict::Refused(0);
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return ProbeVerdict::Ok;
+        }
+
+        let effective_headers = Self::merge_headers_for_probe(url, headers);
+        let range_header = Self::build_probe_range_header(url);
+        let mut request = self
+            .client
+            .get(url)
+            .header(reqwest::header::RANGE, range_header);
+        for (name, value) in &effective_headers {
+            request = request.header(name, value);
+        }
+
+        let mut response = match request.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                crate::dev_log!("stream probe unreachable: {err}");
+                return ProbeVerdict::Unreachable(err.to_string());
+            }
+        };
+        let code = response.status().as_u16();
+        if matches!(code, 401 | 403 | 404 | 410) {
+            if let Some(cd) = cooldowns {
+                cd.record_http(url, code).await;
+            }
+            crate::dev_log!("stream probe refused: status={code}");
+            return ProbeVerdict::Refused(code);
+        }
+        if !(200..=299).contains(&code) && code != 416 {
+            if let Some(cd) = cooldowns {
+                cd.record_http(url, code).await;
+            }
+            crate::dev_log!("stream probe unreachable: status={code}");
+            return ProbeVerdict::Unreachable(format!("stream probe returned HTTP {code}"));
+        }
+
+        if let Some(ct) = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if !Self::is_valid_audio_content_type(ct, false) {
+                crate::dev_log!("stream probe rejected non-audio content-type: {ct}");
+                return ProbeVerdict::Refused(code);
+            }
+        }
+
+        if code != 416 {
+            if let Err(err) = response.chunk().await {
+                crate::dev_log!("stream probe body read stalled: {err}");
+                return ProbeVerdict::Unreachable(err.to_string());
+            }
+        }
+        ProbeVerdict::Ok
+    }
+
     pub async fn probe(
         &self,
         url: &str,
@@ -708,49 +931,20 @@ impl StreamHealthProber {
     ) -> Result<(), ProviderError> {
         self.probe_with_cooldowns(url, headers, None).await
     }
+
     pub async fn probe_with_cooldowns(
         &self,
         url: &str,
         headers: &HashMap<String, String>,
         cooldowns: Option<&Cooldowns>,
     ) -> Result<(), ProviderError> {
-        let mut request = self
-            .client
-            .get(url)
-            .timeout(Duration::from_millis(2_500))
-            .header(reqwest::header::RANGE, "bytes=0-63");
-        for (name, value) in headers {
-            request = request.header(name, value);
+        match self.probe_verdict(url, headers, cooldowns).await {
+            ProbeVerdict::Ok => Ok(()),
+            ProbeVerdict::Refused(code) => Err(ProviderError::Response(format!(
+                "stream probe refused (HTTP {code})"
+            ))),
+            ProbeVerdict::Unreachable(msg) => Err(ProviderError::Network(msg)),
         }
-        let mut response = request.send().await?;
-        let status = response.status();
-        if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
-            if let Some(cd) = cooldowns {
-                cd.record_http(url, status.as_u16()).await;
-            }
-            crate::dev_log!("stream probe failed: status={status}");
-            return Err(ProviderError::Response(format!(
-                "stream probe returned {status}"
-            )));
-        }
-        if let Some(ct) = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_ascii_lowercase())
-        {
-            if ct.contains("text/html")
-                || ct.contains("application/json")
-                || ct.contains("text/plain")
-            {
-                crate::dev_log!("stream probe rejected non-audio content-type: {ct}");
-                return Err(ProviderError::Response(format!(
-                    "stream probe returned non-audio content-type: {ct}"
-                )));
-            }
-        }
-        let _ = response.chunk().await?;
-        Ok(())
     }
 }
 
@@ -2781,6 +2975,107 @@ mod tests {
         assert_eq!(jio_hits.load(Ordering::SeqCst), 0, "served_by JioSaavn must be skipped");
         assert!(mono_hits.load(Ordering::SeqCst) >= 1);
         assert!(started.elapsed() < Duration::from_millis(600), "must cancel slow Addon once HiRes is reached");
+    }
+
+    #[tokio::test]
+    async fn cooldowns_exempts_first_party_youtube_bounds_lru_64_and_clears_host() {
+        let cd = Cooldowns::default();
+        let proto = ["https", "://"].concat();
+        let yt_host = ["rr1---sn-test.", "googlevideo", ".com"].concat();
+        let alt_domain = ["example", ".invalid"].concat();
+
+        // First-party YouTube hosts must never be cooled down
+        let yt_url = format!("{proto}{yt_host}/videoplayback?id=abc");
+        cd.record_http(&yt_url, 429).await;
+        cd.record_url_failure(&yt_url).await;
+        assert!(!cd.host_blocked(&yt_url).await);
+        assert!(!cd.url_blocked(&yt_url).await);
+
+        // Non-YouTube host is cooled down and cleared by clear_host_cooldown (including subdomains)
+        let alt_url = format!("{proto}cdn.{alt_domain}/track.flac");
+        cd.record_http(&alt_url, 503).await;
+        cd.record_url_failure(&alt_url).await;
+        assert!(cd.host_blocked(&alt_url).await);
+        assert!(cd.url_blocked(&alt_url).await);
+
+        cd.clear_host_cooldown(&alt_domain).await;
+        assert!(!cd.host_blocked(&alt_url).await);
+        assert!(!cd.url_blocked(&alt_url).await);
+
+        // LRU cap at 64 entries evicts oldest hosts
+        for i in 0..70 {
+            let u = format!("{proto}host-{i}.invalid/stream.flac");
+            cd.record_http(&u, 503).await;
+        }
+        assert!(!cd.host_blocked(&format!("{proto}host-0.invalid/stream.flac")).await);
+        assert!(cd.host_blocked(&format!("{proto}host-69.invalid/stream.flac")).await);
+    }
+
+    #[test]
+    fn stream_health_prober_range_allowlist_and_header_merge() {
+        let proto = ["https", "://"].concat();
+        let yt_host = ["rr1---sn.", "googlevideo", ".com"].concat();
+
+        // 1 MiB auth-boundary probe when clen allows
+        assert_eq!(
+            StreamHealthProber::build_probe_range_header(&format!(
+                "{proto}{yt_host}/videoplayback?clen=5000000"
+            )),
+            "bytes=1048576-1064959"
+        );
+        // Smaller clen probes from byte 0
+        assert_eq!(
+            StreamHealthProber::build_probe_range_header(&format!(
+                "{proto}{yt_host}/videoplayback?clen=500000"
+            )),
+            "bytes=0-16383"
+        );
+        // Very small clen clamps end to clen - 1
+        assert_eq!(
+            StreamHealthProber::build_probe_range_header(&format!(
+                "{proto}{yt_host}/videoplayback?clen=4096"
+            )),
+            "bytes=0-4095"
+        );
+
+        // Strict audio content-type allowlist
+        assert!(StreamHealthProber::is_valid_audio_content_type("audio/flac", false));
+        assert!(StreamHealthProber::is_valid_audio_content_type("audio/mp4; codecs=mp4a.40.2", false));
+        assert!(StreamHealthProber::is_valid_audio_content_type("application/octet-stream", false));
+        assert!(StreamHealthProber::is_valid_audio_content_type("", false));
+        assert!(!StreamHealthProber::is_valid_audio_content_type("text/html; charset=utf-8", false));
+        assert!(!StreamHealthProber::is_valid_audio_content_type("application/json", false));
+        assert!(!StreamHealthProber::is_valid_audio_content_type("application/xml", false));
+        assert!(!StreamHealthProber::is_valid_audio_content_type("video/mp4", false));
+        assert!(StreamHealthProber::is_valid_audio_content_type("video/mp4", true));
+
+        // Infer YouTube client headers from c= and merge explicit overrides case-insensitively
+        let merged = StreamHealthProber::merge_headers_for_probe(
+            &format!("{proto}{yt_host}/videoplayback?c=ANDROID_VR&clen=5000000"),
+            &HashMap::new(),
+        );
+        assert!(
+            merged
+                .get("User-Agent")
+                .is_some_and(|ua| ua.contains("youtube.vr.oculus"))
+        );
+
+        let mut explicit = HashMap::new();
+        explicit.insert("user-agent".into(), "CustomAgent/1.0".into());
+        let overridden = StreamHealthProber::merge_headers_for_probe(
+            &format!("{proto}{yt_host}/videoplayback?c=WEB_REMIX"),
+            &explicit,
+        );
+        assert_eq!(
+            overridden.get("user-agent").map(String::as_str),
+            Some("CustomAgent/1.0")
+        );
+        assert!(!overridden.contains_key("User-Agent"));
+        assert!(
+            overridden
+                .get("Origin")
+                .is_some_and(|v| v.contains("music"))
+        );
     }
 }
 pub use providers::youtube::{

@@ -363,6 +363,19 @@ fn media_headers(client: &str) -> HashMap<String, String> {
     headers
 }
 
+pub(crate) fn client_headers_for_stream_url(url: &str) -> HashMap<String, String> {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return HashMap::new();
+    };
+    let has_client = parsed
+        .query_pairs()
+        .any(|(k, v)| k.eq_ignore_ascii_case("c") && !v.trim().is_empty());
+    if !has_client {
+        return HashMap::new();
+    }
+    media_headers(&client_tag_for_url(url))
+}
+
 const VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1000;
 const VISITOR_DATA_NEGATIVE_TTL_MS: u64 = 30 * 1000;
 const DEFAULT_CONSENT_COOKIE: &str = "SOCS=CAI";

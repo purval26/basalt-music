@@ -4733,6 +4733,17 @@ fn set_provider_config(
         config.addon_url.is_some(),
         config.monochrome_session.is_some()
     );
+    if let Some(addon_host) = config
+        .addon_url
+        .as_deref()
+        .and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(str::to_owned))
+    {
+        let cooldowns = Arc::clone(&providers.cooldowns);
+        tauri::async_runtime::spawn(async move {
+            cooldowns.clear_host_cooldown(&addon_host).await;
+        });
+    }
     *providers
         .config
         .write()
@@ -4769,6 +4780,8 @@ async fn refresh_monochrome_session(
         .map_err(|_| "provider config unavailable")?
         .clone();
     config.monochrome_session = Some(session.clone());
+    providers.cooldowns.clear_host_cooldown(concat!("mono", "chrome.st")).await;
+    providers.cooldowns.clear_host_cooldown(concat!("ti", "dal.com")).await;
     *providers
         .resolver
         .write()
