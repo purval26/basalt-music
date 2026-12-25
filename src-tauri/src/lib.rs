@@ -593,6 +593,7 @@ fn set_audio_quality(
     } else {
         AudioQuality::default()
     };
+    state.upgrade.set_source_fingerprint(format!("{parsed:?}"));
     state.upgrade.on_settings_changed();
     dev_log!("IPC set_audio_quality prev={prev:?} quality={parsed:?}");
 
@@ -1500,6 +1501,7 @@ async fn resolve_stream_with_upgrade_plan(
         let result: Result<(ResolvedStream, bool), String> = match plan {
             InitialStreamPlan::UsePrewarmed => {
                 let upgraded = cached_upgrade.expect("UsePrewarmed requires cached_upgrade");
+                upgrade_mgr.mark_served_directly(cache_key, upgraded.clone());
                 dev_log!(
                     "QualityUpgrade consuming prewarmed stream directly: key={cache_key} source={:?} quality={:?}",
                     upgraded.source_kind,
@@ -1571,6 +1573,27 @@ async fn resolve_stream_with_upgrade_plan(
     })
 }
 
+fn active_upgrade_window_ids(queue: &QueueManager) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::with_capacity(4);
+    let Some(cur) = queue.current_index() else {
+        return ids;
+    };
+    let indices = [
+        Some(cur),
+        cur.checked_sub(1),
+        (cur + 1 < queue.len()).then_some(cur + 1),
+        (cur + 2 < queue.len()).then_some(cur + 2),
+    ];
+    for idx in indices.into_iter().flatten() {
+        if let Some(entry) = queue.entry_at(idx) {
+            if !entry.id.is_empty() {
+                ids.insert(entry.id.clone());
+            }
+        }
+    }
+    ids
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_background_quality_upgrade(
     app: &AppHandle,
@@ -1583,7 +1606,27 @@ fn spawn_background_quality_upgrade(
     req_seq: u64,
     started_fast: bool,
 ) {
-    if !started_fast || !upgrade_mgr.should_probe_upgrade(&cache_key, &initial_stream, target_quality) {
+    if let Some(shelved) = upgrade_mgr.shelved_for(&cache_key) {
+        if StreamContainer::last_served_url(&cache_key).as_deref() == Some(shelved.url.as_str()) {
+            upgrade_mgr.mark_served_directly(&cache_key, shelved);
+            return;
+        }
+    }
+    let wants_dolby = app
+        .try_state::<AppSettingsState>()
+        .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
+        .unwrap_or(false);
+    let eligible = if started_fast {
+        upgrade_mgr.should_probe_upgrade_with_dolby(
+            &cache_key,
+            &initial_stream,
+            target_quality,
+            wants_dolby,
+        )
+    } else {
+        upgrade_mgr.adopt_unresolved(&cache_key, &initial_stream, target_quality, wants_dolby)
+    };
+    if !eligible {
         return;
     }
     if !upgrade_mgr.begin_probe(&cache_key) {
@@ -1593,15 +1636,35 @@ fn spawn_background_quality_upgrade(
         stats.on_lossless_race_start(&cache_key);
     }
     let up_app = app.clone();
-    let wants_dolby = app
-        .try_state::<AppSettingsState>()
-        .and_then(|s| s.0.read().ok().map(|g| g.dolby_atmos))
-        .unwrap_or(false);
-    tauri::async_runtime::spawn(async move {
-        let res = resolver
+    let task_mgr = Arc::clone(&upgrade_mgr);
+    let task_key = cache_key.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let mut res = resolver
             .upgrade_for(&candidate, &initial_stream, target_quality, wants_dolby)
             .await;
         handle_monochrome_session_required(&up_app, &resolver);
+        // Two-stage lossless follow-up: if first upgrade is lossy (e.g. 320 kbps) while
+        // lossless/Atmos was requested, try upgrading directly to lossless in one clean swap.
+        if let Some(ref intermediate) = res {
+            if QualityUpgrade::needs_lossless_follow_up(intermediate, target_quality, wants_dolby) {
+                if let Some(lossless) = resolver
+                    .upgrade_for(&candidate, intermediate, target_quality, wants_dolby)
+                    .await
+                {
+                    if obsidian_providers::worth_swapping(
+                        &lossless,
+                        intermediate,
+                        wants_dolby,
+                        target_quality.is_lossless(),
+                    ) && obsidian_providers::same_recording_as(
+                        lossless.effective_duration_sec(),
+                        initial_stream.effective_duration_sec(),
+                    ) {
+                        res = Some(lossless);
+                    }
+                }
+            }
+        }
         match res {
             Some(better)
                 if obsidian_providers::worth_swapping(
@@ -1614,14 +1677,15 @@ fn spawn_background_quality_upgrade(
                     initial_stream.effective_duration_sec(),
                 ) =>
             {
-                upgrade_mgr.finish_probe(&cache_key, Some(better.clone()));
+                task_mgr.finish_probe(&task_key, Some(better.clone()));
+                let apply_token = task_mgr.begin_applying(&task_key);
                 let still_current = up_app
                     .try_state::<ActiveStreamState>()
                     .filter(|st| st.is_current_play_seq(req_seq))
                     .and_then(|st| {
                         st.active.lock().ok().and_then(|g| {
                             g.as_ref()
-                                .filter(|a| a.cache_key == cache_key)
+                                .filter(|a| a.cache_key == task_key)
                                 .map(|a| a.last_position_ms)
                         })
                     });
@@ -1633,14 +1697,21 @@ fn spawn_background_quality_upgrade(
                             .unwrap_or_default();
                         let snap = audio.snapshot();
                         let reserve_ms = effective_hot_swap_reserve_ms(&playback_cfg);
-                        if snap.duration_ms > 0
+                        if snap.state == PlaybackState::Paused {
+                            dev_log!(
+                                "QualityUpgrade hot-swap deferred while paused: key={task_key}; keeping shelved"
+                            );
+                        } else if snap.duration_ms > 0
                             && snap.duration_ms.saturating_sub(snap.position_ms) < reserve_ms
                         {
+                            task_mgr.force(&task_key, better.clone());
+                            task_mgr.unshelve(&task_key);
                             dev_log!(
-                                "QualityUpgrade hot-swap yielded to preserve transition window: key={cache_key} remaining_ms={} reserve_ms={reserve_ms}",
+                                "QualityUpgrade hot-swap yielded to preserve transition window: key={task_key} remaining_ms={} reserve_ms={reserve_ms}",
                                 snap.duration_ms.saturating_sub(snap.position_ms)
                             );
                         } else {
+                            task_mgr.begin_audition(&task_key);
                             let audio_clone = (*audio).clone();
                             let swap_url = better.url.clone();
                             let swap_headers = better.headers.clone();
@@ -1650,11 +1721,12 @@ fn spawn_background_quality_upgrade(
                             .await
                             .map_err(|e| format!("hot-swap task failed: {e}"))
                             .and_then(|inner| inner);
+                            task_mgr.end_audition(&task_key);
                             match swap_result {
                                 Ok(aligned_ms) => {
                                     let resume_pos = aligned_ms.max(last_pos);
-                                    upgrade_mgr.confirm_upgrade_applied(
-                                        &cache_key,
+                                    task_mgr.confirm_upgrade_applied(
+                                        &task_key,
                                         better.quality,
                                         target_quality,
                                     );
@@ -1662,7 +1734,7 @@ fn spawn_background_quality_upgrade(
                                     if let Some(st) = up_app.try_state::<ActiveStreamState>() {
                                         if let Ok(mut g) = st.active.lock() {
                                             if let Some(ref mut active) = *g {
-                                                if active.cache_key == cache_key {
+                                                if active.cache_key == task_key {
                                                     active.stream = better.clone();
                                                     active.url = better.url.clone();
                                                     active.source_kind = better.source_kind;
@@ -1674,7 +1746,7 @@ fn spawn_background_quality_upgrade(
                                     let _ = up_app.emit(
                                         "quality-upgraded",
                                         QualityUpgradedPayload {
-                                            cache_key: cache_key.clone(),
+                                            cache_key: task_key.clone(),
                                             source_kind: better.source_kind,
                                             quality: better.quality,
                                             codec: better.codec.clone(),
@@ -1682,18 +1754,23 @@ fn spawn_background_quality_upgrade(
                                         },
                                     );
                                     dev_log!(
-                                        "QualityUpgrade seamless hot-swap complete: key={cache_key} {:?} -> {:?} aligned_ms={aligned_ms}",
+                                        "QualityUpgrade seamless hot-swap complete: key={task_key} {:?} -> {:?} aligned_ms={aligned_ms}",
                                         initial_stream.quality,
                                         better.quality
                                     );
                                 }
                                 Err(err) => {
-                                    if !err.contains("aborted") && !err.contains("skipped") {
-                                        upgrade_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
-                                        upgrade_mgr.refuse(&cache_key);
+                                    if err.contains("aborted") || err.contains("skipped") {
+                                        task_mgr.unshelve(&task_key);
+                                    } else {
+                                        task_mgr.clear_unapplied_upgrade(&task_key, &better.url);
+                                        resolver.cooldowns.record_url_failure(&better.url).await;
+                                        if !task_mgr.try_consume_auto_retry(&task_key) {
+                                            task_mgr.refuse(&task_key);
+                                        }
                                     }
                                     dev_log!(
-                                        "QualityUpgrade hot-swap failed: key={cache_key} url={} err={err}",
+                                        "QualityUpgrade hot-swap failed: key={task_key} url={} err={err}",
                                         better.url
                                     );
                                 }
@@ -1701,18 +1778,24 @@ fn spawn_background_quality_upgrade(
                         }
                     }
                 }
-                if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
-                    stats.on_lossless_race_end(&cache_key);
+                task_mgr.end_applying(&task_key, Some(apply_token));
+                if !task_mgr.is_scanning_or_applying(&task_key) {
+                    if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                        stats.on_lossless_race_end(&task_key);
+                    }
                 }
             }
             _ => {
-                upgrade_mgr.finish_probe(&cache_key, None);
-                if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
-                    stats.on_lossless_race_end(&cache_key);
+                task_mgr.finish_probe(&task_key, None);
+                if !task_mgr.is_scanning_or_applying(&task_key) {
+                    if let Some(stats) = up_app.try_state::<obsidian_providers::NerdStatsState>() {
+                        stats.on_lossless_race_end(&task_key);
+                    }
                 }
             }
         }
     });
+    upgrade_mgr.register_running_task(&cache_key, handle.inner().abort_handle());
 }
 
 async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<(), String> {
@@ -1849,6 +1932,13 @@ async fn play_queue_entry(app: &AppHandle, entry: &SavedQueueEntry) -> Result<()
                 buffering_since: None,
                 stall_count: 0,
             });
+        }
+    }
+    if let Some(queue_state) = app.try_state::<QueueState>() {
+        if let Ok(mgr) = queue_state.manager.read() {
+            let mut keep = active_upgrade_window_ids(&mgr);
+            keep.insert(cache_key.clone());
+            upgrade_mgr.cancel_stale_searches(&keep);
         }
     }
     spawn_background_quality_upgrade(
@@ -5204,6 +5294,8 @@ async fn manual_upgrade_current_track(
             if !still_current {
                 Ok(false)
             } else {
+                let apply_token = up_mgr.begin_applying(&cache_key);
+                up_mgr.begin_audition(&cache_key);
                 let audio_clone = (*audio).clone();
                 let swap_url = better.url.clone();
                 let swap_headers = better.headers.clone();
@@ -5213,6 +5305,8 @@ async fn manual_upgrade_current_track(
                 .await
                 .map_err(|e| format!("hot-swap task failed: {e}"))
                 .and_then(|inner| inner);
+                up_mgr.end_audition(&cache_key);
+                up_mgr.end_applying(&cache_key, Some(apply_token));
                 match swap_result {
                     Ok(aligned_ms) => {
                         let resume_pos = aligned_ms.max(last_pos);
@@ -5244,7 +5338,9 @@ async fn manual_upgrade_current_track(
                         Ok(true)
                     }
                     Err(err) => {
-                        if !err.contains("aborted") && !err.contains("skipped") {
+                        if err.contains("aborted") || err.contains("skipped") {
+                            up_mgr.unshelve(&cache_key);
+                        } else {
                             up_mgr.clear_unapplied_upgrade(&cache_key, &better.url);
                             up_mgr.refuse(&cache_key);
                         }

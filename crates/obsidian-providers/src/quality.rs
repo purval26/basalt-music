@@ -1,4 +1,5 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,23 @@ const MAX_UPGRADE_CACHE: usize = 64;
 const MAX_TRACKED_ID_CACHE: usize = 128;
 const SCAN_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const FAILED_SCAN_RETRY_TTL: Duration = Duration::from_secs(30);
+const ALTERNATIVE_URL_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+fn is_local_or_collection_id(media_id: &str) -> bool {
+    let id = media_id.trim();
+    if id.is_empty() {
+        return true;
+    }
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("local:") || lower.starts_with("file:") || lower.starts_with("content:") {
+        return true;
+    }
+    id.starts_with("VL")
+        || id.starts_with("PL")
+        || id.starts_with("OLAK")
+        || id.starts_with("MPRE")
+        || id.starts_with("UC")
+}
 
 /// Stream bitrate / source ceiling on playback.
 /// Mirrors `core/settings/AudioQuality.kt`.
@@ -161,11 +179,19 @@ impl DownloadQuality {
 /// at a lower bitrate (e.g. YouTube) and seamlessly upgrade to Lossless/Hi-Res.
 /// Mirrors `core/sources/QualityUpgrade.kt`.
 pub struct QualityUpgrade {
-    forced: Mutex<VecDeque<(String, ResolvedStream)>>,
-    scanned_verdicts: Mutex<VecDeque<(String, Instant, Duration)>>,
+    forced: Mutex<VecDeque<(String, ResolvedStream, Instant)>>,
+    shelved: Mutex<VecDeque<(String, ResolvedStream, Instant)>>,
+    scanned_verdicts: Mutex<VecDeque<(String, String, Instant, Duration)>>,
+    source_fingerprint: Mutex<String>,
     in_flight: Mutex<HashSet<String>>,
+    running_tasks: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    auditioning: Mutex<HashSet<String>>,
+    applying_tokens: Mutex<HashMap<String, u64>>,
+    next_apply_token: AtomicU64,
+    asked: Mutex<HashSet<String>>,
     refused: Mutex<HashSet<String>>,
     hand_asked: Mutex<HashSet<String>>,
+    auto_retry_counts: Mutex<HashMap<String, u8>>,
 }
 
 impl Default for QualityUpgrade {
@@ -178,16 +204,40 @@ impl QualityUpgrade {
     pub fn new() -> Self {
         Self {
             forced: Mutex::new(VecDeque::with_capacity(MAX_UPGRADE_CACHE)),
+            shelved: Mutex::new(VecDeque::with_capacity(MAX_UPGRADE_CACHE)),
             scanned_verdicts: Mutex::new(VecDeque::with_capacity(MAX_TRACKED_ID_CACHE)),
+            source_fingerprint: Mutex::new(String::new()),
             in_flight: Mutex::new(HashSet::new()),
+            running_tasks: Mutex::new(HashMap::new()),
+            auditioning: Mutex::new(HashSet::new()),
+            applying_tokens: Mutex::new(HashMap::new()),
+            next_apply_token: AtomicU64::new(1),
+            asked: Mutex::new(HashSet::new()),
             refused: Mutex::new(HashSet::new()),
             hand_asked: Mutex::new(HashSet::new()),
+            auto_retry_counts: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_source_fingerprint(&self, fingerprint: impl Into<String>) {
+        if let Ok(mut fp) = self.source_fingerprint.lock() {
+            *fp = fingerprint.into();
+        }
+    }
+
+    fn current_fingerprint(&self) -> String {
+        self.source_fingerprint
+            .lock()
+            .map(|fp| fp.clone())
+            .unwrap_or_default()
     }
 
     pub fn on_settings_changed(&self) {
         if let Ok(mut v) = self.scanned_verdicts.lock() {
             v.clear();
+        }
+        if let Ok(mut a) = self.asked.lock() {
+            a.clear();
         }
         if let Ok(mut r) = self.refused.lock() {
             r.clear();
@@ -195,20 +245,200 @@ impl QualityUpgrade {
         if let Ok(mut h) = self.hand_asked.lock() {
             h.clear();
         }
+        if let Ok(mut c) = self.auto_retry_counts.lock() {
+            c.clear();
+        }
     }
 
     pub fn trim_memory(&self) {
-        self.on_settings_changed();
+        if let Ok(mut v) = self.scanned_verdicts.lock() {
+            v.clear();
+        }
+        if let Ok(mut a) = self.asked.lock() {
+            if a.len() > MAX_TRACKED_ID_CACHE {
+                a.clear();
+            }
+        }
+        if let Ok(mut r) = self.refused.lock() {
+            if r.len() > MAX_TRACKED_ID_CACHE {
+                r.clear();
+            }
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            if h.len() > MAX_TRACKED_ID_CACHE {
+                h.clear();
+            }
+        }
+    }
+
+    pub fn begin_applying(&self, media_id: &str) -> u64 {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return 0;
+        }
+        let token = self.next_apply_token.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut tokens) = self.applying_tokens.lock() {
+            tokens.insert(id.to_owned(), token);
+        }
+        token
+    }
+
+    pub fn end_applying(&self, media_id: &str, token: Option<u64>) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut tokens) = self.applying_tokens.lock() {
+            match token {
+                Some(t) if t > 0 => {
+                    if tokens.get(id).copied() == Some(t) {
+                        tokens.remove(id);
+                    }
+                }
+                _ => {
+                    tokens.remove(id);
+                }
+            }
+        }
+    }
+
+    pub fn is_scanning_or_applying(&self, media_id: &str) -> bool {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        let in_flight = self
+            .in_flight
+            .lock()
+            .map(|s| s.contains(id))
+            .unwrap_or(false);
+        let applying = self
+            .applying_tokens
+            .lock()
+            .map(|m| m.contains_key(id))
+            .unwrap_or(false);
+        in_flight || applying
+    }
+
+    pub fn begin_audition(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut a) = self.auditioning.lock() {
+            a.insert(id.to_owned());
+        }
+    }
+
+    pub fn end_audition(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut a) = self.auditioning.lock() {
+            a.remove(id);
+        }
+    }
+
+    pub fn is_auditioning(&self, media_id: &str) -> bool {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        self.auditioning
+            .lock()
+            .map(|a| a.contains(id))
+            .unwrap_or(false)
+    }
+
+    fn take_if_fresh(
+        cache: &Mutex<VecDeque<(String, ResolvedStream, Instant)>>,
+        id: &str,
+    ) -> Option<ResolvedStream> {
+        let mut guard = cache.lock().ok()?;
+        let pos = guard.iter().position(|(k, _, _)| k == id)?;
+        let entry = guard.remove(pos)?;
+        if entry.2.elapsed() >= ALTERNATIVE_URL_MAX_AGE {
+            return None;
+        }
+        let stream = entry.1.clone();
+        guard.push_back(entry);
+        Some(stream)
+    }
+
+    fn insert_bounded(
+        cache: &Mutex<VecDeque<(String, ResolvedStream, Instant)>>,
+        id: &str,
+        stream: ResolvedStream,
+    ) {
+        if let Ok(mut guard) = cache.lock() {
+            if let Some(pos) = guard.iter().position(|(k, _, _)| k == id) {
+                guard.remove(pos);
+            } else if guard.len() >= MAX_UPGRADE_CACHE {
+                guard.pop_front();
+            }
+            guard.push_back((id.to_owned(), stream, Instant::now()));
+        }
+    }
+
+    pub fn force(&self, media_id: &str, stream: ResolvedStream) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        Self::insert_bounded(&self.forced, id, stream);
+    }
+
+    pub fn shelve(&self, media_id: &str, stream: ResolvedStream) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        Self::insert_bounded(&self.shelved, id, stream);
+        if let Ok(mut a) = self.asked.lock() {
+            a.remove(id);
+        }
+    }
+
+    pub fn shelved_for(&self, media_id: &str) -> Option<ResolvedStream> {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        Self::take_if_fresh(&self.shelved, id)
+    }
+
+    pub fn unshelve(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = self.shelved.lock() {
+            if let Some(pos) = s.iter().position(|(k, _, _)| k == id) {
+                s.remove(pos);
+            }
+        }
+    }
+
+    /// Promotes `stream` to `forced` and clears any pending `shelved` entry once opened directly.
+    pub fn mark_served_directly(&self, media_id: &str, stream: ResolvedStream) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.force(id, stream);
+        self.unshelve(id);
     }
 
     fn record_verdict(&self, id: &str, ttl: Duration) {
+        let fp = self.current_fingerprint();
         if let Ok(mut verdicts) = self.scanned_verdicts.lock() {
-            if let Some(pos) = verdicts.iter().position(|(k, _, _)| k == id) {
+            if let Some(pos) = verdicts.iter().position(|(k, _, _, _)| k == id) {
                 verdicts.remove(pos);
             } else if verdicts.len() >= MAX_TRACKED_ID_CACHE {
                 verdicts.pop_front();
             }
-            verdicts.push_back((id.to_owned(), Instant::now(), ttl));
+            verdicts.push_back((id.to_owned(), fp, Instant::now(), ttl));
         }
     }
 
@@ -217,12 +447,7 @@ impl QualityUpgrade {
         if id.is_empty() {
             return None;
         }
-        let mut guard = self.forced.lock().ok()?;
-        let pos = guard.iter().position(|(k, _)| k == id)?;
-        let entry = guard.remove(pos)?;
-        let stream = entry.1.clone();
-        guard.push_back(entry);
-        Some(stream)
+        Self::take_if_fresh(&self.forced, id).or_else(|| Self::take_if_fresh(&self.shelved, id))
     }
 
     pub fn has_recent_verdict(&self, media_id: &str) -> bool {
@@ -238,16 +463,28 @@ impl QualityUpgrade {
         {
             return false;
         }
+        let fp = self.current_fingerprint();
         let Ok(mut guard) = self.scanned_verdicts.lock() else {
             return false;
         };
-        if let Some(pos) = guard.iter().position(|(k, _, _)| k == id) {
-            if guard[pos].1.elapsed() < guard[pos].2 {
+        if let Some(pos) = guard.iter().position(|(k, _, _, _)| k == id) {
+            if guard[pos].1 == fp && guard[pos].2.elapsed() < guard[pos].3 {
                 return true;
             }
             guard.remove(pos);
         }
         false
+    }
+
+    pub fn needs_lossless_follow_up(
+        current: &ResolvedStream,
+        target: AudioQuality,
+        wants_dolby: bool,
+    ) -> bool {
+        if wants_dolby && !current.is_dolby_atmos {
+            return true;
+        }
+        target.is_lossless() && !current.is_dolby_atmos && current.quality < AudioQualityTier::Lossless
     }
 
     pub fn should_probe_upgrade(
@@ -256,11 +493,24 @@ impl QualityUpgrade {
         current: &ResolvedStream,
         target: AudioQuality,
     ) -> bool {
+        self.should_probe_upgrade_with_dolby(media_id, current, target, false)
+    }
+
+    pub fn should_probe_upgrade_with_dolby(
+        &self,
+        media_id: &str,
+        current: &ResolvedStream,
+        target: AudioQuality,
+        wants_dolby: bool,
+    ) -> bool {
         let id = media_id.trim();
-        if id.is_empty() || !target.is_lossless() {
+        if is_local_or_collection_id(id) || (!target.is_lossless() && !wants_dolby) {
             return false;
         }
-        if current.quality >= target.max_tier() {
+        if current.is_dolby_atmos {
+            return false;
+        }
+        if !wants_dolby && current.quality >= target.max_tier() {
             return false;
         }
         if self
@@ -279,7 +529,46 @@ impl QualityUpgrade {
         {
             return false;
         }
+        if self
+            .asked
+            .lock()
+            .map(|s| s.contains(id))
+            .unwrap_or(false)
+            && !self.is_hand_asked(id)
+        {
+            return false;
+        }
         !self.has_recent_verdict(id)
+    }
+
+    /// Adopts an active track that opened without a pending lossless upgrade so
+    /// the background upgrade pipeline can still search for lossless/Hi-Res/Atmos.
+    pub fn adopt_unresolved(
+        &self,
+        media_id: &str,
+        current: &ResolvedStream,
+        target: AudioQuality,
+        wants_dolby: bool,
+    ) -> bool {
+        let id = media_id.trim();
+        if is_local_or_collection_id(id) {
+            return false;
+        }
+        if current.is_dolby_atmos {
+            if let Ok(mut a) = self.asked.lock() {
+                a.insert(id.to_owned());
+            }
+            return false;
+        }
+        if !wants_dolby && crate::is_lossless_mime(&current.mime_type)
+            || (!wants_dolby && current.quality >= AudioQualityTier::Lossless)
+        {
+            if let Ok(mut a) = self.asked.lock() {
+                a.insert(id.to_owned());
+            }
+            return false;
+        }
+        self.should_probe_upgrade_with_dolby(id, current, target, wants_dolby)
     }
 
     pub fn begin_probe(&self, media_id: &str) -> bool {
@@ -293,6 +582,43 @@ impl QualityUpgrade {
             .unwrap_or(false)
     }
 
+    pub fn register_running_task(&self, media_id: &str, handle: tokio::task::AbortHandle) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut tasks) = self.running_tasks.lock() {
+            if let Some(prev) = tasks.insert(id.to_owned(), handle) {
+                prev.abort();
+            }
+        }
+    }
+
+    pub fn cancel_stale_searches(&self, keep_media_ids: &HashSet<String>) {
+        let stale: Vec<(String, tokio::task::AbortHandle)> = {
+            let Ok(mut tasks) = self.running_tasks.lock() else {
+                return;
+            };
+            let keys: Vec<String> = tasks
+                .keys()
+                .filter(|id| !keep_media_ids.contains(*id))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|id| tasks.remove(&id).map(|h| (id, h)))
+                .collect()
+        };
+        for (id, handle) in stale {
+            handle.abort();
+            if let Ok(mut s) = self.in_flight.lock() {
+                s.remove(&id);
+            }
+            if let Ok(mut t) = self.applying_tokens.lock() {
+                t.remove(&id);
+            }
+        }
+    }
+
     pub fn finish_probe(&self, media_id: &str, upgraded: Option<ResolvedStream>) {
         let id = media_id.trim();
         if id.is_empty() {
@@ -301,16 +627,13 @@ impl QualityUpgrade {
         if let Ok(mut s) = self.in_flight.lock() {
             s.remove(id);
         }
+        if let Ok(mut tasks) = self.running_tasks.lock() {
+            tasks.remove(id);
+        }
         match upgraded {
             Some(stream) => {
-                if let Ok(mut forced) = self.forced.lock() {
-                    if let Some(pos) = forced.iter().position(|(k, _)| k == id) {
-                        forced.remove(pos);
-                    } else if forced.len() >= MAX_UPGRADE_CACHE {
-                        forced.pop_front();
-                    }
-                    forced.push_back((id.to_owned(), stream));
-                }
+                self.force(id, stream.clone());
+                self.shelve(id, stream);
             }
             None => {
                 // Failed scans retry after 30s instead of locking out for 10m.
@@ -331,6 +654,8 @@ impl QualityUpgrade {
         if id.is_empty() {
             return;
         }
+        self.unshelve(id);
+        self.clear_auto_retry(id);
         if let Ok(mut h) = self.hand_asked.lock() {
             h.remove(id);
         }
@@ -339,6 +664,40 @@ impl QualityUpgrade {
             return;
         }
         self.record_verdict(id, SCAN_CACHE_TTL);
+        if tier == AudioQualityTier::HiResLossless {
+            if let Ok(mut a) = self.asked.lock() {
+                if a.len() >= MAX_TRACKED_ID_CACHE {
+                    a.clear();
+                }
+                a.insert(id.to_owned());
+            }
+        }
+    }
+
+    /// Allows at most 1 automatic hot-swap retry per track before stopping.
+    pub fn try_consume_auto_retry(&self, media_id: &str) -> bool {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        if let Ok(mut counts) = self.auto_retry_counts.lock() {
+            let entry = counts.entry(id.to_owned()).or_insert(0);
+            if *entry < 1 {
+                *entry += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn clear_auto_retry(&self, media_id: &str) {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        if let Ok(mut counts) = self.auto_retry_counts.lock() {
+            counts.remove(id);
+        }
     }
 
     /// Clears transient retry/scan lockouts on fresh playback or repeat when no
@@ -351,11 +710,15 @@ impl QualityUpgrade {
         if self.forced_stream(id).is_some() {
             return;
         }
+        if let Ok(mut a) = self.asked.lock() {
+            a.remove(id);
+        }
         if let Ok(mut r) = self.refused.lock() {
             r.remove(id);
         }
+        self.clear_auto_retry(id);
         if let Ok(mut v) = self.scanned_verdicts.lock() {
-            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+            if let Some(pos) = v.iter().position(|(k, _, _, _)| k == id) {
                 v.remove(pos);
             }
         }
@@ -373,14 +736,28 @@ impl QualityUpgrade {
             }
             h.insert(id.to_owned());
         }
+        if let Ok(mut a) = self.asked.lock() {
+            a.remove(id);
+        }
         if let Ok(mut r) = self.refused.lock() {
             r.remove(id);
         }
         if let Ok(mut v) = self.scanned_verdicts.lock() {
-            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+            if let Some(pos) = v.iter().position(|(k, _, _, _)| k == id) {
                 v.remove(pos);
             }
         }
+    }
+
+    pub fn is_hand_asked(&self, media_id: &str) -> bool {
+        let id = media_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        self.hand_asked
+            .lock()
+            .map(|h| h.contains(id))
+            .unwrap_or(false)
     }
 
     pub fn clear_unapplied_upgrade(&self, media_id: &str, stream_url: &str) {
@@ -392,15 +769,27 @@ impl QualityUpgrade {
         if let Ok(mut forced) = self.forced.lock() {
             if let Some(pos) = forced
                 .iter()
-                .position(|(k, s)| k == id && s.url == stream_url)
+                .position(|(k, s, _)| k == id && s.url == stream_url)
             {
                 forced.remove(pos);
                 cleared = true;
             }
         }
+        if let Ok(mut shelved) = self.shelved.lock() {
+            if let Some(pos) = shelved
+                .iter()
+                .position(|(k, s, _)| k == id && s.url == stream_url)
+            {
+                shelved.remove(pos);
+                cleared = true;
+            }
+        }
         if cleared {
+            if let Ok(mut a) = self.asked.lock() {
+                a.remove(id);
+            }
             if let Ok(mut v) = self.scanned_verdicts.lock() {
-                if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+                if let Some(pos) = v.iter().position(|(k, _, _, _)| k == id) {
                     v.remove(pos);
                 }
             }
@@ -412,24 +801,82 @@ impl QualityUpgrade {
         if id.is_empty() {
             return;
         }
+        if let Ok(mut tasks) = self.running_tasks.lock() {
+            if let Some(handle) = tasks.remove(id) {
+                handle.abort();
+            }
+        }
         if let Ok(mut forced) = self.forced.lock() {
-            if let Some(pos) = forced.iter().position(|(k, _)| k == id) {
+            if let Some(pos) = forced.iter().position(|(k, _, _)| k == id) {
                 forced.remove(pos);
             }
         }
+        if let Ok(mut shelved) = self.shelved.lock() {
+            if let Some(pos) = shelved.iter().position(|(k, _, _)| k == id) {
+                shelved.remove(pos);
+            }
+        }
         if let Ok(mut v) = self.scanned_verdicts.lock() {
-            if let Some(pos) = v.iter().position(|(k, _, _)| k == id) {
+            if let Some(pos) = v.iter().position(|(k, _, _, _)| k == id) {
                 v.remove(pos);
             }
         }
         if let Ok(mut s) = self.in_flight.lock() {
             s.remove(id);
         }
+        if let Ok(mut a) = self.auditioning.lock() {
+            a.remove(id);
+        }
+        if let Ok(mut t) = self.applying_tokens.lock() {
+            t.remove(id);
+        }
+        if let Ok(mut a) = self.asked.lock() {
+            a.remove(id);
+        }
         if let Ok(mut r) = self.refused.lock() {
             r.remove(id);
         }
         if let Ok(mut h) = self.hand_asked.lock() {
             h.remove(id);
+        }
+        self.clear_auto_retry(id);
+    }
+
+    pub fn forget_last_session(&self) {
+        if let Ok(mut tasks) = self.running_tasks.lock() {
+            for (_, handle) in tasks.drain() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut f) = self.forced.lock() {
+            f.clear();
+        }
+        if let Ok(mut s) = self.shelved.lock() {
+            s.clear();
+        }
+        if let Ok(mut v) = self.scanned_verdicts.lock() {
+            v.clear();
+        }
+        if let Ok(mut i) = self.in_flight.lock() {
+            i.clear();
+        }
+        if let Ok(mut a) = self.auditioning.lock() {
+            a.clear();
+        }
+        if let Ok(mut t) = self.applying_tokens.lock() {
+            t.clear();
+        }
+        if let Ok(mut a) = self.asked.lock() {
+            a.clear();
+        }
+        if let Ok(mut r) = self.refused.lock() {
+            r.clear();
+        }
+        if let Ok(mut h) = self.hand_asked.lock() {
+            h.clear();
+        }
+        if let Ok(mut c) = self.auto_retry_counts.lock() {
+            c.clear();
         }
     }
 
@@ -545,8 +992,8 @@ mod tests {
         assert!(!up.should_probe_upgrade("vid2", &yt, AudioQuality::MonochromeLossless));
         {
             let verdicts = up.scanned_verdicts.lock().unwrap();
-            let entry = verdicts.iter().find(|(k, _, _)| k == "vid2").unwrap();
-            assert_eq!(entry.2, FAILED_SCAN_RETRY_TTL);
+            let entry = verdicts.iter().find(|(k, _, _, _)| k == "vid2").unwrap();
+            assert_eq!(entry.3, FAILED_SCAN_RETRY_TTL);
         }
 
         // Fresh playback attempt clears failed scan verdict when no forced stream exists.
@@ -584,5 +1031,97 @@ mod tests {
         up.ask_by_hand("vid4");
         up.forget("vid4");
         assert!(!up.has_recent_verdict("vid4"));
+    }
+
+    #[test]
+    fn shelve_unshelve_mark_served_directly_and_forced_fallback() {
+        let up = QualityUpgrade::new();
+        let mut flac = dummy_stream(AudioQualityTier::Lossless, SourceKind::Monochrome);
+        flac.url = "stream://shelved-flac".to_owned();
+
+        up.shelve("vid_s1", flac.clone());
+        assert_eq!(
+            up.shelved_for("vid_s1").map(|s| s.url),
+            Some("stream://shelved-flac".to_owned())
+        );
+        // forced_stream falls back to shelved when forced has no entry
+        assert_eq!(
+            up.forced_stream("vid_s1").map(|s| s.url),
+            Some("stream://shelved-flac".to_owned())
+        );
+
+        // mark_served_directly promotes to forced and clears shelved
+        up.mark_served_directly("vid_s1", flac.clone());
+        assert!(up.shelved_for("vid_s1").is_none());
+        assert_eq!(
+            up.forced_stream("vid_s1").map(|s| s.url),
+            Some("stream://shelved-flac".to_owned())
+        );
+
+        up.shelve("vid_s2", flac);
+        up.unshelve("vid_s2");
+        assert!(up.shelved_for("vid_s2").is_none());
+    }
+
+    #[test]
+    fn auditioning_applying_tokens_and_auto_retry_cap() {
+        let up = QualityUpgrade::new();
+        assert!(!up.is_auditioning("vid_a1"));
+        up.begin_audition("vid_a1");
+        assert!(up.is_auditioning("vid_a1"));
+        up.end_audition("vid_a1");
+        assert!(!up.is_auditioning("vid_a1"));
+
+        let t1 = up.begin_applying("vid_a1");
+        assert!(t1 > 0);
+        assert!(up.is_scanning_or_applying("vid_a1"));
+        let t2 = up.begin_applying("vid_a1");
+        // Ending stale token t1 does not clear active token t2
+        up.end_applying("vid_a1", Some(t1));
+        assert!(up.is_scanning_or_applying("vid_a1"));
+        up.end_applying("vid_a1", Some(t2));
+        assert!(!up.is_scanning_or_applying("vid_a1"));
+
+        // Auto-retry cap allows exactly 1 automatic retry per track
+        assert!(up.try_consume_auto_retry("vid_a1"));
+        assert!(!up.try_consume_auto_retry("vid_a1"));
+        up.on_settings_changed();
+        assert!(up.try_consume_auto_retry("vid_a1"));
+    }
+
+    #[test]
+    fn adopt_unresolved_needs_lossless_follow_up_and_id_guards() {
+        let up = QualityUpgrade::new();
+        let yt = dummy_stream(AudioQualityTier::Standard, SourceKind::YouTube);
+        let jio = dummy_stream(AudioQualityTier::High, SourceKind::JioSaavn);
+        let mut atmos = dummy_stream(AudioQualityTier::Lossless, SourceKind::Addon);
+        atmos.is_dolby_atmos = true;
+
+        assert!(QualityUpgrade::needs_lossless_follow_up(&jio, AudioQuality::MonochromeLossless, false));
+        assert!(!QualityUpgrade::needs_lossless_follow_up(&jio, AudioQuality::High, false));
+        assert!(!QualityUpgrade::needs_lossless_follow_up(&atmos, AudioQuality::MonochromeLossless, true));
+
+        // Local & collection IDs are rejected
+        assert!(!up.should_probe_upgrade("local:123", &yt, AudioQuality::MonochromeLossless));
+        assert!(!up.should_probe_upgrade("VLPL12345", &yt, AudioQuality::MonochromeLossless));
+        assert!(!up.should_probe_upgrade("vid_atmos", &atmos, AudioQuality::MonochromeLossless));
+
+        // adopt_unresolved adopts a lossy track once, rejects local/lossless
+        assert!(!up.adopt_unresolved("local:99", &yt, AudioQuality::MonochromeLossless, false));
+        let flac = dummy_stream(AudioQualityTier::Lossless, SourceKind::Monochrome);
+        assert!(!up.adopt_unresolved("vid_lossless", &flac, AudioQuality::MonochromeLossless, false));
+        assert!(up.adopt_unresolved("vid_adopt", &yt, AudioQuality::MonochromeLossless, false));
+    }
+
+    #[test]
+    fn source_fingerprint_invalidates_recent_verdict() {
+        let up = QualityUpgrade::new();
+        up.set_source_fingerprint("addon1|Lossless|mono:true");
+        up.confirm_upgrade_applied("vid_fp", AudioQualityTier::Lossless, AudioQuality::MonochromeLossless);
+        assert!(up.has_recent_verdict("vid_fp"));
+
+        // Changing fingerprint invalidates previous scan verdicts automatically
+        up.set_source_fingerprint("addon1,addon2|MonochromeLossless|mono:true");
+        assert!(!up.has_recent_verdict("vid_fp"));
     }
 }
