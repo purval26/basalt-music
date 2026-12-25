@@ -1884,6 +1884,7 @@ impl SourceResolver {
                 || lower == "unknown"
                 || lower == "unknown artist"
                 || lower == "obsidian music"
+                || lower == "basalt music"
             {
                 ""
             } else {

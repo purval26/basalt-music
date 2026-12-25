@@ -1071,7 +1071,7 @@ export function AudioDspPanel({
         <div className="eq-card-header">
           <div className="eq-card-copy">
             <h3 className="eq-card-subtitle-title">Backup & Restore DSP</h3>
-            <p className="eq-card-sub">Compatible with Obsidian Android JadOO DSP JSON backups</p>
+            <p className="eq-card-sub">Compatible with Basalt Music &amp; Android JadOO DSP JSON backups</p>
           </div>
           <div className="flex items-center gap-2">
             <ObsidianGlassButton size="sm" onClick={() => void handleExportBackup()}>
@@ -1125,7 +1125,7 @@ export function AudioDspPanel({
         <GlassDialogContent className="max-w-md">
           <GlassDialogTitle>Import DSP Backup JSON</GlassDialogTitle>
           <GlassDialogDescription>
-            Paste a JadOO DSP backup JSON exported from Obsidian Desktop or Android.
+            Paste a JadOO DSP backup JSON exported from Basalt Music or Android.
           </GlassDialogDescription>
           <textarea
             className="eq-import-textarea"

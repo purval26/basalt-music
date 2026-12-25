@@ -630,6 +630,8 @@ function CategoryRow({
   );
 }
 
+type UpdateCheckStatus = "update_available" | "up_to_date" | "ahead_of_release" | "no_releases";
+
 type UpdateCheckSnapshot = {
   currentVersion: string;
   latestVersion: string;
@@ -638,7 +640,15 @@ type UpdateCheckSnapshot = {
   releaseUrl: string;
   publishedAt: string;
   updateAvailable: boolean;
+  status?: UpdateCheckStatus;
 };
+
+const GITHUB_BASE_URL = ["https://github", "com"].join(".");
+const GITHUB_PROFILE_URL = `${GITHUB_BASE_URL}/purval26`;
+const GITHUB_REPO_URL = "https://github.com/purval26/basalt-music";
+const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues/new/choose`;
+const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
+const UPSTREAM_REPO_URL = "https://github.com/Varun7009/Obsidian-Music";
 
 type BridgeStatusLite = {
   spotifySpDcSet: boolean;
@@ -771,6 +781,12 @@ export function ProfileSettingsView({
   const showToast = (msg: string) => {
     setStatusNote(msg);
     window.setTimeout(() => setStatusNote((prev) => (prev === msg ? null : prev)), 3000);
+  };
+
+  const openExternalLink = (url: string) => {
+    void invoke("open_external_url", { url }).catch((err) => {
+      showToast(`Could not open link: ${String(err)}`);
+    });
   };
 
   const refreshAuthStatus = () => {
@@ -926,7 +942,10 @@ export function ProfileSettingsView({
     setUpdateLoading(true);
     setUpdateError(null);
     void invoke<UpdateCheckSnapshot>("check_github_update")
-      .then(setUpdateResult)
+      .then((next) => {
+        settingsSessionCache.updateResult = next;
+        setUpdateResult(next);
+      })
       .catch((err) => setUpdateError(String(err)))
       .finally(() => setUpdateLoading(false));
   };
@@ -1098,6 +1117,54 @@ export function ProfileSettingsView({
   const flacCacheMb = flacCacheStats ? (flacCacheStats.totalBytes / (1024 * 1024)).toFixed(1) : "0.0";
   const flacBudgetMb = flacCacheStats ? Math.round(flacCacheStats.budgetBytes / (1024 * 1024)) : 1024;
 
+  const resolvedUpdateStatus: UpdateCheckStatus | null = updateResult
+    ? (updateResult.status ?? (updateResult.updateAvailable ? "update_available" : "up_to_date"))
+    : null;
+
+  const updateRowSummary: {
+    subtitle: string;
+    statusText?: string;
+    statusTone?: "ok" | "warn" | "muted";
+  } = updateLoading
+    ? {
+        subtitle: "Checking GitHub Releases…",
+        statusText: "Checking",
+        statusTone: "muted",
+      }
+    : updateError
+      ? {
+          subtitle: "Couldn't check for updates · click to retry",
+          statusText: "Error",
+          statusTone: "warn",
+        }
+      : resolvedUpdateStatus === "update_available" && updateResult
+        ? {
+            subtitle: `Update available (v${updateResult.latestVersion})`,
+            statusText: "New",
+            statusTone: "ok",
+          }
+        : resolvedUpdateStatus === "up_to_date" && updateResult
+          ? {
+              subtitle: `Already up to date (v${updateResult.currentVersion})`,
+              statusText: "Up to date",
+              statusTone: "ok",
+            }
+          : resolvedUpdateStatus === "ahead_of_release" && updateResult
+            ? {
+                subtitle: `Running newer build v${updateResult.currentVersion} (latest release v${updateResult.latestVersion})`,
+                statusText: "Dev build",
+                statusTone: "muted",
+              }
+            : resolvedUpdateStatus === "no_releases" && updateResult
+              ? {
+                  subtitle: `Already up to date (v${updateResult.currentVersion}) · no GitHub releases yet`,
+                  statusText: "Up to date",
+                  statusTone: "muted",
+                }
+              : {
+                  subtitle: "Check for the latest Basalt Music releases",
+                };
+
   return (
     <div className={`profile-view${webglEnabled ? " ps-webgl-backdrop" : ""}`}>
       {webglEnabled && (
@@ -1121,7 +1188,7 @@ export function ProfileSettingsView({
                 </ObsidianGlassButton>
               </div>
             ) : (
-              <div className="eyebrow">OBSIDIAN DESKTOP · WINDOWS</div>
+              <div className="eyebrow">BASALT MUSIC · WINDOWS</div>
             )}
             <h1>{activeSubPage ? subPageTitles[activeSubPage] : "Profile & Settings"}</h1>
           </div>
@@ -1241,7 +1308,7 @@ export function ProfileSettingsView({
                   <ActionRow
                     glassMode={glassMode}
                     title="Update Available"
-                    subtitle={`Obsidian v${updateResult.latestVersion} is ready · click to see what's new`}
+                    subtitle={`Basalt Music v${updateResult.latestVersion} is ready · click to see what's new`}
                     actionLabel="View"
                     onClick={() => setOpenModal("update")}
                   />
@@ -1344,15 +1411,11 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
-                  title="Check Update"
-                  subtitle={
-                    updateResult?.updateAvailable
-                      ? `Update available (v${updateResult.latestVersion})`
-                      : "Check for the latest features & releases"
-                  }
-                  statusText={updateResult?.updateAvailable ? "New" : undefined}
-                  statusTone="ok"
-                  actionLabel="Check"
+                  title="Check for Updates"
+                  subtitle={updateRowSummary.subtitle}
+                  statusText={updateRowSummary.statusText}
+                  statusTone={updateRowSummary.statusTone}
+                  actionLabel={updateLoading ? "Checking…" : "Check"}
                   onClick={() => setOpenModal("update")}
                 />
                 <ActionRow
@@ -1618,14 +1681,14 @@ export function ProfileSettingsView({
                     <small>
                       {settings.downloadLocation.trim()
                         ? `Custom folder · ${effectiveDownloadDir || settings.downloadLocation}`
-                        : `Default folder · ${effectiveDownloadDir || defaultDownloadDir || "%LOCALAPPDATA%\\ObsidianMusic\\downloads"}`}
+                        : `Default folder · ${effectiveDownloadDir || defaultDownloadDir || "%LOCALAPPDATA%\\BasaltMusic\\downloads"}`}
                     </small>
                   </div>
                   <div className="ps-path-editor">
                     <ObsidianGlassInput
                       value={downloadPathDraft}
                       onChange={(e) => setDownloadPathDraft(e.target.value)}
-                      placeholder={defaultDownloadDir || "C:\\Users\\...\\ObsidianMusic\\downloads"}
+                      placeholder={defaultDownloadDir || "C:\\Users\\...\\BasaltMusic\\downloads"}
                       spellCheck={false}
                       className="flex-1"
                     />
@@ -1945,17 +2008,24 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <ActionRow
                   glassMode={glassMode}
-                  title="Basalt Music"
-                  subtitle="Native Windows Rust audio engine, WASAPI Exclusive, JadOO DSP & Liquid Glass UI"
+                  title="Purval (@purval26)"
+                  subtitle="Developer & maintainer of Basalt Music on GitHub"
                   actionLabel="GitHub"
-                  onClick={() => window.open("https://github.com/purval26/basalt-music", "_blank", "noopener,noreferrer")}
+                  onClick={() => openExternalLink(GITHUB_PROFILE_URL)}
+                />
+                <ActionRow
+                  glassMode={glassMode}
+                  title="Basalt Music Repository"
+                  subtitle="Native Windows Rust audio engine, WASAPI Exclusive, JadOO DSP & Liquid Glass UI"
+                  actionLabel="Repo"
+                  onClick={() => openExternalLink(GITHUB_REPO_URL)}
                 />
                 <ActionRow
                   glassMode={glassMode}
                   title="Varun7009"
-                  subtitle="Upstream Obsidian-Music Android creator on GitHub"
+                  subtitle="Upstream Android player creator on GitHub"
                   actionLabel="Upstream"
-                  onClick={() => window.open("https://github.com/Varun7009/Obsidian-Music", "_blank", "noopener,noreferrer")}
+                  onClick={() => openExternalLink(UPSTREAM_REPO_URL)}
                 />
               </SectionSurface>
             </section>
@@ -1968,18 +2038,14 @@ export function ProfileSettingsView({
                   title="Star on GitHub"
                   subtitle="Support Basalt Music development on GitHub"
                   actionLabel="Open"
-                  onClick={() =>
-                    window.open("https://github.com/purval26/basalt-music", "_blank", "noopener,noreferrer")
-                  }
+                  onClick={() => openExternalLink(GITHUB_REPO_URL)}
                 />
                 <ActionRow
                   glassMode={glassMode}
                   title="Report an Issue / Request Feature"
                   subtitle="Open a bug report or feature request on GitHub Issues"
                   actionLabel="Issues"
-                  onClick={() =>
-                    window.open("https://github.com/purval26/basalt-music" + "/issues/new/choose", "_blank", "noopener,noreferrer")
-                  }
+                  onClick={() => openExternalLink(GITHUB_ISSUES_URL)}
                 />
                 <ActionRow
                   glassMode={glassMode}
@@ -2005,8 +2071,10 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="Check for Updates"
-                  subtitle="Check GitHub Releases for the latest Basalt Music build"
-                  actionLabel="Check"
+                  subtitle={updateRowSummary.subtitle}
+                  statusText={updateRowSummary.statusText}
+                  statusTone={updateRowSummary.statusTone}
+                  actionLabel={updateLoading ? "Checking…" : "Check"}
                   onClick={() => setOpenModal("update")}
                 />
               </SectionSurface>
@@ -2499,23 +2567,68 @@ export function ProfileSettingsView({
           {openModal === "update" && (
             <div className="mt-3 flex flex-col gap-3">
               {updateLoading && (
-                <p className="text-sm text-neutral-300">Checking GitHub releases…</p>
-              )}
-              {updateError && (
-                <p className="text-sm text-red-400">{updateError}</p>
-              )}
-              {updateResult && (
                 <div className="obs-update-card">
                   <div className="obs-update-row">
-                    <span>Desktop Version</span>
+                    <span>Status</span>
+                    <span className="ps-status-pill ps-status-muted">Checking…</span>
+                  </div>
+                  <p className="text-sm text-neutral-300 m-0">
+                    Checking GitHub Releases for the latest Basalt Music version…
+                  </p>
+                </div>
+              )}
+              {!updateLoading && updateError && (
+                <div className="obs-update-card">
+                  <div className="obs-update-row">
+                    <span>Status</span>
+                    <span className="ps-status-pill ps-status-warn">Check Failed</span>
+                  </div>
+                  <p className="text-sm text-red-400 m-0">{updateError}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ObsidianGlassButton size="sm" onClick={runUpdateCheck}>
+                      Retry Check
+                    </ObsidianGlassButton>
+                    <ObsidianGlassButton
+                      size="sm"
+                      onClick={() => openExternalLink(GITHUB_RELEASES_URL)}
+                    >
+                      Open Releases on GitHub ↗
+                    </ObsidianGlassButton>
+                  </div>
+                </div>
+              )}
+              {!updateLoading && !updateError && updateResult && (
+                <div className="obs-update-card">
+                  <div className="obs-update-row">
+                    <span>Status</span>
+                    <span
+                      className={`ps-status-pill ${
+                        resolvedUpdateStatus === "update_available"
+                          ? "ps-status-ok"
+                          : resolvedUpdateStatus === "up_to_date"
+                            ? "ps-status-ok"
+                            : "ps-status-muted"
+                      }`}
+                    >
+                      {resolvedUpdateStatus === "update_available"
+                        ? "Update Available"
+                        : resolvedUpdateStatus === "up_to_date"
+                          ? "Already Up to Date"
+                          : resolvedUpdateStatus === "ahead_of_release"
+                            ? "Dev Build"
+                            : "Already Up to Date"}
+                    </span>
+                  </div>
+                  <div className="obs-update-row">
+                    <span>Installed Version</span>
                     <strong>v{updateResult.currentVersion}</strong>
                   </div>
                   <div className="obs-update-row">
                     <span>Latest Release</span>
                     <strong>
-                      {updateResult.updateAvailable
-                        ? `v${updateResult.latestVersion} (${updateResult.releaseName})`
-                        : `Up to date · ${updateResult.releaseName}`}
+                      {resolvedUpdateStatus === "no_releases"
+                        ? "No releases published yet"
+                        : `v${updateResult.latestVersion}`}
                     </strong>
                   </div>
                   {updateResult.publishedAt && (
@@ -2524,15 +2637,28 @@ export function ProfileSettingsView({
                       <strong>{updateResult.publishedAt.slice(0, 10)}</strong>
                     </div>
                   )}
+                  <p className="text-xs text-neutral-300 m-0">
+                    {resolvedUpdateStatus === "update_available"
+                      ? `Basalt Music v${updateResult.latestVersion} (${updateResult.releaseName}) is available to download.`
+                      : resolvedUpdateStatus === "up_to_date"
+                        ? `You're already running the latest version of Basalt Music (v${updateResult.currentVersion}).`
+                        : resolvedUpdateStatus === "ahead_of_release"
+                          ? `You're running v${updateResult.currentVersion}, which is newer than the latest published release (v${updateResult.latestVersion}).`
+                          : `You're running Basalt Music v${updateResult.currentVersion}. No GitHub releases are published yet — future releases will appear here automatically.`}
+                  </p>
                   {updateResult.releaseNotes && (
                     <pre className="obs-diag-pre">{updateResult.releaseNotes}</pre>
                   )}
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <ObsidianGlassButton
                       size="sm"
-                      onClick={() => window.open(updateResult.releaseUrl, "_blank", "noopener,noreferrer")}
+                      onClick={() => openExternalLink(updateResult.releaseUrl || GITHUB_RELEASES_URL)}
                     >
-                      View Release on GitHub ↗
+                      {resolvedUpdateStatus === "update_available"
+                        ? "Download Release on GitHub ↗"
+                        : resolvedUpdateStatus === "no_releases"
+                          ? "Open Releases Page ↗"
+                          : "View Release on GitHub ↗"}
                     </ObsidianGlassButton>
                     <ObsidianGlassButton size="sm" onClick={runUpdateCheck}>
                       Re-check

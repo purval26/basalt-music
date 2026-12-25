@@ -850,12 +850,12 @@ export function HomeView({
           type="button"
           className="home-logo-btn"
           onClick={handleLogoClick}
-          title="Obsidian Home"
-          aria-label="Obsidian Home"
+          title="Basalt Music Home"
+          aria-label="Basalt Music Home"
         >
           <img
             src={obsidianLogoAnimated}
-            alt="Obsidian"
+            alt="Basalt Music"
             className="home-logo-anim"
             draggable={false}
           />
@@ -1032,7 +1032,7 @@ export function HomeView({
             <p>
               {selectedCategory !== "All"
                 ? "Try another mood chip or switch back to All to see your full Home feed."
-                : "Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to populate your Obsidian Home shelves."}
+                : "Search Monochrome, JioSaavn, or YouTube Music, or scan a local lossless folder to populate your Basalt Music Home shelves."}
             </p>
             <div className="home-empty-actions">
               {selectedCategory !== "All" ? (

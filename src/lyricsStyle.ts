@@ -34,7 +34,7 @@ export const LYRICS_STYLE_OPTIONS: ReadonlyArray<{
   },
   {
     value: "obsidian_style",
-    label: "Obsidian Style",
+    label: "Basalt Style",
     description: "Ambient neon rain backdrop with luminous spotlight lyrics",
   },
 ];
@@ -58,6 +58,8 @@ export function normalizeLyricsStyle(saved: unknown): LyricsStyle {
     case "classic":
     case "default":
       return "classic";
+    case "basalt_style":
+    case "basalt style":
     case "obsidian_style":
     case "obsidian style":
     case "neon_rain":

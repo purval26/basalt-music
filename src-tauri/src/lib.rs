@@ -6573,6 +6573,8 @@ struct UpdateCheckResult {
     release_url: String,
     published_at: String,
     update_available: bool,
+    /// One of: "update_available", "up_to_date", "ahead_of_release", "no_releases"
+    status: String,
 }
 
 #[tauri::command]
@@ -6831,6 +6833,50 @@ fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty".to_owned());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "https" | "http" => Ok(parsed.to_string()),
+        other => Err(format!("Unsupported URL scheme: {other}")),
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let safe_url = validate_external_url(&url)?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+}
+
 #[tauri::command]
 async fn check_github_update() -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
@@ -6845,20 +6891,25 @@ async fn check_github_update() -> Result<UpdateCheckResult, String> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Update check failed: {e}"))?;
-    if resp.status().as_u16() == 404 {
+        .map_err(|_| "Could not reach GitHub. Check your internet connection and try again.".to_owned())?;
+    let status_code = resp.status().as_u16();
+    if status_code == 404 {
         return Ok(UpdateCheckResult {
             current_version: current_version.clone(),
             latest_version: current_version,
             release_name: "No releases published yet".to_owned(),
-            release_notes: "You are running the current build. Published releases will appear here once tagged on GitHub.".to_owned(),
+            release_notes: String::new(),
             release_url: releases_page,
             published_at: String::new(),
             update_available: false,
+            status: "no_releases".to_owned(),
         });
     }
+    if status_code == 403 || status_code == 429 {
+        return Err("GitHub API rate limit reached. Please try again in a few minutes.".to_owned());
+    }
     if !resp.status().is_success() {
-        return Err(format!("GitHub Releases API returned HTTP {}", resp.status()));
+        return Err(format!("GitHub Releases API returned HTTP {status_code}"));
     }
     let body: serde_json::Value = resp
         .json()
@@ -6892,12 +6943,17 @@ async fn check_github_update() -> Result<UpdateCheckResult, String> {
         .map(str::trim)
         .unwrap_or("")
         .to_owned();
-    let update_available = match (
+    let (update_available, status) = match (
         parse_semver_tuple(&latest_version),
         parse_semver_tuple(&current_version),
     ) {
-        (Some(latest), Some(curr)) => latest > curr,
-        _ => latest_version != "unknown" && latest_version != current_version,
+        (Some(latest), Some(curr)) if latest > curr => (true, "update_available".to_owned()),
+        (Some(latest), Some(curr)) if latest < curr => (false, "ahead_of_release".to_owned()),
+        (Some(_), Some(_)) => (false, "up_to_date".to_owned()),
+        _ if latest_version != "unknown" && latest_version != current_version => {
+            (true, "update_available".to_owned())
+        }
+        _ => (false, "up_to_date".to_owned()),
     };
     Ok(UpdateCheckResult {
         current_version,
@@ -6907,6 +6963,7 @@ async fn check_github_update() -> Result<UpdateCheckResult, String> {
         release_url,
         published_at,
         update_available,
+        status,
     })
 }
 
@@ -7346,6 +7403,7 @@ pub fn run() {
             share_diagnostics_log,
             clear_diagnostic_logs,
             check_github_update,
+            open_external_url,
             get_sleep_timer_status,
             get_nerd_stats,
             set_sleep_timer,

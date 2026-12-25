@@ -362,7 +362,7 @@ export function BottomNavigationDock({
               <TrackArt
                 src={artworkUrl}
                 videoId={videoId}
-                title={title || "Obsidian"}
+                title={title || "Basalt Music"}
                 className="dock-circle-art-media"
                 placeholderClassName="dock-circle-art-placeholder"
                 enableRichTransition

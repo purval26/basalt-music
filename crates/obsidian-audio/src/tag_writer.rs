@@ -16,7 +16,7 @@ pub struct AudioMetadata {
 
 /// Build a FLAC VORBIS_COMMENT metadata payload (without the 4-byte block header).
 pub fn build_vorbis_comment_payload(meta: &AudioMetadata) -> Vec<u8> {
-    let vendor = b"ObsidianMusicDesktop";
+    let vendor = b"BasaltMusicDesktop";
     let mut comments = Vec::new();
     if !meta.title.trim().is_empty() {
         comments.push(format!("TITLE={}", meta.title.trim()));

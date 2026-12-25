@@ -884,7 +884,7 @@ export function NowPlayingSheet({
               <TrackArt
                 src={track?.thumbnailUrl}
                 videoId={track?.videoId}
-                title={track?.title || "Obsidian"}
+                title={track?.title || "Basalt Music"}
                 artist={track?.artist}
                 tier="player"
                 className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}
@@ -1584,7 +1584,7 @@ export function NowPlayingSheet({
           <TrackArt
             src={track?.thumbnailUrl}
             videoId={track?.videoId}
-            title={track?.title || "Obsidian"}
+            title={track?.title || "Basalt Music"}
             artist={track?.artist}
             tier="player"
             className={`np-hero-media${isYtLetterbox ? " is-yt-crop" : ""}`}

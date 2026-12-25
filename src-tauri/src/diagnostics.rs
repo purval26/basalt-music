@@ -355,7 +355,7 @@ pub fn build_diagnostic_report(ctx: &DiagnosticContext<'_>) -> (String, usize, b
 
     let mut sb = String::with_capacity(8 * 1024);
     sb.push_str("================================================================================\n");
-    sb.push_str("              OBSIDIAN DESKTOP ADVANCED DIAGNOSTIC & CRASH REPORT               \n");
+    sb.push_str("               BASALT MUSIC ADVANCED DIAGNOSTIC & CRASH REPORT                \n");
     sb.push_str("================================================================================\n");
     sb.push_str(&format!("Report ID        : obs-{now_ms:x}\n"));
     sb.push_str(&format!("Generated        : {}\n", format_utc_datetime(now_ms)));
@@ -523,7 +523,7 @@ pub fn build_diagnostic_report(ctx: &DiagnosticContext<'_>) -> (String, usize, b
     }
     sb.push('\n');
     sb.push_str("================================================================================\n");
-    sb.push_str("                       END OF OBSIDIAN DIAGNOSTIC REPORT                        \n");
+    sb.push_str("                     END OF BASALT MUSIC DIAGNOSTIC REPORT                      \n");
     sb.push_str("================================================================================\n");
 
     (sb, event_count, has_crash)
@@ -555,7 +555,7 @@ pub fn export_report_to_downloads(
     event_count: usize,
 ) -> Result<ExportedLogResult, String> {
     let stamp = format_file_stamp(now_epoch_ms());
-    let file_name = format!("Obsidian_Logs_{stamp}.txt");
+    let file_name = format!("Basalt_Music_Logs_{stamp}.txt");
     let (dir, is_downloads) = resolve_downloads_dir(fallback_data_dir);
     let out_path = dir.join(&file_name);
     std::fs::write(&out_path, report_text)

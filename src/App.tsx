@@ -1549,9 +1549,9 @@ export default function App() {
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>
-          <span className="brand-mark" aria-hidden="true">O</span>
-          <span>OBSIDIAN</span>
-          <span className="brand-tag">DESKTOP</span>
+          <span className="brand-mark" aria-hidden="true">B</span>
+          <span>BASALT</span>
+          <span className="brand-tag">MUSIC</span>
         </div>
 
         <div className="titlebar-status" data-tauri-drag-region>
@@ -1926,7 +1926,7 @@ export default function App() {
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement("a");
                       a.href = url;
-                      a.download = `obsidian-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                      a.download = `basalt-backup-${new Date().toISOString().slice(0, 10)}.json`;
                       a.click();
                       URL.revokeObjectURL(url);
                     })
