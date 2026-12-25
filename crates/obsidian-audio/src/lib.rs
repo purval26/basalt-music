@@ -33,8 +33,9 @@ mod state;
 pub mod wasapi_exclusive;
 
 pub use playback_fallback::{
-    extract_http_status, extract_retry_after_ms, PlaybackFallback, StreamRetryDecision,
-    StreamRetryState,
+    extract_http_status, extract_retry_after_ms, format_terminal_playback_error,
+    is_confirmed_unavailable_error, should_force_fresh_on_playback_error, PlaybackFallback,
+    StreamRetryDecision, StreamRetryState,
 };
 
 pub use automix::{

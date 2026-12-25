@@ -404,6 +404,15 @@ export default function App() {
       setSleepRemaining(0);
       setStreamNotice("Sleep timer paused playback");
     });
+    const unlistenPlaybackErrorPromise = listen<{
+      cache_key: string;
+      message: string;
+      confirmed_unavailable: boolean;
+    }>("playback-error", (event) => {
+      if (event.payload?.message) {
+        setStreamNotice(event.payload.message);
+      }
+    });
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
       void unlistenQueuePromise.then((unlisten) => unlisten());
@@ -411,6 +420,7 @@ export default function App() {
       void unlistenUpgradePromise.then((unlisten) => unlisten());
       void unlistenMonoSessionPromise.then((unlisten) => unlisten());
       void unlistenSleepPromise.then((unlisten) => unlisten());
+      void unlistenPlaybackErrorPromise.then((unlisten) => unlisten());
     };
   }, []);
 

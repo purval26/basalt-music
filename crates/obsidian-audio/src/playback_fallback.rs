@@ -63,7 +63,7 @@ fn is_transient_busy_http_status(status: Option<u16>) -> bool {
 
 /// Extract a likely HTTP status code from a decoder/stream error message.
 pub fn extract_http_status(message: &str) -> Option<u16> {
-    for code in [401u16, 403, 404, 410, 422, 429, 451, 500, 502, 503, 504] {
+    for code in [401u16, 403, 404, 410, 416, 422, 429, 451, 500, 502, 503, 504] {
         let needle = code.to_string();
         if let Some(pos) = message.find(&needle) {
             let before_ok = pos == 0 || !message.as_bytes()[pos - 1].is_ascii_digit();
@@ -97,6 +97,88 @@ pub fn extract_retry_after_ms(message: &str, http_status: Option<u16>) -> u64 {
         DEFAULT_TRANSIENT_RETRY_AFTER_MS
     } else {
         0
+    }
+}
+
+/// Returns true when a playback error requires forcing a fresh URL resolve instead
+/// of reusing a cached URL (mirrors `ObsidianPlaybackService.kt:shouldForceFreshOnPlaybackError`).
+pub fn should_force_fresh_on_playback_error(message: &str, http_status: Option<u16>) -> bool {
+    if is_non_retryable_http_status(http_status) || matches!(http_status, Some(416 | 503)) {
+        return true;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("eofexception")
+        || lower.contains("unexpected eof")
+        || lower.contains("premature eof")
+        || lower.contains("end of file")
+        || lower.contains("malformed")
+        || lower.contains("corrupt")
+        || lower.contains("invalid header")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("connectexception")
+}
+
+/// Returns true when an error confirms permanent track unavailability so retries
+/// should halt immediately without burning attempts (mirrors `isConfirmedUnavailableReason`).
+pub fn is_confirmed_unavailable_error(
+    message: &str,
+    http_status: Option<u16>,
+    is_local_file: bool,
+) -> bool {
+    if matches!(http_status, Some(404 | 410 | 451)) {
+        return true;
+    }
+    let lower = message.to_ascii_lowercase();
+    if is_local_file
+        && (lower.contains("not found")
+            || lower.contains("no such file")
+            || lower.contains("permission denied")
+            || lower.contains("access is denied"))
+    {
+        return true;
+    }
+    lower.contains("invalid id")
+        || lower.contains("private video")
+        || lower.contains("video unavailable")
+        || lower.contains("not available in your country")
+        || lower.contains("geo-restricted")
+        || lower.contains("age-restricted")
+        || lower.contains("age restricted")
+        || lower.contains("music premium")
+}
+
+/// Formats a concise user-facing error notice when a track exhausts retries
+/// (mirrors `ObsidianPlaybackService.kt:2227–2236`).
+pub fn format_terminal_playback_error(
+    message: &str,
+    http_status: Option<u16>,
+    is_local_file: bool,
+) -> String {
+    if is_local_file {
+        return "Unable to read local audio. Check the file and permissions.".to_owned();
+    }
+    match http_status {
+        Some(429) => "Provider rate limit reached. Please wait before retrying.".to_owned(),
+        Some(401) => "The audio provider needs sign-in.".to_owned(),
+        Some(403) => "The audio provider denied access.".to_owned(),
+        Some(416) => "Audio stream range could not be satisfied.".to_owned(),
+        Some(code) => format!("Audio provider returned HTTP {code}."),
+        None => {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("failed to lookup")
+                || lower.contains("unknownhost")
+                || lower.contains("no such host")
+                || lower.contains("dns")
+                || lower.contains("network unreachable")
+            {
+                "Cannot reach the audio provider. Check your connection.".to_owned()
+            } else if lower.contains("timed out") || lower.contains("timeout") {
+                "Audio stream timed out. Please try again.".to_owned()
+            } else {
+                "Playback failed. Please try again.".to_owned()
+            }
+        }
     }
 }
 
@@ -376,6 +458,50 @@ mod tests {
         assert_eq!(
             extract_retry_after_ms("HTTP 404 Not Found", Some(404)),
             0
+        );
+    }
+
+    #[test]
+    fn error_classification_detects_eof_416_and_confirmed_unavailable() {
+        assert_eq!(extract_http_status("HTTP 416 Range Not Satisfiable"), Some(416));
+        assert!(should_force_fresh_on_playback_error("Unexpected EOFException reading FLAC", None));
+        assert!(should_force_fresh_on_playback_error("HTTP 416 Range Not Satisfiable", Some(416)));
+        assert!(should_force_fresh_on_playback_error("HTTP 503 Service Unavailable", Some(503)));
+        assert!(should_force_fresh_on_playback_error("malformed container header", None));
+        assert!(!should_force_fresh_on_playback_error("temporary buffer underrun", None));
+
+        assert!(is_confirmed_unavailable_error("Video unavailable: private video", None, false));
+        assert!(is_confirmed_unavailable_error("Track not available in your country", None, false));
+        assert!(is_confirmed_unavailable_error("HTTP 410 Gone", Some(410), false));
+        assert!(is_confirmed_unavailable_error("Permission denied opening track", None, true));
+        assert!(!is_confirmed_unavailable_error("HTTP 503 Service Unavailable", Some(503), false));
+    }
+
+    #[test]
+    fn format_terminal_playback_error_maps_http_local_and_network_errors() {
+        assert_eq!(
+            format_terminal_playback_error("missing file", None, true),
+            "Unable to read local audio. Check the file and permissions."
+        );
+        assert_eq!(
+            format_terminal_playback_error("HTTP 429", Some(429), false),
+            "Provider rate limit reached. Please wait before retrying."
+        );
+        assert_eq!(
+            format_terminal_playback_error("HTTP 401", Some(401), false),
+            "The audio provider needs sign-in."
+        );
+        assert_eq!(
+            format_terminal_playback_error("HTTP 403", Some(403), false),
+            "The audio provider denied access."
+        );
+        assert_eq!(
+            format_terminal_playback_error("failed to lookup address information", None, false),
+            "Cannot reach the audio provider. Check your connection."
+        );
+        assert_eq!(
+            format_terminal_playback_error("Stream resolution timed out after 20000ms", None, false),
+            "Audio stream timed out. Please try again."
         );
     }
 }

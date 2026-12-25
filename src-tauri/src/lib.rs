@@ -3,8 +3,9 @@ mod auth_bridge;
 mod diagnostics;
 use obsidian_audio::{
     compute_iso226_contour_db, detect_spatial_capabilities, evaluate_output_policy_status,
-    extract_http_status, extract_retry_after_ms, download_remote_bounded_with, flac_probe_format,
-    flac_verify_file,
+    extract_http_status, extract_retry_after_ms, format_terminal_playback_error,
+    is_confirmed_unavailable_error, should_force_fresh_on_playback_error,
+    download_remote_bounded_with, flac_probe_format, flac_verify_file,
     is_opus_decoder_available, list_output_devices, plan_transition, sanitize_band_gains,
     synthesize_analysis, AudioEngine, AudioOutputDeviceInfo, AutomixPerformanceMode,
     decode_dsp_backup, encode_dsp_backup, AudioOutputMode, AudioOutputPolicyStatus,
@@ -733,6 +734,14 @@ fn set_download_quality(quality: String, state: State<'_, QualitySettingsState>)
 }
 
 const BUFFERING_WATCHDOG_TIMEOUT_MS: u64 = 14_000;
+const STREAM_RESOLVE_TIMEOUT_MS: u64 = 20_000;
+
+#[derive(Clone, serde::Serialize)]
+struct PlaybackErrorPayload {
+    cache_key: String,
+    message: String,
+    confirmed_unavailable: bool,
+}
 const MAX_BUFFERING_STALLS: u8 = 2;
 const MAX_CONSECUTIVE_TRACK_ERRORS: u8 = 2;
 
@@ -974,28 +983,51 @@ fn trigger_stream_fallback_inner(
 
     let http_status = extract_http_status(&err_msg);
     let retry_after_ms = extract_retry_after_ms(&err_msg, http_status);
+    let force_fresh_classified =
+        force_fresh_on_error || should_force_fresh_on_playback_error(&err_msg, http_status);
+    let confirmed_unavailable = is_confirmed_unavailable_error(&err_msg, http_status, false);
     let allow_client_rotation = snapshot.source_kind == SourceKind::YouTube;
     let decision = {
         let Ok(mut retry) = active_state.retry_state.lock() else {
             return false;
         };
-        let decision = retry.on_error(
-            Some(&snapshot.cache_key),
-            force_fresh_on_error,
-            http_status,
-            retry_after_ms,
-            allow_client_rotation,
-        );
-        if !decision.should_retry {
+        if confirmed_unavailable {
             retry.mark_exhausted(Some(&snapshot.cache_key));
+            obsidian_audio::StreamRetryDecision {
+                should_retry: false,
+                attempt: retry.consecutive_errors(),
+                force_fresh: true,
+                backoff_ms: 0,
+                just_exhausted: true,
+            }
+        } else {
+            let decision = retry.on_error(
+                Some(&snapshot.cache_key),
+                force_fresh_classified,
+                http_status,
+                retry_after_ms,
+                allow_client_rotation,
+            );
+            if !decision.should_retry {
+                retry.mark_exhausted(Some(&snapshot.cache_key));
+            }
+            decision
         }
-        decision
     };
     if !decision.should_retry {
+        let user_message = format_terminal_playback_error(&err_msg, http_status, false);
         dev_log!(
-            "StreamFallback exhausted: key={} attempt={} http={http_status:?} retry_after_ms={retry_after_ms} err={err_msg}",
+            "StreamFallback exhausted: key={} attempt={} http={http_status:?} confirmed_unavailable={confirmed_unavailable} retry_after_ms={retry_after_ms} err={err_msg}",
             snapshot.cache_key,
             decision.attempt
+        );
+        let _ = app.emit(
+            "playback-error",
+            PlaybackErrorPayload {
+                cache_key: snapshot.cache_key.clone(),
+                message: user_message,
+                confirmed_unavailable,
+            },
         );
         let has_next = app
             .try_state::<QueueState>()
@@ -1457,46 +1489,59 @@ async fn resolve_stream_with_upgrade_plan(
         candidate.source_kind,
         target_quality,
     );
-    match plan {
-        InitialStreamPlan::UsePrewarmed => {
-            let upgraded = cached_upgrade.expect("UsePrewarmed requires cached_upgrade");
-            dev_log!(
-                "QualityUpgrade consuming prewarmed stream directly: key={cache_key} source={:?} quality={:?}",
-                upgraded.source_kind,
-                upgraded.quality
-            );
-            Ok((upgraded, false))
-        }
-        InitialStreamPlan::FastStartThenUpgrade => {
-            upgrade_mgr.prepare_fresh_playback_attempt(cache_key);
-            match resolver
-                .resolve_for_quality(candidate, target_quality, false, true)
-                .await
-            {
-                Ok(fast) => {
-                    handle_monochrome_session_required(app, resolver);
-                    Ok((fast, true))
-                }
-                Err(_) => {
-                    let resolved = resolver
-                        .resolve_for_quality(candidate, target_quality, false, false)
-                        .await;
-                    handle_monochrome_session_required(app, resolver);
-                    Ok((resolved.map_err(|e| e.to_string())?, false))
-                }
+    let work = async move {
+        match plan {
+            InitialStreamPlan::UsePrewarmed => {
+                let upgraded = cached_upgrade.expect("UsePrewarmed requires cached_upgrade");
+                dev_log!(
+                    "QualityUpgrade consuming prewarmed stream directly: key={cache_key} source={:?} quality={:?}",
+                    upgraded.source_kind,
+                    upgraded.quality
+                );
+                Ok((upgraded, false))
             }
-        }
-        InitialStreamPlan::DirectFullResolve => {
-            if cached_upgrade.is_none() {
+            InitialStreamPlan::FastStartThenUpgrade => {
                 upgrade_mgr.prepare_fresh_playback_attempt(cache_key);
+                match resolver
+                    .resolve_for_quality(candidate, target_quality, false, true)
+                    .await
+                {
+                    Ok(fast) => {
+                        handle_monochrome_session_required(app, resolver);
+                        Ok((fast, true))
+                    }
+                    Err(_) => {
+                        let resolved = resolver
+                            .resolve_for_quality(candidate, target_quality, false, false)
+                            .await;
+                        handle_monochrome_session_required(app, resolver);
+                        Ok((resolved.map_err(|e| e.to_string())?, false))
+                    }
+                }
             }
-            let resolved = resolver
-                .resolve_for_quality(candidate, target_quality, false, false)
-                .await;
-            handle_monochrome_session_required(app, resolver);
-            Ok((resolved.map_err(|e| e.to_string())?, false))
+            InitialStreamPlan::DirectFullResolve => {
+                if cached_upgrade.is_none() {
+                    upgrade_mgr.prepare_fresh_playback_attempt(cache_key);
+                }
+                let resolved = resolver
+                    .resolve_for_quality(candidate, target_quality, false, false)
+                    .await;
+                handle_monochrome_session_required(app, resolver);
+                Ok((resolved.map_err(|e| e.to_string())?, false))
+            }
         }
-    }
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_millis(STREAM_RESOLVE_TIMEOUT_MS),
+        work,
+    )
+    .await
+    .unwrap_or_else(|_| {
+        dev_log!("Stream resolution timed out after {STREAM_RESOLVE_TIMEOUT_MS}ms for {cache_key}");
+        Err(format!(
+            "Stream resolution timed out after {STREAM_RESOLVE_TIMEOUT_MS}ms for {cache_key}"
+        ))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3697,6 +3742,7 @@ async fn transition_scheduler_loop(app: AppHandle) {
         tokio::time::sleep(std::time::Duration::from_millis(tick_ms)).await;
         let audio = app.state::<AudioEngine>();
         let playback = audio.snapshot();
+        maybe_trigger_stream_fallback(&app, &playback);
         if playback.crossfading {
             was_crossfading = true;
             let _ = app.emit(
