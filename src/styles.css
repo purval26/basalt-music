@@ -6336,6 +6336,9 @@ input:focus-visible {
 .dock-progress-ring {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
   z-index: 2;
   pointer-events: none;
   opacity: 1;
@@ -6349,8 +6352,9 @@ input:focus-visible {
 
 .dock-circle-art {
   position: absolute;
-  left: 7px;
-  top: 7px;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   z-index: 2;
   width: 44px;
   height: 44px;
@@ -9953,8 +9957,9 @@ input:focus-visible {
 .srch-filter-row {
   display: flex;
   align-items: center;
-  overflow-x: auto;
-  padding-bottom: 2px;
+  flex-wrap: wrap;
+  overflow: visible;
+  padding: 2px 0;
 }
 
 .srch-idle-stack,
@@ -10130,24 +10135,24 @@ input:focus-visible {
   animation: srchShimmer 1.3s ease-in-out infinite;
 }
 
-/* Typeahead Suggestions */
+/* Typeahead Suggestions (1:1 port of SearchScreen.kt SuggestionRow) */
 .srch-suggestion-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .srch-suggestion-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-radius: 12px;
-  transition: background 120ms ease;
+  transition: background 130ms ease;
 }
 
 .srch-suggestion-row:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .srch-suggestion-main {
@@ -10155,19 +10160,50 @@ input:focus-visible {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   border: 0;
   background: transparent;
   color: #f4f2ee;
-  font-size: 14px;
+  font-size: 14.5px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  padding: 4px 0;
+  padding: 6px 0;
+}
+
+.srch-suggestion-icon {
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.srch-suggestion-fill {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 130ms ease, background 130ms ease;
+}
+
+.srch-suggestion-fill:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .srch-divider {
   height: 1px;
   background: rgba(255, 255, 255, 0.12);
+  margin: 0 10px;
 }
 
 /* Top Match Hero Card */
@@ -10291,28 +10327,26 @@ input:focus-visible {
 .srch-results-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 
 .srch-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 12px;
+  padding: 8px 10px;
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(255, 255, 255, 0.03);
-  transition: background 130ms ease, border-color 130ms ease;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 140ms ease;
 }
 
 .srch-row:hover {
-  background: rgba(255, 255, 255, 0.075);
-  border-color: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .srch-row.is-current {
-  border-color: rgba(255, 255, 255, 0.24);
-  background: rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.095);
 }
 
 .srch-row-main {

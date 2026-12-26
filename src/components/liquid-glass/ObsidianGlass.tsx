@@ -41,6 +41,7 @@ import {
 import { GlassBadge } from "./glass-badge";
 import { GlassButton, type GlassButtonSize } from "./glass-button";
 import { GlassCard } from "./glass-card";
+import { type GlassOptics } from "./glass-layer";
 import { GlassInput, type GlassInputProps } from "./glass-input";
 import { GlassSearch, type GlassSearchProps } from "./glass-search";
 import { GlassSelect, type GlassSelectOption } from "./glass-select";
@@ -134,6 +135,7 @@ export function ObsidianGlassCard({
   tint,
   blur,
   live,
+  optics,
   style,
   ...rest
 }: {
@@ -142,6 +144,7 @@ export function ObsidianGlassCard({
   tint?: number;
   blur?: number;
   live?: boolean;
+  optics?: GlassOptics;
   style?: CSSProperties;
 } & Omit<HTMLAttributes<HTMLDivElement>, "children" | "className" | "style">) {
   const mode = useGlassMode();
@@ -151,7 +154,7 @@ export function ObsidianGlassCard({
   const baseClasses = `${hasWidth ? "" : "w-full "}${hasRadius ? "" : "rounded-[22px] "}${className}`.trim();
   if (webgl) {
     return (
-      <GlassCard tint={tint} blur={blur} live={live} style={style} className={baseClasses} {...rest}>
+      <GlassCard tint={tint} blur={blur} live={live} optics={optics} style={style} className={baseClasses} {...rest}>
         {children}
       </GlassCard>
     );

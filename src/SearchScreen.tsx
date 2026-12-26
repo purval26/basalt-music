@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
+  ObsidianGlassInput,
   ObsidianGlassMenu,
   ObsidianGlassMenuContent,
   ObsidianGlassMenuItem,
   ObsidianGlassMenuSeparator,
   ObsidianGlassMenuTrigger,
-  ObsidianGlassSearch,
   ObsidianGlassTabs,
 } from "@/components/liquid-glass/ObsidianGlass";
 import { EntityDetailPanel, type BrowseEntityDetail } from "@/EntityDetailPanel";
@@ -19,6 +19,7 @@ import {
   IconMoreVertical,
   IconMusicNote,
   IconNext,
+  IconNorthWest,
   IconPause,
   IconPlay,
   IconPlus,
@@ -283,18 +284,13 @@ export function SearchScreen({
     return (
       <div
         key={`${keyPrefix}:${candidate.source_kind}:${candidate.provider_id}:${index}`}
+        className={`srch-row${isCurrent ? " is-current" : ""}`}
         onContextMenu={(e) => {
           if (browse) return;
           e.preventDefault();
           onOpenContextMenu(candidate, e.clientX, e.clientY);
         }}
       >
-        <ObsidianGlassCard
-          tint={isCurrent ? 0.56 : 0.42}
-          blur={8}
-          className={`rounded-[14px]${isCurrent ? " ring-1 ring-white/25" : ""}`}
-        >
-          <div className="srch-row-card-inner">
             <button
               type="button"
               className="srch-row-main"
@@ -393,8 +389,6 @@ export function SearchScreen({
                 </ObsidianGlassButton>
               </div>
             )}
-          </div>
-        </ObsidianGlassCard>
       </div>
     );
   };
@@ -404,36 +398,31 @@ export function SearchScreen({
       {/* Top Search Bar */}
       <div className="srch-bar-shell" ref={searchWrapRef}>
         <div className="srch-bar-input">
-          <ObsidianGlassSearch
-            label="Search"
+          <ObsidianGlassInput
+            aria-label="Search"
             placeholder="Search songs, artists, albums, or playlists… (Ctrl+K)"
             className="w-full"
-            tempo="quick"
+            start={<IconSearch size={16} />}
+            clearable
+            clearLabel="Clear search"
             value={query}
-            onQueryChange={onQueryChange}
-            onFallbackSubmit={(q) => {
-              if (q) onSubmitSearch(q);
+            onValueChange={(next) => {
+              onQueryChange(next);
+              if (!next.trim() && searchActive) {
+                onClearSearch();
+              }
             }}
-            layers={[
-              {
-                value: "suggestions",
-                label: "Suggestions",
-                icon: <IconMusicNote size={15} />,
-                items: searchSuggestions.map((s) => ({ value: s, label: s })),
-              },
-            ]}
-            onAction={(item) => onSubmitSearch(item.label)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                onSubmitSearch(query);
+              } else if (e.key === "Escape" && (query.trim() || searchActive)) {
+                e.preventDefault();
+                onClearSearch();
+              }
+            }}
           />
         </div>
-        {(query.trim().length > 0 || searchActive) && (
-          <ObsidianGlassButton
-            size="sm"
-            aria-label="Clear search"
-            onClick={onClearSearch}
-          >
-            <IconClose size={14} /> Clear
-          </ObsidianGlassButton>
-        )}
         <ObsidianGlassButton
           size="sm"
           variant="tinted"
@@ -470,54 +459,54 @@ export function SearchScreen({
 
       {/* ── STATE 1: TYPEAHEAD (typing before submitting) ──────────────── */}
       {!searchActive && query.trim().length > 0 && (
-        <ObsidianGlassCard tint={0.42} blur={10} className="p-4 srch-typeahead-card obs-content-fade">
-          <div className="srch-typeahead-stack">
-            {searchSuggestions.slice(0, 4).length > 0 && (
-              <div className="srch-suggestion-list" aria-label="Search suggestions">
-                {searchSuggestions.slice(0, 4).map((term, idx) => (
-                  <div className="srch-suggestion-row" key={`suggest_${idx}_${term}`}>
-                    <button
-                      type="button"
-                      className="srch-suggestion-main"
-                      onClick={() => onSubmitSearch(term)}
+        <div className="srch-typeahead-stack obs-content-fade">
+          {searchSuggestions.slice(0, 4).length > 0 && (
+            <div className="srch-suggestion-list" aria-label="Search suggestions">
+              {searchSuggestions.slice(0, 4).map((term, idx) => (
+                <div className="srch-suggestion-row" key={`suggest_${idx}_${term}`}>
+                  <button
+                    type="button"
+                    className="srch-suggestion-main"
+                    onClick={() => onSubmitSearch(term)}
+                  >
+                    <span className="srch-suggestion-icon" aria-hidden="true">
+                      <IconSearch size={17} />
+                    </span>
+                    <span>{idx === 0 ? `Search "${term}"` : term}</span>
+                  </button>
+                  {idx > 0 && (
+                    <ObsidianGlassButton
+                      size="sm"
+                      className="!h-8 !w-8 !p-0"
+                      title={`Fill "${term}"`}
+                      aria-label={`Fill "${term}"`}
+                      onClick={() => onQueryChange(term)}
                     >
-                      <IconSearch size={15} />
-                      <span>{idx === 0 ? `Search "${term}"` : term}</span>
-                    </button>
-                    {idx > 0 && (
-                      <ObsidianGlassButton
-                        size="sm"
-                        className="!h-7 !w-7 !p-0"
-                        title={`Fill "${term}"`}
-                        aria-label={`Fill "${term}"`}
-                        onClick={() => onQueryChange(term)}
-                      >
-                        ↖
-                      </ObsidianGlassButton>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {typeaheadEntities.length > 0 && (
-              <>
-                <div className="srch-divider" />
-                <div className="srch-results-list">
-                  {typeaheadEntities.map((entity, idx) =>
-                    renderCandidateRow(entity, idx, "ta", true)
+                      <IconNorthWest size={15} />
+                    </ObsidianGlassButton>
                   )}
                 </div>
-              </>
-            )}
+              ))}
+            </div>
+          )}
 
-            {searchSuggestions.length === 0 && typeaheadEntities.length === 0 && (
-              <p className="library-empty">
-                Press <strong>Enter</strong> to search for “{query.trim()}”.
-              </p>
-            )}
-          </div>
-        </ObsidianGlassCard>
+          {typeaheadEntities.length > 0 && (
+            <>
+              <div className="srch-divider" />
+              <div className="srch-results-list">
+                {typeaheadEntities.map((entity, idx) =>
+                  renderCandidateRow(entity, idx, "ta", true)
+                )}
+              </div>
+            </>
+          )}
+
+          {searchSuggestions.length === 0 && typeaheadEntities.length === 0 && (
+            <p className="library-empty">
+              Press <strong>Enter</strong> to search for “{query.trim()}”.
+            </p>
+          )}
+        </div>
       )}
 
       {/* ── STATE 2: IDLE (Recents + Browse Categories) ────────────────── */}
@@ -691,8 +680,7 @@ export function SearchScreen({
 
       {/* ── STATE 3: ACTIVE RESULTS ────────────────────────────────────── */}
       {searchActive && (
-        <ObsidianGlassCard className="p-4 obs-content-fade">
-          <div className="srch-results-shell">
+        <div className="srch-results-shell obs-content-fade">
             {spellCorrection &&
               spellCorrection.toLowerCase() !== lastSubmittedQuery.toLowerCase() && (
                 <button
@@ -828,9 +816,18 @@ export function SearchScreen({
                               }}
                             >
                               <ObsidianGlassCard
-                                tint={0.5}
-                                blur={12}
-                                className="rounded-[20px]"
+                                tint={0.34}
+                                blur={14}
+                                live
+                                optics={{
+                                  light: 1,
+                                  cursorLight: true,
+                                  dispersion: 0.45,
+                                  magnify: 1.04,
+                                  borderAlpha: 0.32,
+                                  shadow: 0.45,
+                                }}
+                                className="rounded-[22px]"
                               >
                                 <div
                                   className="srch-row-card-inner !p-4 !gap-4 cursor-pointer"
@@ -958,8 +955,7 @@ export function SearchScreen({
                   </>
                 );
               })()}
-          </div>
-        </ObsidianGlassCard>
+        </div>
       )}
 
       {/* Entity / Category Detail Panel */}

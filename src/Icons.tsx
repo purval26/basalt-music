@@ -231,6 +231,15 @@ export function IconArrowDown(p: IconProps) {
   );
 }
 
+export function IconNorthWest(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M17 17 7 7" />
+      <path d="M7 15V7h8" />
+    </Svg>
+  );
+}
+
 export function IconExpand(p: IconProps) {
   return (
     <Svg {...p}>
