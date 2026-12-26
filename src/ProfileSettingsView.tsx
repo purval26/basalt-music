@@ -1421,7 +1421,7 @@ export function ProfileSettingsView({
                 <ActionRow
                   glassMode={glassMode}
                   title="About Us"
-                  subtitle="v0.1.1 · App details, contributors, and diagnostics"
+                  subtitle="v0.1.2 · App details, contributors, and diagnostics"
                   actionLabel="Open"
                   onClick={() => setActiveSubPage("about")}
                 />
@@ -1996,7 +1996,7 @@ export function ProfileSettingsView({
                   <div>
                     <h2 className="ps-about-name">Basalt Music</h2>
                     <p className="ps-about-ver">
-                      Version 0.1.1 · Windows Native (Rust Float32 DSP + Tauri v2)
+                      Version 0.1.2 · Windows Native (Rust Float32 DSP + Tauri v2)
                     </p>
                   </div>
                 </div>
@@ -2171,7 +2171,7 @@ export function ProfileSettingsView({
                       ? "Live WASAPI endpoint, bit-perfect status, and detected Windows output devices."
                       : openModal === "diagnostics"
                         ? "Live engine, provider, auth, and storage snapshot."
-                        : "Basalt Music v0.1.1 (Tauri v2 + Rust Float32 engine)."}
+                        : "Basalt Music v0.1.2 (Tauri v2 + Rust Float32 engine)."}
           </GlassDialogDescription>
 
           {openModal === "audio_pipeline" && (
