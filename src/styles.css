@@ -2048,6 +2048,13 @@ body {
   font-weight: 800;
 }
 
+.brand-mark-logo {
+  width: 20px;
+  height: 20px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .titlebar-badge {
   background: rgba(174, 166, 155, 0.14);
   border-color: rgba(174, 166, 155, 0.32);

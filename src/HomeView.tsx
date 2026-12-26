@@ -7,7 +7,7 @@ import {
   ObsidianGlassButton,
   ObsidianGlassCard,
 } from "@/components/liquid-glass/ObsidianGlass";
-import obsidianLogoAnimated from "./assets/logo_animated.webp";
+import basaltLogoAnimated from "./assets/logo_animated.svg";
 
 export type HomeItem = {
   video_id: string;
@@ -854,7 +854,7 @@ export function HomeView({
           aria-label="Basalt Music Home"
         >
           <img
-            src={obsidianLogoAnimated}
+            src={basaltLogoAnimated}
             alt="Basalt Music"
             className="home-logo-anim"
             draggable={false}

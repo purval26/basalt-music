@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconArrowLeft, IconLayers, IconWaveform } from "./Icons";
+import basaltLogoAnimated from "./assets/logo_animated.svg";
 import {
   ObsidianGlassButton,
   ObsidianGlassCard,
@@ -1991,7 +1992,7 @@ export function ProfileSettingsView({
               <SectionSurface glassMode={glassMode}>
                 <div className="ps-about-hero">
                   <div className="ps-about-icon" aria-hidden="true">
-                    <IconWaveform width={28} height={28} />
+                    <img src={basaltLogoAnimated} alt="" width={34} height={34} draggable={false} />
                   </div>
                   <div>
                     <h2 className="ps-about-name">Basalt Music</h2>

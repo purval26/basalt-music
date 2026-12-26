@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="src/assets/logo_animated.webp" alt="Basalt Music Logo" width="120" />
+  <img src="src/assets/logo_animated.svg" alt="Basalt Music Logo" width="120" />
 
   # Basalt Music
 

@@ -15,6 +15,7 @@ import { SearchScreen } from "./SearchScreen";
 import { resolveArtworkUrl } from "./TrackArt";
 import { NowPlayingSheet } from "./NowPlayingSheet";
 import { DynamicBackground } from "./DynamicBackground";
+import basaltLogo from "./assets/logo.svg";
 import {
   ProfileSettingsView,
   hydrateObsidianSettingsFromBackend,
@@ -1549,7 +1550,7 @@ export default function App() {
 
       <header className="titlebar" data-tauri-drag-region onMouseDown={startWindowDrag}>
         <div className="brand" data-tauri-drag-region>
-          <span className="brand-mark" aria-hidden="true">B</span>
+          <img src={basaltLogo} alt="" className="brand-mark-logo" aria-hidden="true" draggable={false} />
           <span>BASALT</span>
           <span className="brand-tag">MUSIC</span>
         </div>

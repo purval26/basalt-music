@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <path d="M256 36 446.5 146V366L256 476 65.5 366V146Z" fill="none" stroke="#C2BAAE" stroke-width="22" stroke-linejoin="round">
+    <animate attributeName="stroke-opacity" values="0.82;1;0.82" dur="0.85s" begin="-0.16s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+  </path>
+  <g fill="#C2BAAE">
+    <rect class="bar b0" x="133" y="206" width="30" height="100" rx="15">
+      <animate attributeName="height" values="100;160;100" dur="0.85s" begin="0s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+      <animate attributeName="y" values="206;176;206" dur="0.85s" begin="0s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect class="bar b1" x="187" y="170" width="30" height="172" rx="15">
+      <animate attributeName="height" values="172;244;172" dur="0.85s" begin="-0.08s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+      <animate attributeName="y" values="170;134;170" dur="0.85s" begin="-0.08s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect class="bar b2" x="241" y="144" width="30" height="224" rx="15">
+      <animate attributeName="height" values="224;304;224" dur="0.85s" begin="-0.16s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+      <animate attributeName="y" values="144;104;144" dur="0.85s" begin="-0.16s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect class="bar b3" x="295" y="180" width="30" height="152" rx="15">
+      <animate attributeName="height" values="152;224;152" dur="0.85s" begin="-0.08s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+      <animate attributeName="y" values="180;144;180" dur="0.85s" begin="-0.08s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect class="bar b4" x="349" y="209" width="30" height="94" rx="15">
+      <animate attributeName="height" values="94;152;94" dur="0.85s" begin="0s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+      <animate attributeName="y" values="209;180;209" dur="0.85s" begin="0s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.35;1" keySplines="0.22 1 0.36 1;0.42 0 0.58 1"/>
+    </rect>
+  </g>
+</svg>
